@@ -92,7 +92,6 @@ too late. The history before the first publication is not here; [CHANGELOG.md](C
 | [ROADMAP.md](ROADMAP.md) | Phases and exit criteria |
 | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | What is specified, implemented and verified |
 | [CHANGELOG.md](CHANGELOG.md) | Milestones |
-
 | [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) | Read this before you try something large |
 
 ## Using the tools
