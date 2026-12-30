@@ -1,0 +1,4 @@
+// expect: Opoka attributes are written `@name`
+#[test]
+fn works() {
+}

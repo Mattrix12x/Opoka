@@ -1,0 +1,60 @@
+//! Methods of trait objects, called through their tables.
+
+use std.io;
+
+trait Shape {
+    fn area(&self) -> f64;
+}
+
+struct Square {
+    side: f64,
+}
+
+struct Rectangle {
+    width: f64,
+    height: f64,
+}
+
+struct Triangle {
+    base: f64,
+    height: f64,
+}
+
+impl Shape for Square {
+    fn area(&self) -> f64 {
+        return self.side * self.side;
+    }
+}
+
+impl Shape for Rectangle {
+    fn area(&self) -> f64 {
+        return self.width * self.height;
+    }
+}
+
+impl Shape for Triangle {
+    fn area(&self) -> f64 {
+        return 0.5 * self.base * self.height;
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    var all: Vec[Box[dyn Shape]] = Vec.new();
+    var x: u32 = 1;
+    for _ in 0..1000 {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345);
+        let (a, b): (f64, f64) = (f64.from((x >> 16) & 15), f64.from((x >> 20) & 15));
+        match (x >> 28) & 3 {
+            0 => all.push(Box.new(Square(side: a))),
+            1 => all.push(Box.new(Rectangle(width: a, height: b))),
+            _ => all.push(Box.new(Triangle(base: a, height: b))),
+        }
+    }
+    var sum: f64 = 0.0;
+    for _ in 0..200000 {
+        for s in all.span() {
+            sum += s.area();
+        }
+    }
+    io.println(f"{sum:.1}");
+}

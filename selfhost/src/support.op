@@ -1,0 +1,548 @@
+//! What the compiler's sources use of Rust's library and Opoka's does not have. Written by hand.
+
+use alloc.rc.Rc;
+use core.cell.Interior;
+use core.iter.DoubleEndedIterator;
+use core.ptr.PtrMut;
+use core.str.Pattern;
+
+/// A place that gets its value once, at the first question.
+pub struct OnceCell[T] {
+    value: Interior[Option[T]],
+}
+
+impl[T] OnceCell[T] {
+    pub fn new() effects [] -> OnceCell[T] {
+        return OnceCell(value: Interior.new(Option.none));
+    }
+
+    pub fn get(&self) effects [] -> Option[&T] in self {
+        unsafe("nothing changes a value that is there") {
+            return self.value.get().to_ref().as_ref();
+        }
+    }
+
+    pub fn set(&self, value: T) -> Result[(), T] {
+        if self.get().is_some() {
+            return Result.err(value);
+        }
+        unsafe("nobody has a borrow of a value that is not there") {
+            *self.value.get().as_mut() = Option.some(value);
+        }
+        return Result.ok(());
+    }
+
+    pub fn get_or_init[F: FnOnce() effects [alloc, trap, F] -> T](&self, f: F) effects [alloc, trap, F] -> &T in self {
+        if self.get().is_none() {
+            let _ = self.set(f());
+        }
+        return self.get() orelse trap("it was just set");
+    }
+}
+
+unsafe("this compiler has one thread") impl[T] Sync for OnceCell[T] {}
+
+impl[T] Default for OnceCell[T] {
+    fn default() effects [] -> OnceCell[T] {
+        return OnceCell.new();
+    }
+}
+
+/// Text as Rust shows it for debugging, in quotes.
+pub fn quoted(text: str) effects [alloc, trap] -> String {
+    var out: String = String.from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\'' => out.push(c),
+            _ => push_escaped(&mut out, c),
+        }
+    }
+    out.push('"');
+    return out;
+}
+
+pub fn quoted_char(c: char) effects [alloc, trap] -> String {
+    var out: String = String.from("'");
+    match c {
+        '\'' => out.push_str("\\'"),
+        '"' => out.push(c),
+        _ => push_escaped(&mut out, c),
+    }
+    out.push('\'');
+    return out;
+}
+
+fn push_escaped(out: &mut String, c: char) effects [alloc, trap] {
+    match c {
+        '\n' => out.push_str("\\n"),
+        '\t' => out.push_str("\\t"),
+        '\r' => out.push_str("\\r"),
+        '\\' => out.push_str("\\\\"),
+        '\0' => out.push_str("\\0"),
+        _ => {
+            if u32.from(c) < 32 or c is '\u{7f}'..='\u{9f}' {
+                out.write(f"\\u{{{u32.from(c):x}}}");
+            } else {
+                out.push(c);
+            }
+        }
+    }
+}
+
+pub fn tried[ref T](x: Option[T]) effects [] -> Result[T, ()] in x {
+    return match x {
+        Option.some(v) => Result.ok(v),
+        Option.none => Result.err(()),
+    };
+}
+
+pub fn ok_or[ref T, E](x: Option[T], e: E) effects [] -> Result[T, E] in x {
+    return match x {
+        Option.some(v) => Result.ok(v),
+        Option.none => Result.err(e),
+    };
+}
+
+pub fn or_other[ref T](x: Option[T], other: Option[T]) effects [] -> Option[T] in [x, other] {
+    return x.is_some() ? x : other;
+}
+
+pub fn option_flatten[ref T](x: Option[Option[T]]) effects [] -> Option[T] in x {
+    return match x {
+        Option.some(v) => v,
+        Option.none => Option.none,
+    };
+}
+
+pub fn option_zip[ref T, ref U](x: Option[T], y: Option[U]) effects [] -> Option[(T, U)] in [x, y] {
+    match x {
+        Option.some(a) => {
+            match y {
+                Option.some(b) => return Option.some((a, b)),
+                Option.none => return Option.none,
+            }
+        }
+        Option.none => return Option.none,
+    }
+}
+
+pub fn result_err[ref T, E](x: Result[T, E]) effects [] -> Option[E] {
+    return match x {
+        Result.ok(_) => Option.none,
+        Result.err(e) => Option.some(e),
+    };
+}
+
+pub fn option_transpose[T, E](x: Option[Result[T, E]]) effects [] -> Result[Option[T], E] {
+    match x {
+        Option.none => return Result.ok(Option.none),
+        Option.some(r) => {
+            match r {
+                Result.ok(v) => return Result.ok(Option.some(v)),
+                Result.err(e) => return Result.err(e),
+            }
+        }
+    }
+}
+
+/// `Option<String>` as an `Option<&str>`.
+pub fn text_in(x: &Option[String]) effects [] -> Option[str] in x {
+    return match x {
+        Option.some(s) => Option.some(s.as_str()),
+        Option.none => Option.none,
+    };
+}
+
+pub fn list_in[ref T](x: &Option[Vec[T]]) effects [] -> Option[Span[T]] in x {
+    return match x {
+        Option.some(s) => Option.some(s.span()),
+        Option.none => Option.none,
+    };
+}
+
+pub fn inside[ref T](x: &Option[Box[T]]) effects [] -> Option[&T] in x {
+    return match x {
+        Option.some(s) => Option.some(&**s),
+        Option.none => Option.none,
+    };
+}
+
+/// The number of a variant, counted from 0.
+pub fn inside_rc[ref T](x: &Option[Rc[T]]) effects [] -> Option[&T] in x {
+    return match x {
+        Option.some(b) => Option.some(&**b),
+        Option.none => Option.none,
+    };
+}
+
+/// As in Rust: what is there to control a device.
+pub fn is_control(c: char) effects [] -> bool {
+    return c < ' ' or (c >= '\u{7f}' and c <= '\u{9f}');
+}
+
+pub fn number_of[ref T](x: &T) effects [] -> u32 {
+    return core.mem.variant_index(x);
+}
+
+pub fn drop_it[ref T](x: T) effects [] {
+    let _ = x;
+}
+
+/// Whether two borrows lead to the same place.
+pub fn same_place[ref T](a: &T, b: &T) effects [] -> bool {
+    return core.ptr.Ptr.from(a) == core.ptr.Ptr.from(b);
+}
+
+pub fn digit_char(d: u32, base: u32) -> Option[char] {
+    if d >= base {
+        return Option.none;
+    }
+    return char.try_from(d < 10 ? 48 + d : 87 + d);
+}
+
+/// Text as a number, or as a truth value.
+pub fn parsed[T: core.num.Parse](text: str) -> Result[T, ()] {
+    let v: T = text.parse[T]() catch _ => return Result.err(());
+    return Result.ok(v);
+}
+
+pub fn trim_start_matches[ref P: Pattern + Clone](text: str, what: P) effects [alloc, trap, P] -> str in text {
+    var rest: str = text;
+    loop {
+        let next: str = rest.strip_prefix(what.clone()) orelse return rest;
+        if next.len() == rest.len() {
+            return rest;
+        }
+        rest = next;
+    }
+}
+
+pub fn trim_end_matches[ref P: Pattern + Clone](text: str, what: P) effects [alloc, trap, P] -> str in text {
+    var rest: str = text;
+    loop {
+        let next: str = rest.strip_suffix(what.clone()) orelse return rest;
+        if next.len() == rest.len() {
+            return rest;
+        }
+        rest = next;
+    }
+}
+
+pub fn trim_matches[ref P: Pattern + Clone](text: str, what: P) effects [alloc, trap, P] -> str in text {
+    return trim_end_matches(trim_start_matches(text, what.clone()), what);
+}
+
+/// Every place of a text in another one, and the text there.
+pub fn match_indices[ref P: Pattern](
+    text: str,
+    what: P,
+) effects [alloc, trap, P] -> alloc.vec.IntoIter[(usize, str)] in text {
+    var out: Vec[(usize, str)] = Vec.new();
+    var p: P = what;
+    var at: usize = 0;
+    loop {
+        let rest: str = text[at..text.len()];
+        match p.first(rest) {
+            Option.some((from, to)) => {
+                out.push((at + from, text[at + from..at + to]));
+                at += to;
+            }
+            Option.none => return out.into_iter(),
+        }
+    }
+}
+
+pub fn split_first[ref T](list: Span[T]) -> Option[(&T, Span[T])] in list {
+    if list.is_empty() {
+        return Option.none;
+    }
+    return Option.some((&list[0], list[1..list.len()]));
+}
+
+pub fn split_last[ref T](list: Span[T]) -> Option[(&T, Span[T])] in list {
+    if list.is_empty() {
+        return Option.none;
+    }
+    let n: usize = list.len() - 1;
+    return Option.some((&list[n], list[0..n]));
+}
+
+pub fn rposition[ref I: DoubleEndedIterator + core.iter.ExactSizeIterator, F: FnMut(I.Item) effects [trap, F] -> bool](
+    items: I,
+    f: F,
+) effects [trap, I, F] -> Option[usize] {
+    var i: usize = items.len();
+    var g: F = f;
+    for x in items.rev() {
+        i -= 1;
+        if g(x) {
+            return Option.some(i);
+        }
+    }
+    return Option.none;
+}
+
+@cfg(arch("x86_64"))
+pub const ARCH: static str = "x86_64";
+
+@cfg(arch("aarch64"))
+pub const ARCH: static str = "aarch64";
+
+@cfg(os("linux"))
+pub const OS: static str = "linux";
+
+@cfg(none(os("linux")))
+pub const OS: static str = "none";
+
+/// All lists, one behind the other.
+pub fn concat[T: Copy](all: Span[Span[T]]) effects [alloc, trap] -> Vec[T] {
+    var out: Vec[T] = Vec.new();
+    for x in all {
+        out.extend_from_span(*x);
+    }
+    return out;
+}
+
+pub fn concat_lists[T: Clone](all: Span[Vec[T]]) effects [alloc, trap] -> Vec[T] {
+    var out: Vec[T] = Vec.new();
+    for x in all {
+        out.extend(x.iter().cloned());
+    }
+    return out;
+}
+
+/// Half of a bit pattern becomes the other half, until nothing is left to change.
+pub fn reverse_bits(x: u128) effects [] -> u128 {
+    var from: u128 = x;
+    var out: u128 = 0;
+    for _ in 0..128 {
+        out = out.wrapping_shl(1) | (from & 1);
+        from = from.wrapping_shr(1);
+    }
+    return out;
+}
+
+/// The nearest whole number, and of two that are as near the even one.
+pub fn round_ties_even(x: f64) effects [] -> f64 {
+    let whole: f64 = x.trunc();
+    let rest: f64 = (x - whole).abs();
+    let up: f64 = x < 0.0 ? whole - 1.0 : whole + 1.0;
+    if rest < 0.5 or x.is_nan() {
+        return (whole == 0.0 and x.is_sign_negative()) ? -0.0 : whole;
+    }
+    if rest > 0.5 {
+        return up;
+    }
+    let even: bool = whole / 2.0 == (whole / 2.0).trunc();
+    let near: f64 = even ? whole : up;
+    return (near == 0.0 and x.is_sign_negative()) ? -0.0 : near;
+}
+
+pub fn round_ties_even_f32(x: f32) effects [] -> f32 {
+    return f32.round_from(round_ties_even(f64.from(x)));
+}
+
+/// The parts of a text between separators, the last one first.
+pub fn rsplit(text: str, separator: char) effects [alloc, trap] -> alloc.vec.IntoIter[str] in text {
+    var all: Vec[str] = text.split(separator).collect[Vec[str]]();
+    all.span_mut().reverse();
+    return all.into_iter();
+}
+
+pub fn matches[ref P: Pattern](
+    text: str,
+    what: P,
+) effects [alloc, trap, P] -> alloc.vec.IntoIter[(usize, str)] in text {
+    return match_indices(text, what);
+}
+
+/// Digits in a base from 2 to 36, as `from_str_radix` reads them.
+pub fn parse_radix[T: core.num.Integer](text: str, base: u32) effects [alloc, trap] -> Result[T, ()] {
+    if text.is_empty() {
+        return Result.err(());
+    }
+    let value: T = T.from_str_radix(text, base) catch _ => return Result.err(());
+    return Result.ok(value);
+}
+
+/// All that an iterator gives, in a list.
+pub fn listed[ref T, ref I: Iterator, I.Item = T](items: I) effects [alloc, trap, I] -> Vec[T] in items {
+    return items.collect[Vec[T]]();
+}
+
+/// A number as Rust shows it for debugging: `1e300`, where Opoka has `1.0e300`, and `1e-5` where it has `0.00001`.
+pub fn float_text(x: f64) effects [alloc, trap] -> String {
+    return as_debugged(String.format(f"{x}"), x.abs() < 0.0001 and x.abs() >= 0.00001);
+}
+
+pub fn float_text_f32(x: f32) effects [alloc, trap] -> String {
+    return as_debugged(String.format(f"{x}"), x.abs() < 0.0001 and x.abs() >= 0.00001);
+}
+
+fn as_debugged(text: String, small: bool) effects [alloc, trap] -> String {
+    if not small {
+        return text.replace(".0e", "e");
+    }
+    let (sign, rest) = text.starts_with('-') ? ("-", text[1..text.len()]) : ("", text.as_str());
+    let digits: str = rest.strip_prefix("0.0000") orelse return text.replace(".0e", "e");
+    let more: str = digits.len() > 1 ? "." : "";
+    return String.format(f"{sign}{digits[0..1]}{more}{digits[1..digits.len()]}e-5");
+}
+
+pub fn same_texts(a: Span[String], b: Span[str]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if x.as_str() != *y {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Puts other things in the place of some, which it gives.
+pub fn splice[ref T](
+    list: &mut Vec[T] in with,
+    range: core.range.Range[usize],
+    with: Vec[T],
+) effects [alloc, trap] -> alloc.vec.IntoIter[T] in *list {
+    let end: usize = range.inclusive ? range.end + 1 : range.end;
+    let after: Vec[T] = list.split_off(end);
+    let out: Vec[T] = list.split_off(range.start);
+    for x in with {
+        list.push(x);
+    }
+    for x in after {
+        list.push(x);
+    }
+    return out.into_iter();
+}
+
+/// The first places of a text replaced, at most so many.
+pub fn replacen(text: str, what: str, with: str, count: usize) effects [alloc, trap] -> String {
+    var out: String = String.new();
+    var rest: str = text;
+    for _ in 0..count {
+        match rest.split_once(what) {
+            Option.some((before, after)) => {
+                out.push_str(before);
+                out.push_str(with);
+                rest = after;
+            }
+            Option.none => break,
+        }
+    }
+    out.push_str(rest);
+    return out;
+}
+
+pub fn option_unzip[ref T, ref U](x: Option[(T, U)]) effects [] -> (Option[T], Option[U]) in x {
+    match x {
+        Option.some((a, b)) => return (Option.some(a), Option.some(b)),
+        Option.none => return (Option.none, Option.none),
+    }
+}
+
+/// One value as a view of it.
+pub fn span_of[ref T](x: &T) effects [] -> Span[T] in x {
+    unsafe("one value lies in memory as an array of one does") {
+        return Span.from_raw(core.ptr.Ptr.from(x), 1);
+    }
+}
+
+/// A part of a view, or none if it is not all there.
+pub fn part[ref T](list: Span[T], range: core.range.Range[usize]) -> Option[Span[T]] in list {
+    let end: usize = range.inclusive ? range.end + 1 : range.end;
+    return range.start <= end and end <= list.len() ? Option.some(list[range.start..end]) : Option.none;
+}
+
+pub fn part_from[ref T](list: Span[T], start: usize) -> Option[Span[T]] in list {
+    return start <= list.len() ? Option.some(list[start..list.len()]) : Option.none;
+}
+
+pub fn no_items[ref T]() effects [] -> static core.span.Items[T] {
+    let none: static Span[T] = [].span();
+    return none.iter();
+}
+
+/// A number with its sign, also if it is not negative.
+pub fn with_sign[T: core.num.Number + Format](x: T) effects [alloc, trap] -> String {
+    return x < T.ZERO ? String.format(f"{x}") : String.format(f"+{x}");
+}
+
+/// A file that is a part of the program, and is text.
+pub fn text_of(bytes: static Span[u8]) effects [] -> static str {
+    unsafe("the files with this in `data` are UTF-8, which the translator has seen") {
+        return str.from_utf8_unchecked(bytes);
+    }
+}
+
+/// Takes the last thing out of a list if it is one that is meant.
+pub fn pop_if[T, F: FnOnce(&mut T) effects [trap] -> bool](list: &mut Vec[T], meant: F) effects [trap] -> Option[T] {
+    let n: usize = list.len();
+    if n == 0 or not meant(&mut list[n - 1]) {
+        return Option.none;
+    }
+    return list.pop();
+}
+
+/// A list as an array, if it has as many.
+pub fn into_array[T, const N: usize](list: Vec[T]) effects [alloc, trap] -> Result[[T; N], Vec[T]] {
+    if list.len() != N {
+        return Result.err(list);
+    }
+    var all: Vec[T] = list;
+    unsafe("the list has as many as the array, and forgets them") {
+        let out: [T; N] = all.span().ptr().cast[[T; N]]().read();
+        loop {
+            core.mem.forget(all.pop() orelse break);
+        }
+        return Result.ok(out);
+    }
+}
+
+/// A moment of the clock. The compiler asks for it only where somebody gives its interpreter a limit, and here nobody does.
+@derive(Clone, Copy, PartialEq, PartialOrd)
+pub struct Instant {
+    at: u64,
+}
+
+impl Instant {
+    pub fn now() effects [] -> Instant {
+        return Instant(at: 0);
+    }
+}
+
+/// Copies a part of a list to another place in it. The two may overlap.
+pub fn copy_within[T: Copy](list: SpanMut[T], from: core.range.Range[usize], at: usize) effects [trap] {
+    let n: usize = from.end - from.start;
+    let all: SpanMut[T] = list;
+    assert(from.start <= from.end and from.end <= all.len() and at <= all.len() - n);
+    if at <= from.start {
+        for i in 0..n {
+            all[at + i] = all[from.start + i];
+        }
+    } else {
+        for i in (0..n).rev() {
+            all[at + i] = all[from.start + i];
+        }
+    }
+}
+
+/// What is there, or else what is put there now.
+pub fn get_or_insert[T: Copy](place: &mut Option[T], x: T) effects [trap] -> &mut T in place {
+    if place.is_none() {
+        *place = Option.some(x);
+    }
+    match place {
+        Option.some(v) => return v,
+        Option.none => trap("it is there now"),
+    }
+}
+
+/// A text from a place to its end, if a character starts there.
+pub fn text_from(text: str, start: usize) effects [trap] -> Option[str] in text {
+    return start <= text.len() ? text.get(start..text.len()) : Option.none;
+}

@@ -1,0 +1,4 @@
+// expect: hint: a block of foreign declarations is not marked `unsafe`: each call of them is unsafe
+unsafe extern "c" {
+    fn abs(x: i32) effects [] -> i32;
+}

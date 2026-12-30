@@ -1,0 +1,17 @@
+⊕ Point ≔ ⟨x: ℤ32, y: ℤ32⟩
+⊕ Shape ≔ circle⟨center: Point, radius: ℕ32⟩ | rect⟨min: Point, max: Point⟩
+⊕ SumError ≔ overflow
+⊕ sum(values: ⊂[ℤ64]) → ℤ64 ↯ SumError ≝
+    total: ℤ64 ← 0
+    ∀ v ∈ values: total ← checked_add(total, v) ⍰ ↯ SumError.overflow
+    ↩ total
+⊕ area(shape: ⊂Shape) → ℕ64 ≝
+    ⌕ shape
+        Shape.circle⟨radius, …⟩ ↦
+            r: ℕ64 ← ℕ64(radius)
+            ↩ 3 × r × r
+        Shape.rect⟨min, max⟩ ↦
+            w: ℕ64 ← ℕ64(|max.x − min.x|)
+            h: ℕ64 ← ℕ64(|max.y − min.y|)
+            ↩ w × h
+⊕ max[T: Ord](a: T, b: T) → T ≝ ↩ a ≥ b ? a : b

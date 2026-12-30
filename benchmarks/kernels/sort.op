@@ -1,0 +1,51 @@
+//! Quicksort of four million numbers, by hand: exchanges, and two indices that meet.
+
+use std.io;
+
+fn sort(all: SpanMut[u32]) {
+    var v: SpanMut[u32] = all;
+    let n: usize = v.len();
+    if n < 2 {
+        return;
+    }
+    let pivot: u32 = v[n / 2];
+    var i: usize = 0;
+    var j: usize = n - 1;
+    loop {
+        while v[i] < pivot {
+            i += 1;
+        }
+        while v[j] > pivot {
+            j -= 1;
+        }
+        if i >= j {
+            break;
+        }
+        v.swap(i, j);
+        i += 1;
+        j -= 1;
+    }
+    let (left, right): (SpanMut[u32], SpanMut[u32]) = v.split_at_mut(i);
+    sort(left);
+    sort(right);
+}
+
+fn main() effects [alloc, io, trap] {
+    var v: Vec[u32] = Vec.new();
+    var x: u32 = 2463534242;
+    for _ in 0..4000000 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        v.push(x);
+    }
+    sort(v.span_mut());
+    var sum: u64 = 0;
+    var i: usize = 0;
+    while i < v.len() {
+        assert(i == 0 or v[i - 1] <= v[i]);
+        sum = sum.wrapping_mul(31).wrapping_add(u64.from(v[i]));
+        i += 1000;
+    }
+    io.println(f"{sum}");
+}

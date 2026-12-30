@@ -1,0 +1,4 @@
+// expect: hint: `and` and `or` do not mix without parentheses
+fn check(a: bool, b: bool, c: bool) -> bool {
+    return a and b or c;
+}

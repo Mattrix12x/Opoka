@@ -1,0 +1,54 @@
+//! X25519 (RFC 7748): two people agree on a secret over a line that others hear.
+//!
+//!     // Each side has 32 random bytes as its secret key, from `std.random.fill`, and sends its public key to the other.
+//!     let mine: [u8; 32] = public_key(&secret);
+//!     let shared: [u8; 32] = shared_secret(&secret, &theirs) orelse return;
+//!
+//! Make keys of the shared secret with `crypto.hmac.hkdf_sha256`. It does not show who the other side is.
+
+use crypto.field25519.Field;
+
+/// The point whose first coordinate is `point`, so many times.
+fn multiply(times: &[u8; 32], point: &[u8; 32]) -> [u8; 32] {
+    var k: [u8; 32] = *times;
+    k[0] &= 248;
+    k[31] = (k[31] & 127) | 64;
+    let x: Field = Field.from_bytes(point.span());
+    // The ladder of Montgomery: the two points always differ by the one that is multiplied.
+    var a: Field = Field.ONE;
+    var b: Field = Field.ZERO;
+    var c: Field = x;
+    var d: Field = Field.ONE;
+    var last: u64 = 0;
+    for i in (0_usize..255).rev() {
+        let bit: u64 = u64.from((k[i / 8] >> u8.truncate(i % 8)) & 1);
+        Field.swap(&mut a, &mut c, bit ^ last);
+        Field.swap(&mut b, &mut d, bit ^ last);
+        last = bit;
+        let (sum, difference) = (a.plus(b), a.minus(b));
+        let (other_sum, other_difference) = (c.plus(d), c.minus(d));
+        let (e, f) = (other_difference.times(sum), other_sum.times(difference));
+        let (s, t) = (sum.squared(), difference.squared());
+        let g: Field = s.minus(t);
+        a = s.times(t);
+        b = g.times(s.plus(g.times(Field(parts: [121665, 0, 0, 0, 0]))));
+        c = e.plus(f).squared();
+        d = x.times(e.minus(f).squared());
+    }
+    Field.swap(&mut a, &mut c, last);
+    Field.swap(&mut b, &mut d, last);
+    return a.times(b.inverse()).to_bytes();
+}
+
+/// The public key for a secret key, which is 32 random bytes.
+pub fn public_key(secret: &[u8; 32]) -> [u8; 32] {
+    var base: [u8; 32] = [0; 32];
+    base[0] = 9;
+    return multiply(secret, &base);
+}
+
+/// The secret that both sides have in the end, or `none` if the other side has sent a key that gives everybody the same.
+pub fn shared_secret(secret: &[u8; 32], theirs: &[u8; 32]) -> Option[[u8; 32]] {
+    let out: [u8; 32] = multiply(secret, theirs);
+    return crypto.digest.equal(out.span(), [0; 32].span()) ? Option.none : Option.some(out);
+}

@@ -1,0 +1,16 @@
+fn retry[T, E, F: FnMut(u32) fails E effects [X] -> T, effect X](
+    times: u32,
+    action: &mut F,
+) fails E effects [trap, X] -> T {
+    var i: u32 = 0;
+    loop {
+        let value: T = action(i) catch e {
+            i += 1;
+            if i >= times {
+                fail e;
+            }
+            continue;
+        };
+        return value;
+    }
+}

@@ -1,0 +1,78 @@
+//! `Arena`: memory for many values that end together.
+
+use alloc.global.Global;
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.cell.Cell;
+use core.ptr.PtrMut;
+
+/// The start of every piece of memory that an arena got.
+struct Chunk {
+    before: PtrMut[Chunk],
+    size: usize,
+}
+
+/// Hands out memory from large pieces and gives all of it back when it ends. Values in it are
+/// destroyed by their owners; their memory stays until then.
+pub struct Arena {
+    last: Cell[PtrMut[Chunk]],
+    next: Cell[usize],
+    end: Cell[usize],
+}
+
+impl Arena {
+    /// An arena without memory. It gets some when it is first used.
+    pub fn new() effects [] -> Arena {
+        return Arena(last: Cell.new(PtrMut.null()), next: Cell.new(0), end: Cell.new(0));
+    }
+
+    /// Gets a piece of memory with space for `size` bytes.
+    fn grow(&self, size: usize) fails AllocError effects [alloc] {
+        let header: usize = Layout.of[Chunk]().size;
+        let needed: usize = size.checked_add(header) orelse fail AllocError();
+        let total: usize = needed.max(4096);
+        let memory: PtrMut[u8] = try Global().allocate(Layout(size: total, align: 16));
+        unsafe("the memory is new and larger than a `Chunk`") {
+            memory.cast[Chunk]().write(Chunk(before: self.last.get(), size: total));
+        }
+        self.last.set(memory.cast[Chunk]());
+        self.next.set(memory.addr().wrapping_add(header));
+        self.end.set(memory.addr().wrapping_add(total));
+    }
+}
+
+unsafe("every request gets bytes that no other request got, and they stay until the arena ends") impl Allocator for Arena {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        let mask: usize = layout.align.wrapping_sub(1);
+        loop {
+            let start: usize = self.next.get().wrapping_add(mask) & ~mask;
+            let end: usize = start.checked_add(layout.size) orelse fail AllocError();
+            if start != 0 and end <= self.end.get() {
+                self.next.set(end);
+                return PtrMut.from_address(start);
+            }
+            let size: usize = layout.size.checked_add(layout.align) orelse fail AllocError();
+            try self.grow(size);
+        }
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        let _ = (ptr, layout);
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) effects [] {
+        var chunk: PtrMut[Chunk] = self.last.get();
+        while not chunk.is_null() {
+            unsafe("each chunk came from `grow` and is given back once") {
+                let c: Chunk = chunk.read();
+                Global().deallocate(chunk.cast[u8](), Layout(size: c.size, align: 16));
+                chunk = c.before;
+            }
+        }
+    }
+}

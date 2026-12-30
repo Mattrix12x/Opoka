@@ -1,0 +1,19 @@
+//! What a program without an operating system does when it traps (ERR-12).
+
+extern "intrinsic" {
+    fn handle_trap(report: &TrapReport) effects [io] -> never;
+}
+
+/// Why a program stops, and where.
+@derive(Copy, Clone, Format)
+pub struct TrapReport {
+    /// What is wrong, such as `addition overflows`.
+    pub what: static str,
+    /// The function, the line and the column.
+    pub place: static str,
+}
+
+/// Calls the function that the program marks `@trap_handler`. The compiler puts this where a program traps.
+pub fn report_trap(what: static str, place: static str) effects [io] -> never {
+    handle_trap(&TrapReport(what: what, place: place));
+}

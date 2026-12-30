@@ -1,0 +1,10 @@
+fn average(values: Span[u32]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    var sum: u64 = 0;
+    for v in values {
+        sum += u64.from(*v);
+    }
+    return f64.round_from(sum) / f64.round_from(values.len());
+}

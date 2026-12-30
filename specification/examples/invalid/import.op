@@ -1,0 +1,2 @@
+// expect: hint: names are imported one at a time
+import std.io;

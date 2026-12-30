@@ -1,0 +1,1084 @@
+//! `HashMap` and `HashSet`: values found by a key, in the order in which the keys were added.
+
+use alloc.rc.Rc;
+use alloc.vec.Elements;
+use alloc.vec.Vec;
+use core.fmt.Formatter;
+use core.hash.Hasher;
+use core.hash.WordHasher;
+use core.iter.FromIterator;
+use core.mem.ManuallyDrop;
+use core.mem.replace;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+/// What a map with keys of type `K` can be asked with: a `&K`, a `K` that can be copied, or a text if the keys are texts.
+pub trait KeyOf[ref K] {
+    /// The hash is that of the key that it stands for.
+    fn hash_key[H: Hasher](&self, state: &mut H);
+    fn is_key(&self, key: &K) -> bool;
+}
+
+impl[ref K: Hash + Eq] KeyOf[K] for &K {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+
+    fn is_key(&self, key: &K) -> bool {
+        return **self == *key;
+    }
+}
+
+/// A view of the same elements finds a list.
+impl[T: Hash + Eq] KeyOf[Vec[T]] for Span[T] {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        self.hash(state);
+    }
+
+    fn is_key(&self, key: &Vec[T]) -> bool {
+        return *self == key.span();
+    }
+}
+
+/// What a shared key holds finds it too.
+impl[K: Hash + Eq] KeyOf[Rc[K]] for &K {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+
+    fn is_key(&self, key: &Rc[K]) -> bool {
+        return **self == **key;
+    }
+}
+
+impl[ref K: Copy + Hash + Eq] KeyOf[K] for K {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        self.hash(state);
+    }
+
+    fn is_key(&self, key: &K) -> bool {
+        return *self == *key;
+    }
+}
+
+impl KeyOf[String] for str {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        self.hash(state);
+    }
+
+    fn is_key(&self, key: &String) -> bool {
+        return *self == key.as_str();
+    }
+}
+
+impl KeyOf[String] for &str {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+
+    fn is_key(&self, key: &String) -> bool {
+        return **self == key.as_str();
+    }
+}
+
+impl KeyOf[static str] for str {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        self.hash(state);
+    }
+
+    fn is_key(&self, key: &static str) -> bool {
+        return *self == *key;
+    }
+}
+
+impl KeyOf[static str] for &str {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+
+    fn is_key(&self, key: &static str) -> bool {
+        return **self == *key;
+    }
+}
+
+impl KeyOf[static str] for &String {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+
+    fn is_key(&self, key: &static str) -> bool {
+        return self.as_str() == *key;
+    }
+}
+
+impl KeyOf[str] for &String {
+    fn hash_key[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+
+    fn is_key(&self, key: &str) -> bool {
+        return self.as_str() == *key;
+    }
+}
+
+/// The bit that the hash of an entry has while the entry is there.
+const LIVE: u64 = 1;
+
+/// A key with its value, or the hole that a key has left.
+struct Slot[ref K, ref V] {
+    /// 0 for a hole.
+    hash: u64,
+    key: ManuallyDrop[K],
+    value: ManuallyDrop[V],
+}
+
+/// Values that are found by a key. The entries stay in the order in which their keys were added, so going over them gives
+/// the same order in every run and on every machine.
+pub struct HashMap[ref K, ref V] {
+    /// The entries, and the holes between them.
+    slots: Vec[Slot[K, V]],
+    /// Where the slots are: a power of two of words, each 0 or the upper half of a hash and the position of the slot
+    /// plus one. A key is at the first place that its hash leads to, or after that, with no 0 between.
+    table: Vec[u64],
+    /// How many slots have an entry.
+    live: usize,
+    /// It is different in most maps, and nothing that a map gives depends on it.
+    seed: u64,
+}
+
+impl[ref K, ref V] HashMap[K, V] {
+    /// An empty map, which has no memory yet.
+    pub fn new() effects [] -> HashMap[K, V] {
+        return HashMap(slots: Vec.new(), table: Vec.new(), live: 0, seed: 0);
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.live;
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.live == 0;
+    }
+
+    /// Destroys all entries. The memory stays for new ones.
+    pub fn clear(&mut self) effects [] {
+        for s in self.slots.span_mut() {
+            if s.hash != 0 {
+                unsafe("the entry is there, and the slot is given up below") {
+                    s.key.ptr().destroy();
+                    s.value.ptr().destroy();
+                }
+            }
+        }
+        self.slots.clear();
+        for w in self.table.span_mut() {
+            *w = 0;
+        }
+        self.live = 0;
+    }
+
+    /// Borrows of the keys and of their values, in pairs.
+    pub fn iter(&self) effects [] -> Iter[K, V] in self {
+        return Iter(rest: self.slots.span(), left: self.live);
+    }
+
+    /// The same, with values that can be changed.
+    pub fn iter_mut(&mut self) effects [] -> IterMut[K, V] in self {
+        let left: usize = self.live;
+        return IterMut(rest: self.slots.span_mut(), left: left);
+    }
+
+    pub fn keys(&self) effects [] -> Keys[K, V] in self {
+        return Keys(inner: self.iter());
+    }
+
+    pub fn values(&self) effects [] -> Values[K, V] in self {
+        return Values(inner: self.iter());
+    }
+
+    pub fn values_mut(&mut self) effects [] -> ValuesMut[K, V] in self {
+        let left: usize = self.live;
+        return ValuesMut(rest: self.slots.span_mut(), left: left);
+    }
+
+    /// Keeps only the entries for which `keep` is true.
+    pub fn retain[F: FnMut(&K, &mut V) effects [trap, F] -> bool](
+        &mut self,
+        keep: F,
+    ) effects [trap, F] {
+        var f: F = keep;
+        for s in self.slots.span_mut() {
+            if s.hash == 0 {
+                continue;
+            }
+            unsafe("the entry is there, and a slot with the hash 0 is not looked at again") {
+                if not f(s.key.get(), s.value.ptr().to_mut()) {
+                    s.hash = 0;
+                    s.key.ptr().destroy();
+                    s.value.ptr().destroy();
+                    self.live -= 1;
+                }
+            }
+        }
+        if self.live != self.slots.len() {
+            self.close_holes();
+            self.place_all();
+        }
+    }
+
+    /// Moves the entries together, so that no hole is left.
+    fn close_holes(&mut self) {
+        var next: usize = 0;
+        let p: PtrMut[Slot[K, V]] = self.slots.span_mut().ptr();
+        for i in 0..self.slots.len() {
+            unsafe("`next` is at most `i`, and the slot there is a hole or the one at `i`") {
+                if p.add(i).to_ref().hash != 0 {
+                    p.add(next).copy_from(p.add(i).as_ptr(), 1);
+                    next += 1;
+                }
+            }
+        }
+        // A slot destroys nothing, so this only forgets those at the end.
+        self.slots.truncate(next);
+    }
+
+    /// Writes the table anew. There are no holes.
+    fn place_all(&mut self) {
+        for w in self.table.span_mut() {
+            *w = 0;
+        }
+        for i in 0..self.slots.len() {
+            let h: u64 = self.slots[i].hash;
+            self.place(h, i);
+        }
+    }
+
+    /// Notes at the first free place for a hash where its slot is.
+    fn place(&mut self, h: u64, slot: usize) {
+        let mask: usize = self.table.len() - 1;
+        let p: PtrMut[u64] = self.table.span_mut().ptr();
+        var i: usize = start(h, mask);
+        unsafe("`mask` keeps the place inside the table, and at least a quarter of it is free") {
+            while p.add(i).read() != 0 {
+                i = i.wrapping_add(1) & mask;
+            }
+            p.add(i).write(word(h, slot));
+        }
+    }
+
+    /// Makes space for one more slot.
+    @cold
+    @inline(never)
+    fn grow(&mut self) effects [alloc, trap] {
+        if self.slots.len() - self.live > self.live / 2 {
+            self.close_holes();
+        } else {
+            let size: usize = (self.table.len() * 2).max(8);
+            assert(size <= 0x1_0000_0000);
+            self.table = Vec.filled(size, 0);
+            if self.seed == 0 {
+                self.seed = u64.from(self.table.span().ptr().addr()) | 1;
+            }
+            self.close_holes();
+            self.slots.reserve(size / 4 * 3 - self.slots.len());
+        }
+        self.place_all();
+    }
+
+    /// Whether another slot needs more memory first.
+    fn is_full(&self) effects [] -> bool {
+        return self.slots.len().wrapping_mul(4) >= self.table.len().wrapping_mul(3);
+    }
+
+    /// Adds an entry whose key is not there yet, and gives its slot.
+    fn add(&mut self in [key, value], h: u64, key: K, value: V) effects [alloc, trap] -> usize {
+        if self.is_full() {
+            self.grow();
+        }
+        let slot: usize = self.slots.len();
+        self.slots.push(Slot(hash: h, key: ManuallyDrop.new(key), value: ManuallyDrop.new(value)));
+        self.place(h, slot);
+        self.live += 1;
+        return slot;
+    }
+
+    /// The value in a slot that has one.
+    fn value_at(&mut self, slot: usize) -> &mut V in self {
+        let s: &mut Slot[K, V] = &mut self.slots[slot];
+        unsafe("the entry is there, and the map stays borrowed exclusively") {
+            return s.value.ptr().to_mut();
+        }
+    }
+
+    /// Takes an entry out whose position is at `at` in the table.
+    fn take(&mut self, at: usize) -> (K, V) in *self {
+        let mask: usize = self.table.len() - 1;
+        let p: PtrMut[u64] = self.table.span_mut().ptr();
+        let slot: usize = slot_of(self.table[at]);
+        // Those that come after it move closer to where their hashes lead, so that no 0 separates them from there.
+        var free: usize = at;
+        var i: usize = at;
+        loop {
+            i = i.wrapping_add(1) & mask;
+            unsafe("`mask` keeps the place inside the table") {
+                let w: u64 = p.add(i).read();
+                if w == 0 {
+                    p.add(free).write(0);
+                    break;
+                }
+                let home: usize = start(self.slots[slot_of(w)].hash, mask);
+                if (i.wrapping_sub(home) & mask) >= (i.wrapping_sub(free) & mask) {
+                    p.add(free).write(w);
+                    free = i;
+                }
+            }
+        }
+        self.live -= 1;
+        let s: &mut Slot[K, V] = &mut self.slots[slot];
+        s.hash = 0;
+        unsafe("the entry was there, and the slot is a hole now") {
+            let out: (K, V) = (s.key.ptr().read(), s.value.ptr().read());
+            while self.slots.len() > 0 and self.slots[self.slots.len() - 1].hash == 0 {
+                self.slots.truncate(self.slots.len() - 1);
+            }
+            return out;
+        }
+    }
+}
+
+/// The first place in the table for a hash.
+fn start(h: u64, mask: usize) effects [] -> usize {
+    return usize.truncate(h.wrapping_shr(1)) & mask;
+}
+
+fn word(h: u64, slot: usize) effects [] -> u64 {
+    return (h & 0xffff_ffff_0000_0000) | u64.from(slot.wrapping_add(1));
+}
+
+fn slot_of(w: u64) effects [] -> usize {
+    return usize.truncate(w & 0xffff_ffff).wrapping_sub(1);
+}
+
+impl[ref K: Hash + Eq, ref V] HashMap[K, V] {
+    /// An empty map with memory for `count` entries.
+    pub fn with_capacity(count: usize) effects [alloc, trap] -> HashMap[K, V] {
+        var m: HashMap[K, V] = HashMap.new();
+        m.reserve(count);
+        return m;
+    }
+
+    /// A map with the pairs of an array, a view, a vector or an iterator.
+    pub fn from[ref E: Elements[(K, V)]](
+        pairs: E,
+    ) effects [alloc, trap, E] -> HashMap[K, V] in pairs {
+        var m: HashMap[K, V] = HashMap.new();
+        m.extend(pairs);
+        return m;
+    }
+
+    /// Adds pairs. The value of a key that is there already is replaced.
+    pub fn extend[ref E: Elements[(K, V)]](&mut self in pairs, pairs: E) effects [alloc, trap, E] {
+        var rest: E.Rest = pairs.elements();
+        loop {
+            let (k, v) = E.next_of(&mut rest) orelse break;
+            self.insert(k, v);
+        }
+    }
+
+    /// Makes space for `more` entries.
+    pub fn reserve(&mut self, more: usize) effects [alloc, trap] {
+        let needed: usize = self.slots.len() + more;
+        var size: usize = self.table.len().max(8);
+        while size / 4 * 3 < needed {
+            size *= 2;
+        }
+        if size == self.table.len() {
+            return;
+        }
+        assert(size <= 0x1_0000_0000);
+        self.table = Vec.filled(size, 0);
+        if self.seed == 0 {
+            self.seed = u64.from(self.table.span().ptr().addr()) | 1;
+        }
+        self.close_holes();
+        self.slots.reserve(size / 4 * 3 - self.slots.len());
+        self.place_all();
+    }
+
+    fn hash_of[ref Q: KeyOf[K]](&self, key: &Q) -> u64 {
+        var state: WordHasher = WordHasher.with_seed(self.seed);
+        key.hash_key(&mut state);
+        return state.finish() | LIVE;
+    }
+
+    /// Where a key is in the table, or `usize.MAX`.
+    fn find[ref Q: KeyOf[K]](&self, h: u64, key: &Q) -> usize {
+        let size: usize = self.table.len();
+        if size == 0 {
+            return usize.MAX;
+        }
+        let mask: usize = size - 1;
+        let table: Ptr[u64] = self.table.span().ptr();
+        let slots: Ptr[Slot[K, V]] = self.slots.span().ptr();
+        var i: usize = start(h, mask);
+        loop {
+            unsafe("`mask` keeps the place inside the table, whose words lead to slots with entries") {
+                let w: u64 = table.add(i).read();
+                if w == 0 {
+                    return usize.MAX;
+                }
+                if (w ^ h) < 0x1_0000_0000 and key.is_key(
+                    slots.add(slot_of(w)).to_ref().key.get(),
+                ) {
+                    return i;
+                }
+            }
+            i = i.wrapping_add(1) & mask;
+        }
+    }
+
+    /// The slot of a key, or `none`.
+    fn slot[ref Q: KeyOf[K]](&self, key: &Q) -> Option[usize] {
+        if self.live == 0 {
+            return Option.none;
+        }
+        let at: usize = self.find(self.hash_of(key), key);
+        return at == usize.MAX ? Option.none : Option.some(slot_of(self.table[at]));
+    }
+
+    /// The value of a key.
+    pub fn get[ref Q: KeyOf[K]](&self, key: Q) -> Option[&V] in self {
+        let i: usize = self.slot(&key) orelse return Option.none;
+        return Option.some(self.slots[i].value.get());
+    }
+
+    /// The value of a key, which can be changed.
+    pub fn get_mut[ref Q: KeyOf[K]](&mut self, key: Q) -> Option[&mut V] in self {
+        let i: usize = self.slot(&key) orelse return Option.none;
+        return Option.some(self.value_at(i));
+    }
+
+    pub fn contains_key[ref Q: KeyOf[K]](&self, key: Q) -> bool {
+        return self.slot(&key).is_some();
+    }
+
+    /// Gives a key a value. If the key was there, its old value is returned, and it stays where it was in the order.
+    @discardable
+    pub fn insert(
+        &mut self in [key, value],
+        key: K,
+        value: V,
+    ) effects [alloc, trap] -> Option[V] in *self {
+        let h: u64 = self.hash_of(& &key);
+        let at: usize = self.find(h, & &key);
+        if at != usize.MAX {
+            let slot: usize = slot_of(self.table[at]);
+            return Option.some(replace(self.value_at(slot), value));
+        }
+        if self.seed == 0 {
+            self.grow();
+            let _ = self.add(self.hash_of(& &key), key, value);
+        } else {
+            let _ = self.add(h, key, value);
+        }
+        return Option.none;
+    }
+
+    /// Takes a key out and gives its value. The others keep their order.
+    @discardable
+    pub fn remove[ref Q: KeyOf[K]](&mut self, key: Q) -> Option[V] in *self {
+        let (_, value) = self.remove_entry(key) orelse return Option.none;
+        return Option.some(value);
+    }
+
+    /// Takes a key out and gives it with its value.
+    pub fn remove_entry[ref Q: KeyOf[K]](&mut self, key: Q) -> Option[(K, V)] in *self {
+        if self.live == 0 {
+            return Option.none;
+        }
+        let at: usize = self.find(self.hash_of(&key), &key);
+        return at == usize.MAX ? Option.none : Option.some(self.take(at));
+    }
+
+    /// The place of a key, whether it is there or not: `*m.entry(k).or_insert(0) += 1;`.
+    pub fn entry(&mut self in key, key: K) effects [alloc, trap] -> Entry[K, V] in [self, key] {
+        if self.seed == 0 {
+            self.grow();
+        }
+        let h: u64 = self.hash_of(& &key);
+        let at: usize = self.find(h, & &key);
+        let slot: usize = at == usize.MAX ? at : slot_of(self.table[at]);
+        return Entry(map: self, hash: h, slot: slot, key: key);
+    }
+}
+
+/// The place of a key in a map.
+pub ref struct Entry[ref K, ref V] {
+    map: &mut HashMap[K, V],
+    hash: u64,
+    /// `usize.MAX` if the key is not there.
+    slot: usize,
+    key: K,
+}
+
+impl[ref K, ref V] Entry[K, V] {
+    /// The value of the key, which is `value` if there was none.
+    @discardable
+    pub fn or_insert(self in value, value: V) effects [alloc, trap] -> &mut V in [self, value] {
+        let Entry(map, hash, slot, key) = self;
+        if slot != usize.MAX {
+            return map.value_at(slot);
+        }
+        let new: usize = map.add(hash, key, value);
+        return map.value_at(new);
+    }
+
+    /// The value of the key, which is what `make` gives if there was none.
+    @discardable
+    pub fn or_insert_with[F: FnOnce() effects [trap, F] -> V](
+        self in make,
+        make: F,
+    ) effects [alloc, trap, F] -> &mut V in [self, make] {
+        let Entry(map, hash, slot, key) = self;
+        if slot != usize.MAX {
+            return map.value_at(slot);
+        }
+        let new: usize = map.add(hash, key, make());
+        return map.value_at(new);
+    }
+
+    /// Changes the value if there is one.
+    pub fn and_modify[F: FnOnce(&mut V) effects [trap, F]](
+        self,
+        change: F,
+    ) effects [trap, F] -> Entry[K, V] in self {
+        let e: Entry[K, V] = self;
+        if e.slot != usize.MAX {
+            change(e.map.value_at(e.slot));
+        }
+        return e;
+    }
+}
+
+impl[ref K, ref V: Default] Entry[K, V] {
+    /// The value of the key, which is the default of its type if there was none.
+    @discardable
+    pub fn or_default(self) effects [alloc, trap] -> &mut V in self {
+        let Entry(map, hash, slot, key) = self;
+        if slot != usize.MAX {
+            return map.value_at(slot);
+        }
+        let new: usize = map.add(hash, key, V.default());
+        return map.value_at(new);
+    }
+}
+
+impl[ref K, ref V] Drop for HashMap[K, V] {
+    fn drop(&mut self) effects [] {
+        self.clear();
+    }
+}
+
+/// Borrows of the keys and values of a map.
+pub ref struct Iter[ref K, ref V] {
+    rest: Span[Slot[K, V]],
+    left: usize,
+}
+
+impl[ref K, ref V] Iterator for Iter[K, V] {
+    type Item = (&K, &V);
+
+    fn next(&mut self) -> Option[(&K, &V)] in *self {
+        loop {
+            let s: &Slot[K, V] = self.rest.first() orelse return Option.none;
+            self.rest = self.rest[1..self.rest.len()];
+            if s.hash != 0 {
+                self.left -= 1;
+                return Option.some((s.key.get(), s.value.get()));
+            }
+        }
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}
+
+impl[ref K, ref V] DoubleEndedIterator for Iter[K, V] {
+    fn next_back(&mut self) -> Option[(&K, &V)] in *self {
+        loop {
+            let s: &Slot[K, V] = self.rest.last() orelse return Option.none;
+            self.rest = self.rest[0..self.rest.len() - 1];
+            if s.hash != 0 {
+                self.left -= 1;
+                return Option.some((s.key.get(), s.value.get()));
+            }
+        }
+    }
+}
+
+impl[ref K, ref V] core.iter.ExactSizeIterator for Iter[K, V] {
+}
+
+/// Borrows of the keys and values of a map, where the values can be changed.
+pub ref struct IterMut[ref K, ref V] {
+    rest: SpanMut[Slot[K, V]],
+    left: usize,
+}
+
+impl[ref K, ref V] Iterator for IterMut[K, V] {
+    type Item = (&K, &mut V);
+
+    fn next(&mut self) -> Option[(&K, &mut V)] in *self {
+        let s: &mut Slot[K, V] = next_entry(&mut self.rest) orelse return Option.none;
+        self.left -= 1;
+        unsafe("the key and the value are apart, and the slot is given away only here") {
+            return Option.some((Ptr.from(s.key.get()).to_ref(), s.value.ptr().to_mut()));
+        }
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}
+
+/// Takes the slots up to the first one with an entry from the front of a view.
+fn next_entry[ref K, ref V](rest: &mut SpanMut[Slot[K, V]]) -> Option[&mut Slot[K, V]] in *rest {
+    loop {
+        let count: usize = rest.len();
+        if count == 0 {
+            return Option.none;
+        }
+        let p: PtrMut[Slot[K, V]] = rest.ptr();
+        unsafe("the first slot is given away, and the view that stays has only the others") {
+            *rest = SpanMut.from_raw(p.add(1), count - 1);
+            if p.to_ref().hash != 0 {
+                return Option.some(p.to_mut());
+            }
+        }
+    }
+}
+
+pub ref struct Keys[ref K, ref V] {
+    inner: Iter[K, V],
+}
+
+impl[ref K, ref V] Iterator for Keys[K, V] {
+    type Item = &K;
+
+    fn next(&mut self) -> Option[&K] in *self {
+        let (k, _) = self.inner.next() orelse return Option.none;
+        return Option.some(k);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.left;
+    }
+}
+
+impl[ref K, ref V] core.iter.ExactSizeIterator for Keys[K, V] {
+}
+
+pub ref struct Values[ref K, ref V] {
+    inner: Iter[K, V],
+}
+
+impl[ref K, ref V] Iterator for Values[K, V] {
+    type Item = &V;
+
+    fn next(&mut self) -> Option[&V] in *self {
+        let (_, v) = self.inner.next() orelse return Option.none;
+        return Option.some(v);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.left;
+    }
+}
+
+impl[ref K, ref V] core.iter.ExactSizeIterator for Values[K, V] {
+}
+
+pub ref struct ValuesMut[ref K, ref V] {
+    rest: SpanMut[Slot[K, V]],
+    left: usize,
+}
+
+impl[ref K, ref V] Iterator for ValuesMut[K, V] {
+    type Item = &mut V;
+
+    fn next(&mut self) -> Option[&mut V] in *self {
+        let s: &mut Slot[K, V] = next_entry(&mut self.rest) orelse return Option.none;
+        self.left -= 1;
+        unsafe("the slot is given away only here") {
+            return Option.some(s.value.ptr().to_mut());
+        }
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}
+
+/// The keys and values themselves.
+pub struct IntoIter[ref K, ref V] {
+    /// The slots from `next` on still have their entries.
+    slots: Vec[Slot[K, V]],
+    next: usize,
+    left: usize,
+}
+
+impl[ref K, ref V] Iterator for IntoIter[K, V] {
+    type Item = (K, V);
+
+    fn next(&mut self) effects [] -> Option[(K, V)] in *self {
+        loop {
+            if self.next >= self.slots.len() {
+                return Option.none;
+            }
+            unsafe("the slot is there, and is never looked at again") {
+                let s: &mut Slot[K, V] = self.slots.span_mut().ptr().add(self.next).to_mut();
+                self.next = self.next.wrapping_add(1);
+                if s.hash != 0 {
+                    self.left = self.left.wrapping_sub(1);
+                    return Option.some((s.key.ptr().read(), s.value.ptr().read()));
+                }
+            }
+        }
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}
+
+impl[ref K, ref V] core.iter.ExactSizeIterator for IntoIter[K, V] {
+}
+
+impl[ref K, ref V] Drop for IntoIter[K, V] {
+    /// Destroys the entries that nobody has taken.
+    fn drop(&mut self) effects [] {
+        loop {
+            let _ = self.next() orelse break;
+        }
+    }
+}
+
+impl[ref K, ref V] IntoIterator for HashMap[K, V] {
+    type Iter = IntoIter[K, V];
+
+    fn into_iter(self) effects [] -> IntoIter[K, V] in self {
+        var m: HashMap[K, V] = self;
+        let left: usize = replace(&mut m.live, 0);
+        return IntoIter(slots: replace(&mut m.slots, Vec.new()), next: 0, left: left);
+    }
+}
+
+impl[ref K, ref V] IntoIterator for &HashMap[K, V] {
+    type Iter = Iter[K, V];
+
+    fn into_iter(self) effects [] -> Iter[K, V] in self {
+        return self.iter();
+    }
+}
+
+impl[ref K, ref V] IntoIterator for &mut HashMap[K, V] {
+    type Iter = IterMut[K, V];
+
+    fn into_iter(self) effects [] -> IterMut[K, V] in self {
+        return self.iter_mut();
+    }
+}
+
+impl[ref K: Hash + Eq, ref V] FromIterator[(K, V)] for HashMap[K, V] {
+    fn from_iter[ref I: Iterator, I.Item = (K, V)](
+        source: I,
+    ) effects [alloc, trap, I] -> HashMap[K, V] in source {
+        var m: HashMap[K, V] = HashMap.with_capacity(source.at_least());
+        var rest: I = source;
+        for (k, v) in &mut rest {
+            m.insert(k, v);
+        }
+        return m;
+    }
+}
+
+impl[ref K, ref V] Default for HashMap[K, V] {
+    fn default() effects [] -> HashMap[K, V] {
+        return HashMap.new();
+    }
+}
+
+impl[ref K: Clone + Hash + Eq, ref V: Clone] Clone for HashMap[K, V] {
+    fn clone(&self) effects [alloc, trap] -> HashMap[K, V] in *self {
+        var m: HashMap[K, V] = HashMap.with_capacity(self.live);
+        for (k, v) in self.iter() {
+            m.insert(k.clone(), v.clone());
+        }
+        return m;
+    }
+}
+
+impl[ref K: Hash + Eq, ref V: PartialEq] PartialEq for HashMap[K, V] {
+    /// Whether both have the same keys with equal values, in whatever order.
+    fn eq(&self, other: &HashMap[K, V]) -> bool {
+        if self.live != other.live {
+            return false;
+        }
+        for (k, v) in self.iter() {
+            let w: &V = other.get(k) orelse return false;
+            if *v != *w {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+impl[ref K: Hash + Eq, ref V: Eq] Eq for HashMap[K, V] {
+}
+
+impl[ref K: Format, ref V: Format] Format for HashMap[K, V] {
+    fn format(&self, out: &mut Formatter) {
+        var before: str = "";
+        out.write_str("{");
+        for (k, v) in self.iter() {
+            out.write(f"{before}{k}: {v}");
+            before = ", ";
+        }
+        out.write_str("}");
+    }
+}
+
+/// Values of which each is there once, in the order in which they were added.
+pub struct HashSet[ref T] {
+    map: HashMap[T, ()],
+}
+
+impl[ref T] HashSet[T] {
+    /// An empty set, which has no memory yet.
+    pub fn new() effects [] -> HashSet[T] {
+        return HashSet(map: HashMap.new());
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.map.live;
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.map.live == 0;
+    }
+
+    pub fn clear(&mut self) effects [] {
+        self.map.clear();
+    }
+
+    /// Borrows of the values.
+    pub fn iter(&self) effects [] -> Keys[T, ()] in self {
+        return self.map.keys();
+    }
+
+    /// Keeps only the values for which `keep` is true.
+    pub fn retain[F: FnMut(&T) effects [trap, F] -> bool](&mut self, keep: F) effects [trap, F] {
+        var f: F = keep;
+        self.map.retain(fn [&mut f] (x: &T, _nothing: &mut ()) -> bool {
+            return f(x);
+        });
+    }
+}
+
+impl[ref T: Hash + Eq] HashSet[T] {
+    pub fn with_capacity(count: usize) effects [alloc, trap] -> HashSet[T] {
+        return HashSet(map: HashMap.with_capacity(count));
+    }
+
+    /// A set of the values of an array, a view, a vector or an iterator.
+    pub fn from[ref E: Elements[T]](values: E) effects [alloc, trap, E] -> HashSet[T] in values {
+        var s: HashSet[T] = HashSet.new();
+        s.extend(values);
+        return s;
+    }
+
+    pub fn extend[ref E: Elements[T]](&mut self in values, values: E) effects [alloc, trap, E] {
+        var rest: E.Rest = values.elements();
+        loop {
+            self.insert(E.next_of(&mut rest) orelse break);
+        }
+    }
+
+    /// Adds a value. The result is whether it is new.
+    @discardable
+    pub fn insert(&mut self in value, value: T) effects [alloc, trap] -> bool {
+        if self.map.contains_key(&value) {
+            return false;
+        }
+        self.map.insert(value, ());
+        return true;
+    }
+
+    /// Takes a value out. The result is whether it was there.
+    @discardable
+    pub fn remove[ref Q: KeyOf[T]](&mut self, value: Q) -> bool {
+        return self.map.remove_entry(value).is_some();
+    }
+
+    pub fn contains[ref Q: KeyOf[T]](&self, value: Q) -> bool {
+        return self.map.contains_key(value);
+    }
+
+    /// The values that are in both, in the order of this set.
+    pub fn intersection(&self, other: &HashSet[T]) effects [] -> Common[T] in [self, other] {
+        return Common(inner: self.iter(), other: other, wanted: true);
+    }
+
+    /// The values of this set that `other` does not have.
+    pub fn difference(&self, other: &HashSet[T]) effects [] -> Common[T] in [self, other] {
+        return Common(inner: self.iter(), other: other, wanted: false);
+    }
+
+    /// The values of both, those of this set first.
+    pub fn union(
+        &self,
+        other: &HashSet[T],
+    ) effects [] -> core.iter.Chain[Keys[T, ()], Common[T]] in [self, other] {
+        return self.iter().chain(other.difference(self));
+    }
+
+    /// The values that only one of them has, those of this set first.
+    pub fn symmetric_difference(
+        &self,
+        other: &HashSet[T],
+    ) effects [] -> core.iter.Chain[Common[T], Common[T]] in [self, other] {
+        return self.difference(other).chain(other.difference(self));
+    }
+
+    pub fn is_subset(&self, other: &HashSet[T]) -> bool {
+        return self.len() <= other.len() and self.difference(other).next().is_none();
+    }
+
+    pub fn is_superset(&self, other: &HashSet[T]) -> bool {
+        return other.is_subset(self);
+    }
+
+    /// Whether they have no value in common.
+    pub fn is_disjoint(&self, other: &HashSet[T]) -> bool {
+        return self.intersection(other).next().is_none();
+    }
+}
+
+/// The values of a set that another one has, or has not.
+pub ref struct Common[ref T] {
+    inner: Keys[T, ()],
+    other: &HashSet[T],
+    wanted: bool,
+}
+
+impl[ref T: Hash + Eq] Iterator for Common[T] {
+    type Item = &T;
+
+    fn next(&mut self) -> Option[&T] in *self {
+        loop {
+            let x: &T = self.inner.next() orelse return Option.none;
+            if self.other.contains(x) == self.wanted {
+                return Option.some(x);
+            }
+        }
+    }
+}
+
+/// The values themselves.
+pub struct IntoValues[ref T] {
+    inner: IntoIter[T, ()],
+}
+
+impl[ref T] Iterator for IntoValues[T] {
+    type Item = T;
+
+    fn next(&mut self) effects [] -> Option[T] in *self {
+        let (x, _) = self.inner.next() orelse return Option.none;
+        return Option.some(x);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.left;
+    }
+}
+
+impl[ref T] IntoIterator for HashSet[T] {
+    type Iter = IntoValues[T];
+
+    fn into_iter(self) effects [] -> IntoValues[T] in self {
+        return IntoValues(inner: self.map.into_iter());
+    }
+}
+
+impl[ref T] IntoIterator for &HashSet[T] {
+    type Iter = Keys[T, ()];
+
+    fn into_iter(self) effects [] -> Keys[T, ()] in self {
+        return self.iter();
+    }
+}
+
+impl[ref T: Hash + Eq] FromIterator[T] for HashSet[T] {
+    fn from_iter[ref I: Iterator, I.Item = T](
+        source: I,
+    ) effects [alloc, trap, I] -> HashSet[T] in source {
+        var s: HashSet[T] = HashSet.with_capacity(source.at_least());
+        var rest: I = source;
+        for x in &mut rest {
+            s.insert(x);
+        }
+        return s;
+    }
+}
+
+impl[ref T] Default for HashSet[T] {
+    fn default() effects [] -> HashSet[T] {
+        return HashSet.new();
+    }
+}
+
+impl[ref T: Clone + Hash + Eq] Clone for HashSet[T] {
+    fn clone(&self) effects [alloc, trap] -> HashSet[T] in *self {
+        return HashSet(map: self.map.clone());
+    }
+}
+
+impl[ref T: Hash + Eq] PartialEq for HashSet[T] {
+    /// Whether both have the same values, in whatever order.
+    fn eq(&self, other: &HashSet[T]) -> bool {
+        return self.len() == other.len() and self.is_subset(other);
+    }
+}
+
+impl[ref T: Hash + Eq] Eq for HashSet[T] {
+}
+
+impl[ref T: Format] Format for HashSet[T] {
+    fn format(&self, out: &mut Formatter) {
+        var before: str = "";
+        out.write_str("{");
+        for x in self.iter() {
+            out.write(f"{before}{x}");
+            before = ", ";
+        }
+        out.write_str("}");
+    }
+}
+
+impl[ref K: Hash + Eq, ref V] core.iter.Extend[(K, V)] for HashMap[K, V] {
+    fn with_one(self, value: (K, V)) effects [alloc, trap] -> HashMap[K, V] in [self, value] {
+        var out: HashMap[K, V] = self;
+        out.insert(value.0, value.1);
+        return out;
+    }
+}
+
+impl[ref T: Hash + Eq] core.iter.Extend[T] for HashSet[T] {
+    fn with_one(self, value: T) effects [alloc, trap] -> HashSet[T] in [self, value] {
+        var out: HashSet[T] = self;
+        out.insert(value);
+        return out;
+    }
+}

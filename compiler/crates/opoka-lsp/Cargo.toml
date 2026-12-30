@@ -1,0 +1,21 @@
+[package]
+name = "opoka-lsp"
+description = "Language server: what editors show about programs, over the Language Server Protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-diag.workspace = true
+opoka-library.workspace = true
+opoka-protocol.workspace = true
+opoka-query.workspace = true
+opoka-syntax.workspace = true
+opoka-tree.workspace = true
+opoka-types.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

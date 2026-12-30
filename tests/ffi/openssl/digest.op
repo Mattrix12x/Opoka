@@ -1,0 +1,32 @@
+//! The SHA-256 of a text, by OpenSSL. `opc bind openssl/evp.h` makes the declarations, and it is run with `-l crypto`.
+
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use evp;
+use std.io;
+
+fn main() effects [alloc, block, io, trap] {
+    var out: [u8; 64] = [0; 64];
+    var length: c.UInt = 0;
+    let parts: [str; 2] = ["ab", "c"];
+    unsafe("the context is freed once, and `out` has the largest size of a digest") {
+        let context: PtrMut[evp.EvpMdCtx] = evp.evp_md_ctx_new();
+        assert(evp.evp_digest_init_ex(context, evp.evp_sha256(), PtrMut.null()) == 1);
+        for p in parts.span() {
+            assert(evp.evp_digest_update(context, p.as_bytes().ptr().cast[c.Void](), p.len()) == 1);
+        }
+        assert(
+            evp.evp_digest_final_ex(
+                context,
+                PtrMut.from(&mut out).cast[u8](),
+                PtrMut.from(&mut length),
+            ) == 1,
+        );
+        evp.evp_md_ctx_free(context);
+    }
+    for b in out.span()[0..usize.truncate(length)] {
+        io.print(f"{b:02x}");
+    }
+    io.println(f"");
+}

@@ -1,0 +1,17 @@
+/// Where `x` stands in numbers that are sorted.
+fn position(sorted: Span[i32], x: i32) -> Option[usize] {
+    var low: usize = 0;
+    var high: usize = sorted.len();
+    while low < high {
+        let middle: usize = (low + high) / 2;
+        if sorted[middle] == x {
+            return Option.some(middle);
+        }
+        if sorted[middle] < x {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return Option.none;
+}

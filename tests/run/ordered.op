@@ -1,0 +1,352 @@
+// Ordered maps and sets, heaps and queues against lists that do the same in the simplest way, on numbers from a
+// generator, and the iterator functions that need more than the next element.
+use alloc.btree.BTreeMap;
+use alloc.btree.BTreeSet;
+use alloc.deque.VecDeque;
+use alloc.heap.BinaryHeap;
+use alloc.map.HashSet;
+use core.cell.Cell;
+use core.cmp.Ordering;
+use core.cmp.Reverse;
+use core.iter;
+
+struct Random {
+    state: u32,
+}
+
+impl Random {
+    fn next(&mut self) effects [] -> u32 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 17;
+        self.state ^= self.state << 5;
+        return self.state;
+    }
+}
+
+fn even(x: &u32) -> bool {
+    return *x % 2 == 0;
+}
+
+/// The keys that are marked in a list, in a range.
+fn marked(there: &Vec[bool], from: u32, to: u32) effects [alloc, trap] -> Vec[u32] {
+    return (from..to).filter(fn [there] (k: &u32) -> bool {
+        return there[usize.from(*k)];
+    }).collect();
+}
+
+/// Adds and removes keys below `size`, more of one or of the other in turns, so that nodes divide and join.
+fn walk(size: u32, rounds: u32) effects [alloc, trap] {
+    var r: Random = Random(state: 12345);
+    var m: BTreeMap[u32, u32] = BTreeMap.new();
+    var there: Vec[bool] = Vec.filled(usize.from(size), false);
+    for round in 0..rounds {
+        let x: u32 = r.next();
+        let k: u32 = x % size;
+        let at: usize = usize.from(k);
+        let most: u32 = round / (size * 4) % 2 == 0 ? 3 : 1;
+        if (x >> 16) % 4 < most {
+            let old: Option[u32] = m.insert(k, k * 3);
+            assert(old == (there[at] ? Option.some(k * 3) : Option.none));
+            there[at] = true;
+        } else {
+            assert(m.remove(k).is_some() == there[at]);
+            there[at] = false;
+        }
+        assert(m.contains_key(k) == there[at] and m.contains_key(&k) == there[at]);
+        if round % 97 != 0 {
+            continue;
+        }
+        let want: Vec[u32] = marked(&there, 0, size);
+        assert(m.len() == want.len() and m.keys().copied().collect[Vec[u32]]() == want);
+        assert(
+            m.iter().rev().map(fn (e: (&u32, &u32)) -> u32 {
+                return *e.1 / 3;
+            }).eq(want.iter().copied().rev()),
+        );
+        assert(
+            m.first_key_value().map(fn (e: (&u32, &u32)) -> u32 {
+                return *e.0;
+            }) == want.first().copied(),
+        );
+        assert(
+            m.last_key_value().map(fn (e: (&u32, &u32)) -> u32 {
+                return *e.0;
+            }) == want.last().copied(),
+        );
+        let end: u32 = r.next() % size;
+        let first: fn((&u32, &u32)) -> u32 = fn (e: (&u32, &u32)) -> u32 {
+            return *e.0;
+        };
+        assert(m.range(k..end).map(first).eq(marked(&there, k, end).into_iter()));
+        assert(m.range(k..=end).map(first).eq(marked(&there, k, end + 1).into_iter()));
+        assert(m.range_from(k).map(first).eq(marked(&there, k, size).into_iter()));
+        assert(m.range_to(k).map(first).eq(marked(&there, 0, k).into_iter()));
+    }
+}
+
+@test
+fn a_map_agrees_with_a_list() effects [alloc, trap] {
+    walk(7, 500);
+    walk(60, 3000);
+    walk(400, 9000);
+}
+
+/// Counts how many of its kind are alive.
+ref struct Counted {
+    alive: &Cell[i32],
+}
+
+impl Counted {
+    fn new(alive: &Cell[i32]) -> Counted in alive {
+        alive.set(alive.get() + 1);
+        return Counted(alive: alive);
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) effects [] {
+        self.alive.set(self.alive.get().wrapping_sub(1));
+    }
+}
+
+@test
+fn each_entry_is_destroyed_once() effects [alloc, trap] {
+    let alive: Cell[i32] = Cell.new(0);
+    var m: BTreeMap[u32, Counted] = BTreeMap.new();
+    for i in 0..300_u32 {
+        m.insert(i * 7 % 300, Counted.new(&alive));
+    }
+    assert(alive.get() == 300);
+    m.insert(5, Counted.new(&alive));
+    assert(alive.get() == 300 and m.len() == 300);
+    m.retain(fn (k: &u32, _v: &mut Counted) -> bool {
+        return *k % 3 != 0;
+    });
+    assert(alive.get() == 200 and m.len() == 200);
+    let _ = m.pop_first();
+    let _ = m.pop_last();
+    assert(alive.get() == 198 and not m.contains_key(1) and not m.contains_key(299));
+    var rest: alloc.btree.IntoIter[u32, Counted] = m.into_iter();
+    let _ = rest.next();
+    let _ = rest.next_back();
+    assert(alive.get() == 196 and rest.at_least() == 196);
+    let _ = rest;
+    assert(alive.get() == 0);
+}
+
+@test
+fn texts_are_keys() effects [alloc, trap] {
+    var m: BTreeMap[String, u32] = BTreeMap.new();
+    for w in "the quick brown fox jumps over the lazy dog the end".split(' ') {
+        *m.entry(String.from(w)).or_insert(0) += 1;
+    }
+    assert(
+        String.format(
+            f"{m}",
+        ).as_str() == "{brown: 1, dog: 1, end: 1, fox: 1, jumps: 1, lazy: 1, over: 1, quick: 1, the: 3}",
+    );
+    assert(m.get("the") == Option.some(&3) and m.get("cat").is_none());
+    let some: Vec[&String] = m.range("e".."k").map(fn (e: (&String, &u32)) -> &String in e {
+        return e.0;
+    }).collect();
+    assert(String.format(f"{some}").as_str() == "[end, fox, jumps]");
+    for (_, n) in &mut m {
+        *n += 1;
+    }
+    for (_, n) in m.range_mut("a".."f") {
+        *n *= 10;
+    }
+    m.entry(String.from("new")).or_default();
+    let _ = m.entry(String.from("the")).and_modify(fn (n: &mut u32) {
+        *n = 0;
+    });
+    let copy: BTreeMap[String, u32] = m.clone();
+    assert(copy == m and m.values().sum[u32]() == 20 * 3 + 2 * 5);
+    *(m.get_mut("new") orelse trap("it is there")) = 1;
+    assert(copy != m);
+}
+
+@test
+fn sets_are_combined_in_their_order() effects [alloc, trap] {
+    let a: BTreeSet[u32] = BTreeSet.from([5, 1, 9, 3]);
+    let b: BTreeSet[u32] = (3_u32..6).collect();
+    let all: Vec[&u32] = a.union(&b).collect();
+    let both: Vec[&u32] = a.intersection(&b).collect();
+    let less: Vec[&u32] = a.difference(&b).collect();
+    let one: Vec[&u32] = a.symmetric_difference(&b).collect();
+    let text: String = String.format(f"{all} {both} {less} {one} {a}");
+    assert(text.as_str() == "[1, 3, 4, 5, 9] [3, 5] [1, 9] [1, 4, 9] {1, 3, 5, 9}");
+    assert(a.first() == Option.some(&1) and a.last() == Option.some(&9));
+    assert(not a.is_subset(&b) and not a.is_disjoint(&b));
+    assert(BTreeSet.from([3_u32, 5]).is_subset(&a) and a.contains(9));
+    let none: BTreeSet[u32] = BTreeSet.new();
+    assert(none.is_subset(&a) and none.union(&a).count() == 4 and none.first().is_none());
+}
+
+@test
+fn a_heap_gives_the_largest_first() effects [alloc, trap] {
+    var r: Random = Random(state: 99);
+    var h: BinaryHeap[u32] = BinaryHeap.new();
+    var list: Vec[u32] = Vec.new();
+    for _ in 0..3000 {
+        let x: u32 = r.next();
+        if x % 5 < 3 {
+            h.push(x % 100);
+            list.push(x % 100);
+            list.sort();
+        } else {
+            assert(h.peek() == list.last() and h.pop() == list.pop());
+        }
+    }
+    assert(h.len() == list.len() and h.clone().into_sorted_vec() == list);
+    assert(BinaryHeap.from(list.clone()).into_sorted_vec() == list);
+    var next: BinaryHeap[Reverse[(u32, char)]] = BinaryHeap.new();
+    next.extend([Reverse(value: (3, 'c')), Reverse(value: (1, 'z')), Reverse(value: (1, 'a'))]);
+    var order: String = String.new();
+    loop {
+        order.push((next.pop() orelse break).value.1);
+    }
+    assert(order.as_str() == "azc");
+}
+
+@test
+fn a_queue_agrees_with_a_list() effects [alloc, trap] {
+    var r: Random = Random(state: 7);
+    var q: VecDeque[u32] = VecDeque.new();
+    var list: Vec[u32] = Vec.new();
+    for i in 0..3000_u32 {
+        let x: u32 = r.next();
+        match x % 9 {
+            0..=2 => {
+                q.push_back(i);
+                list.push(i);
+            }
+            3 | 4 => {
+                q.push_front(i);
+                list.insert(0, i);
+            }
+            5 => {
+                let first: Option[u32] = list.is_empty() ? Option.none : Option.some(
+                    list.remove(0),
+                );
+                assert(q.pop_front() == first);
+            }
+            6 => {
+                assert(q.pop_back() == list.pop());
+            }
+            7 => {
+                q.retain(even);
+                list.retain(even);
+            }
+            _ => {
+                q.make_contiguous().sort();
+                list.sort();
+                for y in &mut q {
+                    *y += 1;
+                }
+                for y in &mut list {
+                    *y += 1;
+                }
+            }
+        }
+        q.truncate(20);
+        list.truncate(20);
+        assert(q.iter().eq(list.iter()) and q.iter().rev().eq(list.iter().rev()));
+        assert(q.contains(&i) == list.contains(&i));
+    }
+}
+
+@test
+fn iterators_from_both_ends() effects [alloc, trap] {
+    let v: Vec[u32] = (1_u32..=10).collect();
+    let (some, others): (Vec[u32], Vec[u32]) = v.iter().copied().partition(even);
+    assert(some == Vec.from([2, 4, 6, 8, 10]) and others == Vec.from([1, 3, 5, 7, 9]));
+    let (places, values): (Vec[usize], Vec[&u32]) = v.iter().enumerate().unzip();
+    assert(places.iter().sum[usize]() == 45 and *values[9] == 10);
+    let last: Vec[(usize, &u32)] = v.iter().enumerate().rev().take(2).collect();
+    assert(String.format(f"{last}").as_str() == "[(9, 10), (8, 9)]");
+    let pairs: Vec[(&u32, usize)] = v.iter().zip(0_usize..4).rev().collect();
+    assert(String.format(f"{pairs}").as_str() == "[(4, 3), (3, 2), (2, 1), (1, 0)]");
+    let sums: Vec[u32] = v.iter().scan(0_u32, fn (sum: &mut u32, x: &u32) -> Option[u32] {
+        *sum += *x;
+        return *sum < 20 ? Option.some(*sum) : Option.none;
+    }).collect();
+    assert(sums == Vec.from([1, 3, 6, 10, 15]));
+    let powers: iter.Successors[u32, fn(&u32) -> Option[u32]] = iter.successors(
+        Option.some(1),
+        fn (x: &u32) -> Option[u32] {
+            return x.checked_mul(10);
+        },
+    );
+    assert(powers.last() == Option.some(1_000_000_000));
+    var n: u32 = 0;
+    assert(
+        iter.from_fn(fn [&mut n] () -> Option[u32] {
+            *n += 1;
+            return *n < 4 ? Option.some(*n) : Option.none;
+        }).sum[u32]() == 6,
+    );
+    assert(iter.once(7_u32).chain(iter.repeat_n(1_u32, 3)).sum[u32]() == 10);
+    assert(
+        v.iter().copied().reduce(fn (x: u32, y: u32) -> u32 {
+            return x * 2 + y;
+        }) == Option.some(2036),
+    );
+    assert(v.iter().len() == 10 and (0_i64..=3).len() == 4 and (3_i64..=0).len() == 0);
+    assert(v.chunks(3).len() == 4 and v.windows(3).len() == 8 and v.windows(11).len() == 0);
+    assert(
+        v.iter().chain([7_u32, 8].iter()).rev().skip(1).step_by(3).copied().eq(
+            [7_u32, 8, 5, 2].iter().copied(),
+        ),
+    );
+    assert(v.iter().cmp(v.iter().take(3)) == Ordering.greater);
+    let small: u32 = v.iter().copied().map_while(fn (x: u32) -> Option[u32] {
+        return x < 4 ? Option.some(x * x) : Option.none;
+    }).sum();
+    assert(small == 14);
+}
+
+struct Counter {
+    n: u32,
+}
+
+impl Counter {
+    fn add_all(&mut self, v: &Vec[u32]) {
+        v.iter().for_each(fn [&mut self] (x: &u32) {
+            self.n += *x;
+        });
+    }
+
+    fn above(&self, v: &Vec[u32]) -> usize {
+        return v.iter().filter(fn [self] (x: & &u32) -> bool {
+            return **x > self.n;
+        }).count();
+    }
+}
+
+@test
+fn a_closure_in_a_method_captures_the_receiver() effects [alloc, trap] {
+    let v: Vec[u32] = Vec.from([1, 2, 30]);
+    var c: Counter = Counter(n: 2);
+    assert(c.above(&v) == 1);
+    c.add_all(&v);
+    assert(c.n == 35 and c.above(&v) == 0);
+}
+
+@test
+fn sets_and_maps_have_an_order() effects [alloc, trap] {
+    let set = fn (list: Span[u32]) -> BTreeSet[u32] {
+        return list.iter().copied().collect();
+    };
+    let (a, b, c): (BTreeSet[u32], BTreeSet[u32], BTreeSet[u32]) = (set([1, 2].span()), set([1, 3].span()), set([1].span()));
+    assert(a < b and c < a and a.cmp(&a.clone()) == Ordering.equal and b.partial_cmp(&c) == Option.some(Ordering.greater));
+    var m: BTreeMap[u32, u32] = BTreeMap.new();
+    m.insert(1, 5);
+    var n: BTreeMap[u32, u32] = m.clone();
+    n.insert(1, 4);
+    assert(n < m and m > n and m.cmp(&m.clone()) == Ordering.equal);
+    // Equal sets are one key.
+    var seen: HashSet[BTreeSet[u32]] = HashSet.new();
+    assert(seen.insert(a.clone()) and not seen.insert(set([2, 1].span())) and seen.insert(b));
+    assert(seen.len() == 2);
+}

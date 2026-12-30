@@ -1,0 +1,4 @@
+// expect: Opoka writes negation as `not`
+fn flip(done: bool) -> bool {
+    return !done;
+}

@@ -1,0 +1,161 @@
+You are helping to test a new programming language. It is called Opoka, and you have never seen it. (It has nothing to do with the computer algebra system of that name.) All that you need is in this message. Please do not search the web and do not run any tools: the test is what you write by yourself, the first time.
+
+This is the second and harder round. Your answer goes to a real compiler and to hidden tests, which also try the edges: empty text, sizes of 0, numbers that are too large, characters of more than one byte. The exact syntax matters. If something is not explained, make your best guess.
+
+First comes the guide to the language, then the tasks.
+
+
+================ THE GUIDE ================
+
+{{guide}}
+
+================ PART 1: WRITE SIX PROGRAMS ================
+
+Use exactly these names and signatures. Add whatever else you need, but no `main` and no tests.
+
+**1.** A calculator for `i64`. It knows whole numbers, names of ASCII letters, `+ - * /` with the usual order, from left to right, parentheses, and `-` in front of a value, also several times (`--3` is 3). Spaces can stand between all of these. A division drops the rest. What a name stands for, `lookup` says. It fails with `unexpected(at)` if something stands at byte `at` that cannot be there, also behind a complete expression as in `1 2`; with `ends_too_soon` if the text ends where something has to follow; with `unknown(at)` if a name that starts at byte `at` stands for nothing; with `overflow` if a number or a result does not fit; and with `divides_by_zero`.
+
+```
+enum EvalError {
+    unexpected(at: usize),
+    ends_too_soon,
+    unknown(at: usize),
+    overflow,
+    divides_by_zero,
+}
+
+fn evaluate[ref F: Fn(str) effects [] -> Option[i64]](text: str, lookup: &F) fails EvalError -> i64
+```
+
+If you need memory for it, `effects [alloc, trap]` is fine too.
+
+**2.** A priority queue as a binary heap in a `Vec`. `pop` and `peek` give the smallest value. It has to work for values that cannot be copied, such as `String`.
+
+```
+struct Heap[T]              // with whatever fields you like
+fn new() effects [] -> Heap[T]
+fn len(&self) -> usize
+fn push(&mut self, value: T) effects [alloc, trap]
+fn pop(&mut self) -> Option[T]
+fn peek(&self) -> Option[&T] in self
+```
+
+These are methods of `impl[T: Ord] Heap[T]`.
+
+**3.** An iterator over the fields of a line, which are divided by commas. A field that starts with `"` ends at the next `"` and can have commas in between; its quotes do not belong to the value. `a,"b,c",,d` has the fields `a`, `b,c`, an empty one, and `d`. An empty line has one empty field, and `a,` has two. No memory is needed, and a field has to stay usable after the next one was asked for.
+
+```
+ref struct Fields           // with whatever fields you like
+fn fields(line: str) effects [] -> Fields in line
+impl Iterator for Fields    // its Item is a str
+```
+
+**4.** Breaks a text into lines of at most `width` characters (characters, not bytes; `width` is at least 1). Words are divided by one or more spaces, and as many as fit go into a line, with one space between them. A word with more than `width` characters starts on a new line and is cut into pieces of `width` characters; behind its last piece, the line goes on as usual. Lines have no spaces at their ends, and a text without words has no lines.
+
+```
+fn wrap(text: str, width: usize) effects [alloc, trap] -> Vec[String]
+```
+
+**5.** Accounts of three kinds behind one trait. `change` adds `amount`, which can be negative, and refuses if the account cannot do that; `missing` is by how much it goes too far, and then nothing changes. `Cash` never goes below 0. `Credit` can go down to `-limit`. `Jar` never goes below 0 or above `most`. `transfer` moves `amount` (more than 0) from one account to another and returns what is left in the first. It fails with `no_account(at)` if there is no such account (and if both are wrong, it names `from`), with `same_account` if both are the same, and with `refused` if one of the two refuses. After a failure, all accounts are as before.
+
+```
+struct Refused {
+    missing: i64,
+}
+
+trait Account {
+    fn balance(&self) -> i64;
+
+    fn change(&mut self, amount: i64) fails Refused;
+}
+
+struct Cash {
+    amount: i64,
+}
+
+struct Credit {
+    amount: i64,
+    limit: i64,
+}
+
+struct Jar {
+    amount: i64,
+    most: i64,
+}
+
+enum TransferError {
+    no_account(at: usize),
+    same_account,
+    refused(at: usize, missing: i64),
+}
+
+fn transfer(accounts: SpanMut[Box[dyn Account]], from: usize, to: usize, amount: i64) fails TransferError -> i64
+```
+
+**6.** Calls `action(0)`, `action(1)` and so on until one of them does not fail, and returns what that gives. If `times` attempts have failed, it fails like the last one. `times` is at least 1.
+
+```
+fn retry[T, E, ref F: FnMut(u32) fails E effects [X] -> T, effect X](
+    times: u32,
+    action: &mut F,
+) fails E effects [trap, X] -> T
+```
+
+
+================ PART 2: REPAIR FIVE PROGRAMS ================
+
+Each of these is wrong. Below it is what the compiler or a test really says; more mistakes may come to light when these are repaired. Write the whole program again so that it is right. Keep the names of functions, types and fields, and change a signature only if that is needed.
+
+{{repairs}}
+
+================ PART 3: TRANSLATE ONE PROGRAM ================
+
+**t1.** This is Rust. Write it in Opoka so that it does the same.
+
+```rust
+{{t1.rs}}```
+
+Use these names:
+
+```
+enum OrderError {
+    unknown_item(String),
+    not_enough(item: String, left: u32),
+    bad_number,
+}
+
+struct Stock                // with whatever fields you like
+fn new() effects [] -> Stock
+fn add(&mut self, name: str, count: u32) effects [alloc, trap]
+fn left(&self, name: str) -> Option[u32]
+fn order(&mut self, text: str) fails OrderError effects [alloc, trap] -> u32
+```
+
+
+================ PART 4: NOTES ================
+
+At most 12 short lines: what was missing or unclear in the guide or in the messages, where did you have to guess, and what in the language itself makes it hard to write correct programs?
+
+
+================ HOW TO ANSWER ================
+
+Answer with one single code block and nothing else. A line with four slashes starts each part, exactly like this:
+
+```
+//// model: (your name and version)
+//// 1
+(the program for 1)
+//// 2
+...
+//// 6
+...
+//// r1
+(the repaired program r1)
+...
+//// r5
+...
+//// t1
+(the program in Opoka)
+//// notes
+// (your notes)
+```

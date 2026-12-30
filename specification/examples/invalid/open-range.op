@@ -1,0 +1,4 @@
+// expect: hint: a range has both ends
+fn head(items: Span[u8]) -> u8 {
+    return items[..1][0];
+}

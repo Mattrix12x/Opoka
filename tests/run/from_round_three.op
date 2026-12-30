@@ -1,0 +1,67 @@
+//! What agents wrote who saw the language for the first time, and what is right since then: a borrow of a box for one of
+//! what it holds, and a `str` for an f-string.
+
+enum Tree {
+    leaf(i64),
+    pair(left: Box[Tree], right: Box[Tree]),
+}
+
+fn sum(t: &Tree) -> i64 {
+    match t {
+        Tree.leaf(n) => {
+            return *n;
+        }
+        Tree.pair(left, right) => {
+            return sum(left) + sum(right);
+        }
+    }
+}
+
+fn double(t: &mut Tree) {
+    match t {
+        Tree.leaf(n) => {
+            *n *= 2;
+        }
+        Tree.pair(left, right) => {
+            double(left);
+            double(right);
+        }
+    }
+}
+
+struct Node {
+    name: String,
+    next: Option[Box[Node]],
+}
+
+fn first(b: Box[Node]) -> String {
+    let n: Node = b.into_inner();
+    return n.name;
+}
+
+@test
+fn a_borrow_of_a_box_is_one_of_what_it_holds() effects [alloc, trap] {
+    var t: Box[Tree] = Box.new(
+        Tree.pair(left: Box.new(Tree.leaf(3)), right: Box.new(Tree.leaf(4))),
+    );
+    assert(sum(&t) == 7);
+    double(&mut t);
+    assert(sum(&t) == 14 and sum(&*t) == 14);
+}
+
+@test
+fn a_value_leaves_its_box() effects [alloc, trap] {
+    let b: Box[Node] = Box.new(Node(name: String.from("x"), next: Option.none));
+    assert(first(b).as_str() == "x");
+}
+
+@test
+fn a_text_can_stand_for_an_f_string() effects [alloc, trap] {
+    let text: str = "{not a place}";
+    let s: String = String.format(text);
+    assert(s.as_str() == "{not a place}");
+    var out: String = String.new();
+    out.write("a");
+    out.write(f"{-3:04} {~0_u8}");
+    assert(out.as_str() == "a-003 255");
+}

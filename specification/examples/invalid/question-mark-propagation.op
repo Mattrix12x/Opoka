@@ -1,0 +1,5 @@
+// expect: hint: failures propagate with a `try` prefix
+fn read_port(text: str) fails ParseError -> u16 {
+    let port: u16 = parse_u16(text)?;
+    return port;
+}

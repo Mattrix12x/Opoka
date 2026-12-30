@@ -1,0 +1,4 @@
+// expect: a C string ends at its first zero
+use core.c.CStr;
+
+const NAME: static CStr = c"ab\0";

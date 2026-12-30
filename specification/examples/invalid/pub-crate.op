@@ -1,0 +1,3 @@
+// expect: hint: visibility is `pub`, `internal`
+pub(crate) fn helper() {
+}

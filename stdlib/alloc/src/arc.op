@@ -1,0 +1,331 @@
+//! `Arc`: one value that several owners share, on any thread, and `Weak`, which only knows it.
+
+use alloc.boxed.Box;
+use core.atomic;
+use core.fmt.Formatter;
+use core.hash.Hasher;
+use core.hint.spin_loop;
+use core.mem.ManuallyDrop;
+use core.mem.forget;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+struct Shared[ref T] {
+    owners: Atomic[usize],
+    /// How many `Weak` there are, and one more as long as there is an owner. The last of them frees the memory. While
+    /// `get_mut` looks whether there is another owner, it is `LOCKED`.
+    weak: Atomic[usize],
+    /// It is destroyed or moved out when there is no owner any more.
+    value: ManuallyDrop[T],
+}
+
+const LOCKED: usize = usize.MAX;
+
+/// Shares a value with others that have an `Arc` of it. `*a` is that value, which nobody changes while it is shared:
+/// put a `Mutex` or an `Atomic` inside for that. The last owner destroys it.
+///
+/// A function that is not about the value is called as `Arc.ptr_eq(&a, &b)`, because `a.name()` is for the value.
+pub struct Arc[ref T] {
+    ptr: PtrMut[Shared[T]],
+}
+
+unsafe("owners on several threads only borrow the value, and any of them may destroy it") impl[
+    ref T: Send + Sync,
+] Send for Arc[T] {
+}
+
+unsafe("a borrow of an `Arc` gives a borrow of the value or another `Arc`") impl[
+    ref T: Send + Sync,
+] Sync for Arc[T] {
+}
+
+impl[ref T] Arc[T] {
+    pub fn new(value: T) effects [alloc, trap] -> Arc[T] in value {
+        let shared: Shared[T] = Shared(
+            owners: Atomic.new(1),
+            weak: Atomic.new(1),
+            value: ManuallyDrop.new(value),
+        );
+        return Arc(ptr: Box.new(shared).into_raw());
+    }
+
+    /// How many owners there are. Other threads may change that at any time.
+    pub fn strong_count(this: &Arc[T]) effects [] -> usize {
+        return this.shared().owners.load(Ordering.relaxed);
+    }
+
+    /// How many `Weak` there are. Other threads may change that at any time.
+    pub fn weak_count(this: &Arc[T]) effects [] -> usize {
+        let count: usize = this.shared().weak.load(Ordering.relaxed);
+        return count == LOCKED ? 0 : count.wrapping_sub(1);
+    }
+
+    /// Whether two of them share one value, and not only equal ones.
+    pub fn ptr_eq(a: &Arc[T], b: &Arc[T]) effects [] -> bool {
+        return a.ptr == b.ptr;
+    }
+
+    /// Something that knows the value and does not own it.
+    pub fn downgrade(this: &Arc[T]) effects [] -> Weak[T] in *this {
+        let weak: &Atomic[usize] = &this.shared().weak;
+        var count: usize = weak.load(Ordering.relaxed);
+        loop {
+            if count == LOCKED {
+                spin_loop();
+                count = weak.load(Ordering.relaxed);
+                continue;
+            }
+            // This pairs with the release in `is_alone`: what its owner has changed comes before.
+            let _ = weak.compare_exchange_weak(
+                count,
+                count.wrapping_add(1),
+                Ordering.acquire,
+                Ordering.relaxed,
+            ) catch now {
+                count = now;
+                continue;
+            };
+            return Weak(ptr: this.ptr);
+        }
+    }
+
+    /// The value for changing it, if nobody else has it or knows it.
+    pub fn get_mut(this: &mut Arc[T]) effects [] -> Option[&mut T] in this {
+        if not this.is_alone() {
+            return Option.none;
+        }
+        unsafe("this is the only owner, and it is borrowed exclusively") {
+            return Option.some(this.ptr.to_mut().value.ptr().to_mut());
+        }
+    }
+
+    /// Whether there is no other owner and no `Weak`.
+    fn is_alone(&self) effects [] -> bool {
+        let weak: &Atomic[usize] = &self.shared().weak;
+        // While this is locked, no owner makes a `Weak`, from which there could be another owner afterwards. The acquire
+        // pairs with the release of a `Weak` that has ended: if it had become an owner, that is in the count of owners.
+        let _ = weak.compare_exchange(1, LOCKED, Ordering.acquire, Ordering.relaxed) catch _ {
+            return false;
+        };
+        // This pairs with the release in `drop`: the others have ended their use of the value.
+        let alone: bool = self.shared().owners.load(Ordering.acquire) == 1;
+        weak.store(1, Ordering.release);
+        return alone;
+    }
+
+    /// The value, if nobody else has it. If several threads give up the last ones, exactly one gets it.
+    pub fn into_inner(this: Arc[T]) effects [] -> Option[T] in this {
+        let p: PtrMut[Shared[T]] = this.ptr;
+        let last: bool = this.leave();
+        unsafe("the count is right already, and the last owner takes the value") {
+            forget(this);
+            if not last {
+                return Option.none;
+            }
+            let value: T = p.to_mut().value.ptr().read();
+            forgotten(p);
+            return Option.some(value);
+        }
+    }
+
+    fn shared(&self) effects [] -> &Shared[T] in self {
+        unsafe("the value lives as long as it has an owner") {
+            return self.ptr.as_ref();
+        }
+    }
+
+    /// Counts one owner less, and says whether it was the last.
+    fn leave(&self) effects [] -> bool {
+        // What each owner has done with the value comes before what the last one does with it.
+        if self.shared().owners.fetch_sub_wrapping(1, Ordering.release) != 1 {
+            return false;
+        }
+        atomic.fence(Ordering.acquire);
+        return true;
+    }
+}
+
+impl[T: Clone] Arc[T] {
+    /// The value for changing it. If others have it or know it, this gets a clone of its own first.
+    pub fn make_mut(this: &mut Arc[T]) effects [alloc, trap] -> &mut T in this {
+        if not this.is_alone() {
+            *this = Arc.new((**this).clone());
+        }
+        unsafe("this is the only owner, and it is borrowed exclusively") {
+            return this.ptr.to_mut().value.ptr().to_mut();
+        }
+    }
+}
+
+/// Counts one less that knows a value, and frees the memory after the last one.
+fn forgotten[ref T](p: PtrMut[Shared[T]]) effects [] {
+    unsafe("whoever calls this is counted, and does not use the memory any more") {
+        if p.to_ref().weak.fetch_sub_wrapping(1, Ordering.release) == 1 {
+            atomic.fence(Ordering.acquire);
+            let _ = Box.from_raw(p);
+        }
+    }
+}
+
+impl[ref T] Clone for Arc[T] {
+    /// Another owner of the same value.
+    fn clone(&self) effects [] -> Arc[T] in *self {
+        // There cannot be more owners than memory has room for, so the count never wraps.
+        let _ = self.shared().owners.fetch_add_wrapping(1, Ordering.relaxed);
+        return Arc(ptr: self.ptr);
+    }
+}
+
+impl[ref T] Drop for Arc[T] {
+    fn drop(&mut self) effects [] {
+        if self.leave() {
+            unsafe("nobody else has the value any more, and `upgrade` gives no new owner") {
+                self.ptr.to_mut().value.ptr().destroy();
+            }
+            forgotten(self.ptr);
+        }
+    }
+}
+
+impl[ref T] core.ops.Deref for Arc[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        return self.shared().value.get();
+    }
+}
+
+impl[ref T: Format] Format for Arc[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+impl[ref T: PartialEq] PartialEq for Arc[T] {
+    /// Whether the values are equal.
+    fn eq(&self, other: &Arc[T]) -> bool {
+        return **self == **other;
+    }
+}
+
+impl[ref T: Eq] Eq for Arc[T] {
+}
+
+impl[ref T: PartialOrd] PartialOrd for Arc[T] {
+    fn partial_cmp(&self, other: &Arc[T]) -> Option[core.cmp.Ordering] {
+        return (**self).partial_cmp(&**other);
+    }
+}
+
+impl[ref T: Ord] Ord for Arc[T] {
+    fn cmp(&self, other: &Arc[T]) -> core.cmp.Ordering {
+        return (**self).cmp(&**other);
+    }
+}
+
+impl[ref T: Hash] Hash for Arc[T] {
+    fn hash[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+impl[T: Default] Default for Arc[T] {
+    fn default() effects [alloc, trap] -> Arc[T] {
+        return Arc.new(T.default());
+    }
+}
+
+/// Knows a value that `Arc`s own, and does not keep it. This is for a link back to an owner, such as from a child to its
+/// parent, and for a table of what others still use.
+pub struct Weak[ref T] {
+    /// Null if there has never been a value.
+    ptr: PtrMut[Shared[T]],
+}
+
+unsafe("it can become an `Arc`, and nothing else") impl[ref T: Send + Sync] Send for Weak[T] {
+}
+
+unsafe("it can become an `Arc`, and nothing else") impl[ref T: Send + Sync] Sync for Weak[T] {
+}
+
+impl[ref T] Weak[T] {
+    /// One that knows nothing yet.
+    pub fn new() effects [] -> Weak[T] {
+        return Weak(ptr: PtrMut.null());
+    }
+
+    /// Another owner of the value, or `none` if it has ended.
+    pub fn upgrade(&self) effects [] -> Option[Arc[T]] in *self {
+        if self.ptr.is_null() {
+            return Option.none;
+        }
+        unsafe("the counts are there as long as there is a `Weak`") {
+            let owners: &Atomic[usize] = &self.ptr.to_ref().owners;
+            var count: usize = owners.load(Ordering.relaxed);
+            loop {
+                if count == 0 {
+                    return Option.none;
+                }
+                // This pairs with the release in `is_alone`: what an owner has changed when it was the only one, this sees.
+                let _ = owners.compare_exchange_weak(
+                    count,
+                    count.wrapping_add(1),
+                    Ordering.acquire,
+                    Ordering.relaxed,
+                ) catch now {
+                    count = now;
+                    continue;
+                };
+                return Option.some(Arc(ptr: self.ptr));
+            }
+        }
+    }
+
+    /// How many owners the value has. Other threads may change that at any time.
+    pub fn strong_count(&self) effects [] -> usize {
+        if self.ptr.is_null() {
+            return 0;
+        }
+        unsafe("the counts are there as long as there is a `Weak`") {
+            return self.ptr.to_ref().owners.load(Ordering.relaxed);
+        }
+    }
+
+    /// Whether two of them know the same value.
+    pub fn ptr_eq(&self, other: &Weak[T]) effects [] -> bool {
+        return self.ptr == other.ptr;
+    }
+}
+
+impl[ref T] Clone for Weak[T] {
+    fn clone(&self) effects [] -> Weak[T] in *self {
+        if not self.ptr.is_null() {
+            unsafe("the counts are there as long as there is a `Weak`") {
+                let _ = self.ptr.to_ref().weak.fetch_add_wrapping(1, Ordering.relaxed);
+            }
+        }
+        return Weak(ptr: self.ptr);
+    }
+}
+
+impl[ref T] Drop for Weak[T] {
+    fn drop(&mut self) effects [] {
+        if not self.ptr.is_null() {
+            forgotten(self.ptr);
+        }
+    }
+}
+
+impl[ref T] Default for Weak[T] {
+    fn default() effects [] -> Weak[T] {
+        return Weak.new();
+    }
+}
+
+impl[ref T] Format for Weak[T] {
+    /// The value may lead back here, so it is not shown.
+    fn format(&self, out: &mut Formatter) {
+        out.write_str("(weak)");
+    }
+}

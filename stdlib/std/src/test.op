@@ -1,0 +1,339 @@
+//! Tests with random inputs. If a property does not hold for one of them, the report shows the smallest input
+//! that was found for which it does not hold.
+//!
+//!     test.for_all(500, fn (g: &mut Gen) effects [alloc, trap] -> Vec[i32] {
+//!         return g.list(20, fn (g: &mut Gen) -> i32 {
+//!             return g.int(-100..=100);
+//!         });
+//!     }, fn (v: &Vec[i32]) effects [alloc, trap] -> bool {
+//!         return sorted(v).is_sorted();
+//!     });
+//!
+//! What compares two single values needs nothing from here: an `assert` that fails shows both sides.
+
+use core.num.Integer;
+use core.random.Random;
+use core.range.Range;
+use std.env;
+use std.io;
+
+/// Makes inputs. Everything comes from a list of choices, each a number below a limit, and smaller choices make
+/// simpler inputs. So a shorter list with smaller numbers is a simpler input, whatever type it has.
+pub struct Gen {
+    random: Random,
+    made: Vec[u64],
+    /// The choices to repeat. After the last one, all are 0.
+    given: Option[Vec[u64]],
+}
+
+impl Gen {
+    /// Random inputs. The same seed gives the same ones.
+    pub fn new(seed: u64) effects [] -> Gen {
+        return Gen(random: Random.new(seed), made: Vec.new(), given: Option.none);
+    }
+
+    /// One of the numbers from 0 up to `last`. Small ones, and those next to `last`, come more often than others.
+    pub fn choice(&mut self, last: u64) effects [alloc, trap] -> u64 {
+        var c: u64 = 0;
+        match &self.given {
+            Option.some(all) => {
+                c = (all.get(self.made.len()).copied() orelse 0).min(last);
+            }
+            Option.none => {
+                let r: u64 = self.random.next_u64();
+                let small: u64 = last.min(16);
+                match r & 7 {
+                    0 => {
+                        c = self.random.range(0..=small);
+                    }
+                    1 => {
+                        c = last - self.random.range(0..=small.min(2));
+                    }
+                    2 => {
+                        c = self.random.range(0..=(last >> ((r >> 3) & 63)));
+                    }
+                    _ => {
+                        c = self.random.range(0..=last);
+                    }
+                }
+            }
+        }
+        self.made.push(c);
+        return c;
+    }
+
+    /// A number of a range. The one next to 0 is the simplest.
+    pub fn int[T: Integer](&mut self, values: Range[T]) effects [alloc, trap] -> T {
+        let low: T = values.start;
+        let high: T = values.inclusive ? values.end : values.end - T.ONE;
+        assert(low <= high);
+        if low > T.ZERO {
+            return up(low, self.choice(u64.from(low.up_to(high))));
+        }
+        if high < T.ZERO {
+            return down(high, self.choice(u64.from(low.up_to(high))));
+        }
+        if low < T.ZERO and (high == T.ZERO or self.choice(1) == 1) {
+            return down(T.ZERO, self.choice(u64.from(low.up_to(T.ZERO))));
+        }
+        return up(T.ZERO, self.choice(u64.from(T.ZERO.up_to(high))));
+    }
+
+    /// `false` is the simpler one.
+    pub fn boolean(&mut self) effects [alloc, trap] -> bool {
+        return self.choice(1) == 1;
+    }
+
+    /// Any float but NaN: whole numbers, fractions, very large and very small ones.
+    pub fn float(&mut self) effects [alloc, trap] -> f64 {
+        let minus: f64 = self.boolean() ? -1.0 : 1.0;
+        match self.choice(3) {
+            0 => {
+                return minus * f64.from(u32.truncate(self.choice(1000)));
+            }
+            1 => {
+                return minus * f64.from(u32.truncate(self.choice(1_000_000))) / 1000.0;
+            }
+            _ => {
+                return minus * f64.from_bits(self.choice(0x7ff0_0000_0000_0000));
+            }
+        }
+    }
+
+    /// A character: a letter, any of ASCII, or any at all.
+    pub fn char(&mut self) effects [alloc, trap] -> char {
+        var code: u32 = 0;
+        match self.choice(3) {
+            0 | 1 => {
+                code = 97 + u32.truncate(self.choice(25));
+            }
+            2 => {
+                code = u32.truncate(self.choice(127));
+            }
+            _ => {
+                code = u32.truncate(self.choice(0x10_ffff));
+            }
+        }
+        return char.try_from(code) orelse '\u{fffd}';
+    }
+
+    /// A text of at most `most` characters.
+    pub fn text(&mut self, most: usize) effects [alloc, trap] -> String {
+        var all: String = String.new();
+        for _ in 0..most {
+            if not self.more(most) {
+                break;
+            }
+            all.push(self.char());
+        }
+        return all;
+    }
+
+    /// A list of at most `most` values.
+    pub fn list[T, F: Fn(&mut Gen) effects [alloc, trap, F] -> T](
+        &mut self,
+        most: usize,
+        one: F,
+    ) effects [alloc, trap, F] -> Vec[T] {
+        var all: Vec[T] = Vec.new();
+        for _ in 0..most {
+            if not self.more(most) {
+                break;
+            }
+            all.push(one(self));
+        }
+        return all;
+    }
+
+    /// One of some values. The first is the simplest.
+    pub fn one_of[ref T](&mut self, values: Span[T]) effects [alloc, trap] -> &T in values {
+        assert(not values.is_empty());
+        return &values[usize.truncate(self.choice(u64.from(values.len()) - 1))];
+    }
+
+    /// Whether a list goes on. Each value has a choice of its own for that, so that it can be left out together
+    /// with that choice.
+    fn more(&mut self, most: usize) effects [alloc, trap] -> bool {
+        return self.choice(u64.from(most).min(1 << 20) / 2 + 1) != 0;
+    }
+}
+
+/// `start + count`, by doubling, because `count` may be more than a `T` can hold beside its sign.
+fn up[T: Integer](start: T, count: u64) -> T {
+    var n: T = T.ZERO;
+    for i in (0_u64..64).rev() {
+        n = n + n;
+        if ((count >> i) & 1) == 1 {
+            n = n + T.ONE;
+        }
+    }
+    return start + n;
+}
+
+fn down[T: Integer](start: T, count: u64) -> T {
+    var n: T = T.ZERO;
+    for i in (0_u64..64).rev() {
+        n = n + n;
+        if ((count >> i) & 1) == 1 {
+            n = n - T.ONE;
+        }
+    }
+    return start + n;
+}
+
+/// How often a smaller input is tried.
+const TRIES: u32 = 5000;
+
+/// Makes `count` inputs and checks a property of each. If it does not hold, the program traps, after it has written
+/// the simplest input that was found. The property has to say `false`: an `assert` in it would end the search.
+///
+/// The inputs are the same each time. The variable `OPOKA_SEED`, a number, gives others.
+pub fn for_all[
+    T: Format,
+    M: Fn(&mut Gen) effects [alloc, trap, M] -> T,
+    H: Fn(&T) effects [alloc, io, trap, H] -> bool,
+](count: u32, make: M, holds: H) effects [alloc, io, trap, M, H] {
+    let word: String = env.var("OPOKA_SEED") orelse String.new();
+    let seed: u64 = word.parse() catch _ => 0;
+    let found: Failure[T] = search(seed, count, make, holds) orelse return;
+    let input: String = visible(String.format(f"{found.input}").as_str());
+    io.eprintln(
+        f"input {found.after} of {count} (seed {seed}), made simpler {found.simpler} times:\n  {input}",
+    );
+    trap("a property does not hold");
+}
+
+/// The text with characters that cannot be seen written as escapes.
+fn visible(text: str) effects [alloc, trap] -> String {
+    var all: String = String.new();
+    for c in text.chars() {
+        let code: u32 = u32.from(c);
+        if code < 0x20 or (code >= 0x7f and code < 0xa1) or (code >= 0x2000 and code < 0x2070) {
+            all.write(f"\\u{{{code:x}}}");
+        } else {
+            all.push(c);
+        }
+    }
+    return all;
+}
+
+/// An input for which a property does not hold.
+pub struct Failure[T] {
+    /// The simplest one that was found.
+    pub input: T,
+    /// How many inputs had been made.
+    pub after: u32,
+    /// How many simpler ones were found after that.
+    pub simpler: u32,
+}
+
+/// What `for_all` does, without a report.
+pub fn search[
+    T,
+    M: Fn(&mut Gen) effects [alloc, trap, M] -> T,
+    H: Fn(&T) effects [alloc, io, trap, H] -> bool,
+](seed: u64, count: u32, make: M, holds: H) effects [alloc, io, trap, M, H] -> Option[Failure[T]] {
+    var g: Gen = Gen.new(seed);
+    for i in 0..count {
+        g.made.clear();
+        let input: T = make(&mut g);
+        if not holds(&input) {
+            var best: Search[T] = Search(choices: g.made, input: input, simpler: 0, left: TRIES);
+            best.shrink(&make, &holds);
+            return Option.some(Failure(input: best.input, after: i + 1, simpler: best.simpler));
+        }
+    }
+    return Option.none;
+}
+
+struct Search[T] {
+    choices: Vec[u64],
+    input: T,
+    simpler: u32,
+    left: u32,
+}
+
+impl[T] Search[T] {
+    /// Takes other choices if the property does not hold with them either.
+    fn attempt[
+        M: Fn(&mut Gen) effects [alloc, trap, M] -> T,
+        H: Fn(&T) effects [alloc, io, trap, H] -> bool,
+    ](&mut self, choices: Vec[u64], make: &M, holds: &H) effects [alloc, io, trap, M, H] -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        var g: Gen = Gen(random: Random.new(0), made: Vec.new(), given: Option.some(choices));
+        let input: T = make(&mut g);
+        // What was made may be shorter than what was given, or have smaller numbers.
+        if not is_simpler(&g.made, &self.choices) or holds(&input) {
+            return false;
+        }
+        self.choices = g.made;
+        self.input = input;
+        self.simpler += 1;
+        return true;
+    }
+
+    fn shrink[
+        M: Fn(&mut Gen) effects [alloc, trap, M] -> T,
+        H: Fn(&T) effects [alloc, io, trap, H] -> bool,
+    ](&mut self, make: &M, holds: &H) effects [alloc, io, trap, M, H] {
+        loop {
+            let before: u32 = self.simpler;
+            // Without some of the choices, first many and then few. A value may take any small number of them.
+            var size: usize = 32;
+            while size > 0 {
+                var i: usize = self.choices.len();
+                while i >= size {
+                    i -= 1;
+                    let from: usize = i + 1 - size;
+                    var less: Vec[u64] = self.choices[0..from].to_vec();
+                    less.extend_from_span(self.choices[i + 1..self.choices.len()]);
+                    if self.attempt(less, make, holds) {
+                        i = self.choices.len().min(i);
+                    }
+                }
+                size = size > 8 ? size / 2 : size - 1;
+            }
+            // Each as small as possible, by halving the distance.
+            var i: usize = 0;
+            while i < self.choices.len() {
+                var low: u64 = 0;
+                while i < self.choices.len() and low < self.choices[i] {
+                    let try_this: u64 = low == 0 ? 0 : low + (self.choices[i] - low) / 2;
+                    if not self.attempt(self.changed(i, try_this), make, holds) {
+                        low = try_this + 1;
+                    }
+                }
+                i += 1;
+            }
+            // Pairs of neighbours in order, because a list may need the values and not their order.
+            for k in 1_usize..4 {
+                var j: usize = k;
+                while j < self.choices.len() {
+                    if self.choices[j] < self.choices[j - k] {
+                        var other: Vec[u64] = self.changed(j, self.choices[j - k]);
+                        other[j - k] = self.choices[j];
+                        let _ = self.attempt(other, make, holds);
+                    }
+                    j += 1;
+                }
+            }
+            if self.simpler == before or self.left == 0 {
+                return;
+            }
+        }
+    }
+
+    fn changed(&self, i: usize, value: u64) effects [alloc, trap] -> Vec[u64] {
+        var all: Vec[u64] = self.choices.clone();
+        all[i] = value;
+        return all;
+    }
+}
+
+/// Shorter, or as long and earlier in the order of lists.
+fn is_simpler(a: &Vec[u64], b: &Vec[u64]) -> bool {
+    return a.len() < b.len() or (a.len() == b.len() and a < b);
+}

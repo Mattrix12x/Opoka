@@ -1,0 +1,4 @@
+// expect: hint: members are reached with `.`
+fn side(s: &Square) -> u32 {
+    return s->side;
+}

@@ -1,0 +1,151 @@
+//! Allocators, and collections that use them.
+
+use alloc.allocators.Counting;
+use alloc.allocators.Fixed;
+use alloc.allocators.Pool;
+use alloc.arena.Arena;
+use alloc.encoding;
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.ptr.PtrMut;
+use core.random.Random;
+
+struct Node {
+    value: u64,
+    text: String,
+}
+
+@test
+fn a_pool_uses_blocks_again() effects [alloc, trap] {
+    let below: Counting = Counting.new();
+    let pool: Pool[&Counting] = Pool.new_in(Layout.of[Node](), 8, &below);
+    var r: Random = Random.new(1);
+    var all: Vec[Box[Node, &Pool[&Counting]]] = Vec.new();
+    for i in 0..2000_u64 {
+        if all.is_empty() or r.below(100) < 52 {
+            all.push(Box.new_in(Node(value: i, text: String.format(f"{i}")), &pool));
+        } else {
+            let n: Box[Node, &Pool[&Counting]] = all.swap_remove(r.range(0..all.len()));
+            assert(n.text.as_str() == String.format(f"{n.value}").as_str());
+        }
+    }
+    let most: usize = below.requests();
+    assert(most > 1 and most < 40);
+    all.clear();
+    for i in 0..60_u64 {
+        all.push(Box.new_in(Node(value: i, text: String.new()), &pool));
+    }
+    assert(below.requests() == most and below.blocks() == most);
+    // What is too large for a block comes from below at once.
+    var list: Vec[u64, &Pool[&Counting]] = Vec.new_in(&pool);
+    list.reserve(100);
+    list.push(3);
+    assert(below.blocks() == most + 1);
+}
+
+@test
+fn a_pool_gives_everything_back() effects [alloc, trap] {
+    let below: Counting = Counting.new();
+    let used: usize = use_pool(&below);
+    assert(used > 0 and below.bytes() == 0 and below.blocks() == 0 and below.most() >= used);
+}
+
+fn use_pool(below: &Counting) effects [alloc, trap] -> usize {
+    let pool: Pool[&Counting] = Pool.new_in(Layout(size: 1, align: 1), 3, below);
+    var all: Vec[Box[u8, &Pool[&Counting]]] = Vec.new();
+    for i in 0..10_u8 {
+        all.push(Box.new_in(i, &pool));
+    }
+    for (i, b) in all.iter().enumerate() {
+        assert(**b == u8.truncate(i));
+    }
+    return below.bytes();
+}
+
+@test
+fn a_part_of_an_array_is_memory() effects [alloc, trap] {
+    var bytes: [u8; 256] = [0xee; 256];
+    let memory: Fixed = Fixed.new(bytes.span_mut());
+    var list: Vec[u32, &Fixed] = Vec.new_in(&memory);
+    var n: u32 = 0;
+    loop {
+        list.try_push(n) catch _ => break;
+        n += 1;
+    }
+    assert(n >= 32 and n < 64);
+    for i in 0..n {
+        assert(list[usize.from(i)] == i);
+    }
+    let one: PtrMut[u8] = memory.allocate(Layout(size: 0, align: 1)) catch _ => trap(
+        "nothing is not much",
+    );
+    assert(not one.is_null());
+}
+
+@test
+fn the_last_block_is_used_again() effects [alloc, trap] {
+    var bytes: [u8; 64] = [0; 64];
+    let memory: Fixed = Fixed.new(bytes.span_mut());
+    for i in 0..1000_u64 {
+        let b: Box[u64, &Fixed] = Box.new_in(i, &memory);
+        assert(*b == i and memory.used() >= 8 and memory.used() < 16);
+    }
+    assert(memory.used() < 8);
+}
+
+fn grown[ref A: Allocator](memory: A) fails AllocError effects [alloc, trap] -> usize {
+    var all: Vec[u8, A] = Vec.new_in(memory);
+    for _ in 0..1000 {
+        try all.try_push(1);
+    }
+    return all.len();
+}
+
+@test
+fn a_test_can_take_memory_away() effects [alloc, trap] {
+    let memory: Counting[Arena] = Counting.new_in(Arena.new());
+    assert((grown(&memory) catch _ => 0) == 1000 and memory.bytes() == 0 and memory.most() >= 1000);
+    memory.set_limit(500);
+    assert((grown(&memory) catch _ => 0) == 0 and memory.blocks() == 0);
+}
+
+@test
+fn bytes_are_text() effects [alloc, trap] {
+    assert(encoding.hex(b"\x00\x9f\xff").as_str() == "009fff" and encoding.hex(b"").as_str() == "");
+    assert((encoding.from_hex("009FfF") catch _ => Vec.new()).span() == b"\x00\x9f\xff");
+    assert(
+        encoding.base64(b"hello").as_str() == "aGVsbG8=" and encoding.base64_url(
+            b"\xfb\xff",
+        ).as_str() == "-_8",
+    );
+    for text in ["", "a", "ab", "abc", "abcd"] {
+        let b: Span[u8] = text.as_bytes();
+        assert(
+            (encoding.from_base64(encoding.base64(b).as_str()) catch _ => trap(
+                "its own text",
+            )).span() == b,
+        );
+        assert(
+            (encoding.from_base64(encoding.base64_url(b).as_str()) catch _ => trap(
+                "its own text",
+            )).span() == b,
+        );
+    }
+    for wrong in ["0", "0g", "g0", "00 ", "é"] {
+        let _ = encoding.from_hex(wrong) catch _ => continue;
+        trap("that is wrong");
+    }
+    for wrong in ["a", "aGVsbG8=\n", "aB==", "====", "a=", "aa=a", "aaaa=", "aaaaa==="] {
+        let _ = encoding.from_base64(wrong) catch _ => continue;
+        trap("that is wrong");
+    }
+}
+
+@test
+fn a_listing_shows_bytes() effects [alloc, trap] {
+    let text: String = encoding.dump(b"0123456789abcdef\nx\x80");
+    assert(
+        text.as_str() == "00000000  30 31 32 33 34 35 36 37  38 39 61 62 63 64 65 66  |0123456789abcdef|\n00000010  0a 78 80                                          |.x.|\n",
+    );
+}

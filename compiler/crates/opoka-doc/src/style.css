@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fbfbf9, #16181a);
+  --panel: light-dark(#f1f2ee, #1d2023);
+  --ink: light-dark(#1f2326, #dfe2e0);
+  --soft: light-dark(#667074, #929b9f);
+  --line: light-dark(#dcdfd8, #30353a);
+  --mark: light-dark(#0b6b5d, #63c9b5);
+  --text: light-dark(#8a4b12, #dba36c);
+}
+* { box-sizing: border-box; }
+body { margin: 0; display: grid; grid-template-columns: 17rem minmax(0, 1fr); background: var(--paper); color: var(--ink); font: 16px/1.55 system-ui, sans-serif; }
+nav { position: sticky; top: 0; height: 100vh; overflow: auto; padding: 1.25rem 1rem; background: var(--panel); border-right: 1px solid var(--line); font-size: .9rem; }
+nav ul, nav ol { list-style: none; margin: .75rem 0; padding: 0; }
+nav li a { display: block; padding: .15rem .5rem; border-radius: 4px; color: inherit; overflow-wrap: anywhere; }
+nav li a[aria-current] { background: var(--mark); color: var(--paper); }
+nav .home { font-weight: 650; color: inherit; }
+nav input { width: 100%; margin-top: .75rem; padding: .4rem .5rem; font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; }
+.found small { display: block; color: var(--soft); }
+main { max-width: 56rem; padding: 2rem clamp(1rem, 4vw, 3rem) 6rem; }
+a { color: var(--mark); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }
+h1 { font-size: 1.7rem; margin: 0 0 1rem; overflow-wrap: anywhere; }
+h2 { font-size: 1.15rem; margin: 2.5rem 0 .5rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
+h4 { font-size: 1rem; margin: 1.25rem 0 .4rem; }
+h1 small, h3 small, h4 small { font-weight: 400; font-size: .8em; color: var(--soft); }
+section section { margin-left: 1.25rem; }
+section:target > :first-child { background: color-mix(in srgb, var(--mark) 15%, transparent); }
+code, pre { font: .875em/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+pre { overflow-x: auto; padding: .75rem 1rem; background: var(--panel); border-radius: 6px; font-size: .85rem; }
+pre.is { border-left: 3px solid var(--mark); border-radius: 0 6px 6px 0; }
+pre code { font: inherit; }
+code b { font-weight: 600; }
+code i { font-style: normal; }
+code .s, code .n { color: var(--text); }
+code .c { color: var(--soft); }
+.also { color: var(--soft); font-size: .92rem; }
+table { border-collapse: collapse; margin: 1rem 0; }
+td, th { text-align: left; vertical-align: top; padding: .35rem 1rem .35rem 0; border-bottom: 1px solid var(--line); }
+@media (max-width: 48rem) {
+  body { display: block; }
+  nav { position: static; height: auto; max-height: 45vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  section section { margin-left: .5rem; }
+}

@@ -1,0 +1,96 @@
+//! Sockets on this machine. The interpreter has none, so this runs only as machine code.
+
+use core.time.Duration;
+use std.io.BufReader;
+use std.io.BufWriter;
+use std.io.Error;
+use std.io.ErrorKind;
+use std.io.Read;
+use std.io.Write;
+use std.net;
+use std.net.SocketAddr;
+use std.net.TcpListener;
+use std.net.TcpStream;
+use std.net.UdpSocket;
+use std.thread.Scope;
+
+/// Answers each line with the same line in capitals.
+fn serve(stream: TcpStream) fails Error effects [alloc, block, io, trap] {
+    var lines: BufReader[&TcpStream] = BufReader.new(&stream);
+    var out: BufWriter[&TcpStream] = BufWriter.new(&stream);
+    loop {
+        let line: String = try lines.read_line() orelse break;
+        try out.write(f"{line.to_ascii_uppercase()}\n");
+    }
+    try out.flush();
+}
+
+@test
+fn a_server_answers() effects [alloc, block, io, trap] {
+    let l: TcpListener = TcpListener.bind("127.0.0.1:0") catch e => trap("no server");
+    let a: SocketAddr = l.local_addr() catch _ => trap("no address");
+    assert(a.ip.is_loopback() and a.port > 0);
+    var s: Scope = Scope.new();
+    s.spawn(fn [&l] () {
+        for _ in 0..3 {
+            let (stream, from) = l.accept() catch _ => trap("nobody came");
+            assert(from.ip.is_loopback());
+            serve(stream) catch _ => trap("the connection broke");
+        }
+    });
+    for i in 0..3_u32 {
+        let c: TcpStream = TcpStream.connect(
+            String.format(f"localhost:{a.port}").as_str(),
+        ) catch _ => trap("no way in");
+        assert((c.peer_addr() catch _ => trap("no address")).port == a.port);
+        c.set_nodelay(true) catch _ => trap("a setting");
+        for n in 0..1000_u32 {
+            c.write_all(String.format(f"line {i} {n}\n").as_bytes()) catch _ => trap(
+                "nobody reads",
+            );
+        }
+        c.finish_writing() catch _ => trap("the end");
+        let all: String = c.read_to_string() catch _ => trap("nothing came");
+        let lines: Vec[str] = all.lines().collect();
+        assert(lines.len() == 1000 and lines[999] == String.format(f"LINE {i} 999").as_str());
+    }
+    s.wait();
+}
+
+@test
+fn messages_come_and_time_passes() effects [alloc, block, io, trap] {
+    let a: UdpSocket = UdpSocket.bind("127.0.0.1:0") catch _ => trap("no socket");
+    let c: UdpSocket = UdpSocket.bind("127.0.0.1:0") catch _ => trap("no socket");
+    let at: SocketAddr = a.local_addr() catch _ => trap("no address");
+    c.send_to(b"hello", at) catch _ => trap("not sent");
+    var buffer: [u8; 100] = [0; 100];
+    let (n, from) = a.receive_from(buffer.span_mut()) catch _ => trap("nothing came");
+    assert(buffer[0..n] == b"hello" and from == (c.local_addr() catch _ => trap("no address")));
+    a.set_read_timeout(Option.some(Duration.from_millis(5))) catch _ => trap("a setting");
+    let _ = a.receive_from(buffer.span_mut()) catch e {
+        assert(e.kind == ErrorKind.timed_out);
+        return;
+    };
+    trap("nobody has sent anything");
+}
+
+@test
+fn errors_say_what_is_wrong() effects [alloc, block, io, trap] {
+    let l: TcpListener = TcpListener.bind("127.0.0.1:0") catch _ => trap("no server");
+    let a: SocketAddr = l.local_addr() catch _ => trap("no address");
+    let text: String = String.format(f"{a}");
+    let _ = TcpListener.bind(text.as_str()) catch e {
+        assert(e.kind == ErrorKind.address_in_use and e.path == text);
+        let _ = l;
+        let _ = TcpStream.connect(text.as_str()) catch f {
+            assert(f.kind == ErrorKind.connection_refused and f.path == text);
+            let _ = net.resolve("no-such-name.invalid:80") catch g {
+                assert(g.kind == ErrorKind.unknown_host);
+                return;
+            };
+            trap("there is such a name");
+        };
+        trap("somebody listens");
+    };
+    trap("two have the same address");
+}

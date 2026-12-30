@@ -1,0 +1,10 @@
+//# FromIterator for Set
+impl core.iter.FromIterator[usize] for Set {
+fn from_iter[ref I: Iterator, I.Item = usize](source: I) effects [alloc, trap, I] -> Set {
+var out: Set = Set.default();
+for x in source {
+out.insert(x);
+}
+return out;
+}
+}

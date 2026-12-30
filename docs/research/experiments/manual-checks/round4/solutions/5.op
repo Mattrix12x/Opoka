@@ -1,0 +1,93 @@
+use alloc.btree.BTreeMap;
+use alloc.btree.BTreeSet;
+use std.io;
+
+ref struct Job {
+    minutes: u64,
+    needs: Vec[str],
+    waits_for: BTreeSet[str],
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no input");
+    var workers: usize = 0;
+    var names: Vec[str] = Vec.new();
+    var jobs: BTreeMap[str, Job] = BTreeMap.new();
+    for (i, line) in text.lines().enumerate() {
+        if i == 0 {
+            workers = line.trim().parse() catch _ => trap("a number");
+            continue;
+        }
+        let (head, needs) = line.split_once(':') orelse continue;
+        let (name, minutes) = head.split_once(' ') orelse continue;
+        names.push(name);
+        let list: Vec[str] = needs.split_whitespace().collect();
+        jobs.insert(name, Job(
+            minutes: minutes.trim().parse() catch _ => trap("a number"),
+            needs: list.clone(),
+            waits_for: list.into_iter().collect(),
+        ));
+    }
+    for name in &names {
+        let job: &Job = jobs.get(name) orelse continue;
+        for need in &job.needs {
+            if not jobs.contains_key(need) {
+                io.println(f"error: {*name} needs {*need}");
+                return;
+            }
+        }
+    }
+    // What each worker does, and when that ends.
+    var busy: Vec[Option[(u64, str)]] = Vec.new();
+    for _ in 0..workers {
+        busy.push(Option.none);
+    }
+    var ready: BTreeSet[str] = BTreeSet.new();
+    for (name, job) in &jobs {
+        if job.waits_for.is_empty() {
+            ready.insert(*name);
+        }
+    }
+    var out: Vec[String] = Vec.new();
+    var left: BTreeSet[str] = names.iter().copied().collect();
+    var now: u64 = 0;
+    loop {
+        for w in 0..workers {
+            if busy[w].is_some() {
+                continue;
+            }
+            let name: str = ready.pop_first() orelse break;
+            left.remove(name);
+            let minutes: u64 = (jobs.get(name) orelse trap("it is there")).minutes;
+            out.push(String.format(f"{now} {w + 1} {name}"));
+            busy[w] = Option.some((now + minutes, name));
+        }
+        let end: u64 = busy.iter().filter_map(fn (b: &Option[(u64, str)]) -> Option[u64] {
+            return b.map(fn (x: (u64, str)) -> u64 {
+                return x.0;
+            });
+        }).min() orelse break;
+        now = end;
+        for w in 0..workers {
+            let (time, name) = busy[w] orelse continue;
+            if time != now {
+                continue;
+            }
+            busy[w] = Option.none;
+            for (other, job) in &mut jobs {
+                if job.waits_for.remove(name) and job.waits_for.is_empty() {
+                    ready.insert(*other);
+                }
+            }
+        }
+    }
+    if not left.is_empty() {
+        let all: Vec[str] = left.iter().copied().collect();
+        io.println(f"error: never ready: {all.join(" ")}");
+        return;
+    }
+    for line in &out {
+        io.println(f"{*line}");
+    }
+    io.println(f"done at {now}");
+}

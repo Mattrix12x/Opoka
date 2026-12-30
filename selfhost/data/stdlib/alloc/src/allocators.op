@@ -1,0 +1,264 @@
+//! Sources of memory for special needs, beside `Global` and `Arena`. All collections take one: `Vec.new_in(&pool)`.
+
+use alloc.global.Global;
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.cell.Cell;
+use core.ptr.PtrMut;
+
+/// A block that nobody uses, and the start of each piece of memory that a pool got.
+struct Link {
+    next: PtrMut[Link],
+}
+
+/// Blocks of one size. Getting one and giving it back take a few instructions, and blocks that were given back
+/// are used again. What does not fit into a block comes from the source of the pool.
+///
+///     let pool: Pool = Pool.of[Node](256);
+///     let node: Box[Node, &Pool] = Box.new_in(Node(value: 1), &pool);
+pub struct Pool[ref A: Allocator = Global] {
+    source: A,
+    block: Layout,
+    /// How many blocks it gets at once.
+    count: usize,
+    free: Cell[PtrMut[Link]],
+    pieces: Cell[PtrMut[Link]],
+}
+
+impl Pool {
+    /// A pool with blocks for values of a type, which asks for `count` blocks at a time. It has none at first.
+    pub fn of[ref T](count: usize) -> Pool {
+        return Pool.new_in(Layout.of[T](), count, Global());
+    }
+}
+
+impl[ref A: Allocator] Pool[A] {
+    pub fn new_in(block: Layout, count: usize, source: A) -> Pool[A] in source {
+        assert(count > 0);
+        // A free block holds a link.
+        let link: Layout = Layout.of[Link]();
+        let align: usize = block.align.max(link.align);
+        let size: usize = (block.size.max(link.size) + align - 1) & ~(align - 1);
+        assert(size.checked_mul(count + 1).is_some());
+        return Pool(
+            source: source,
+            block: Layout(size: size, align: align),
+            count: count,
+            free: Cell.new(PtrMut.null()),
+            pieces: Cell.new(PtrMut.null()),
+        );
+    }
+
+    fn fits(&self, layout: Layout) effects [] -> bool {
+        return layout.size <= self.block.size and layout.align <= self.block.align;
+    }
+
+    /// The memory of all blocks that it gets at once. The first block links the pieces.
+    fn piece(&self) effects [] -> Layout {
+        let count: usize = self.count.wrapping_add(1);
+        return Layout(size: self.block.size.wrapping_mul(count), align: self.block.align);
+    }
+
+    fn grow(&self) fails AllocError effects [alloc] {
+        let memory: PtrMut[u8] = try self.source.allocate(self.piece());
+        unsafe("the memory is new and has room for `count` blocks after the first, and each can hold a link") {
+            let first: PtrMut[Link] = memory.cast[Link]();
+            first.write(Link(next: self.pieces.get()));
+            self.pieces.set(first);
+            var next: PtrMut[Link] = self.free.get();
+            var i: usize = self.count;
+            while i > 0 {
+                let block: PtrMut[Link] = memory.add(i.wrapping_mul(self.block.size)).cast[Link]();
+                block.write(Link(next: next));
+                next = block;
+                i = i.wrapping_sub(1);
+            }
+            self.free.set(next);
+        }
+    }
+}
+
+unsafe("a block is either in the list of free ones or in use, and its memory stays until the pool ends") impl[
+    ref A: Allocator,
+] Allocator for Pool[A] {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        if not self.fits(layout) {
+            return try self.source.allocate(layout);
+        }
+        if self.free.get().is_null() {
+            try self.grow();
+        }
+        let block: PtrMut[Link] = self.free.get();
+        unsafe("the blocks in the list hold links") {
+            self.free.set(block.read().next);
+        }
+        return block.cast[u8]();
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        unsafe("a block of the pool is large enough for a link, and nobody uses it any more") {
+            if not self.fits(layout) {
+                self.source.deallocate(ptr, layout);
+                return;
+            }
+            let block: PtrMut[Link] = ptr.cast[Link]();
+            block.write(Link(next: self.free.get()));
+            self.free.set(block);
+        }
+    }
+}
+
+impl[ref A: Allocator] Drop for Pool[A] {
+    fn drop(&mut self) effects [] {
+        var piece: PtrMut[Link] = self.pieces.get();
+        while not piece.is_null() {
+            unsafe("each piece came from `grow` and is given back once") {
+                let next: PtrMut[Link] = piece.read().next;
+                self.source.deallocate(piece.cast[u8](), self.piece());
+                piece = next;
+            }
+        }
+    }
+}
+
+/// Memory from bytes that the program has already, such as an array: for programs without a heap, or for a part
+/// that must not use more than so much. Only the last block that was handed out can be used again.
+///
+///     var bytes: [u8; 4096] = [0; 4096];
+///     let memory: Fixed = Fixed.new(bytes.span_mut());
+///     var list: Vec[u32, &Fixed] = Vec.new_in(&memory);
+pub ref struct Fixed {
+    bytes: SpanMut[u8],
+    start: PtrMut[u8],
+    size: usize,
+    used: Cell[usize],
+}
+
+impl Fixed {
+    pub fn new(bytes: SpanMut[u8]) effects [] -> Fixed in bytes {
+        let b: SpanMut[u8] = bytes;
+        let (start, size) = (b.ptr(), b.len());
+        return Fixed(bytes: b, start: start, size: size, used: Cell.new(0));
+    }
+
+    /// How many bytes are in use, with the gaps between them.
+    pub fn used(&self) effects [] -> usize {
+        return self.used.get();
+    }
+}
+
+unsafe("every block is a part of the bytes that it borrows, and no other block has a part of it") impl Allocator for Fixed {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        let start: usize = self.start.addr();
+        let mask: usize = layout.align.wrapping_sub(1);
+        let at: usize = (start.wrapping_add(self.used.get()).wrapping_add(
+            mask,
+        ) & ~mask).wrapping_sub(start);
+        let end: usize = at.checked_add(layout.size) orelse fail AllocError();
+        if end > self.size {
+            fail AllocError();
+        }
+        self.used.set(end);
+        unsafe("the block is inside the bytes") {
+            return self.start.add(at);
+        }
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        let at: usize = ptr.addr().wrapping_sub(self.start.addr());
+        if at.wrapping_add(layout.size) == self.used.get() {
+            self.used.set(at);
+        }
+    }
+}
+
+/// Passes everything on, and counts. It can also refuse more than so many bytes, which shows a test what a
+/// program does without memory.
+///
+///     let memory: Counting = Counting.new();
+///     work(&memory);
+///     assert(memory.bytes() == 0 and memory.most() < 1000);
+pub struct Counting[ref A: Allocator = Global] {
+    source: A,
+    bytes: Cell[usize],
+    most: Cell[usize],
+    blocks: Cell[usize],
+    requests: Cell[usize],
+    limit: Cell[usize],
+}
+
+impl Counting {
+    pub fn new() effects [] -> Counting {
+        return Counting.new_in(Global());
+    }
+}
+
+impl[ref A: Allocator] Counting[A] {
+    pub fn new_in(source: A) effects [] -> Counting[A] in source {
+        return Counting(
+            source: source,
+            bytes: Cell.new(0),
+            most: Cell.new(0),
+            blocks: Cell.new(0),
+            requests: Cell.new(0),
+            limit: Cell.new(usize.MAX),
+        );
+    }
+
+    /// The bytes in use now.
+    pub fn bytes(&self) effects [] -> usize {
+        return self.bytes.get();
+    }
+
+    /// The most bytes that were in use at one time.
+    pub fn most(&self) effects [] -> usize {
+        return self.most.get();
+    }
+
+    /// The blocks in use now.
+    pub fn blocks(&self) effects [] -> usize {
+        return self.blocks.get();
+    }
+
+    /// How often memory was asked for.
+    pub fn requests(&self) effects [] -> usize {
+        return self.requests.get();
+    }
+
+    /// From now on there is no memory for a request that would lead to more bytes in use than this.
+    pub fn set_limit(&self, bytes: usize) effects [] {
+        self.limit.set(bytes);
+    }
+}
+
+unsafe("it passes every request on to another allocator") impl[
+    ref A: Allocator,
+] Allocator for Counting[A] {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        self.requests.set(self.requests.get().wrapping_add(1));
+        let bytes: usize = self.bytes.get().checked_add(layout.size) orelse fail AllocError();
+        if bytes > self.limit.get() {
+            fail AllocError();
+        }
+        let p: PtrMut[u8] = try self.source.allocate(layout);
+        self.bytes.set(bytes);
+        self.most.set(self.most.get().max(bytes));
+        self.blocks.set(self.blocks.get().wrapping_add(1));
+        return p;
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        self.bytes.set(self.bytes.get().wrapping_sub(layout.size));
+        self.blocks.set(self.blocks.get().wrapping_sub(1));
+        unsafe("the caller's guarantee is about the allocator that this passes the request on to") {
+            self.source.deallocate(ptr, layout);
+        }
+    }
+}

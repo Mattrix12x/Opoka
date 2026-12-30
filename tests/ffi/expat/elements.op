@@ -1,0 +1,63 @@
+//! Follows the elements of a document in XML, with Expat. It is run with `-l expat`.
+
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use expat;
+use std.io;
+
+struct State {
+    depth: usize,
+    text: String,
+}
+
+extern "c" fn begins(
+    user: PtrMut[c.Void],
+    name: Ptr[u8],
+    attributes: PtrMut[Ptr[u8]],
+) effects [alloc, block, io, trap] {
+    unsafe("`user` is the state in `main`, and the list of attributes ends with a null") {
+        let s: &mut State = user.cast[State]().to_mut();
+        for _ in 0..s.depth {
+            s.text.push(' ');
+        }
+        s.depth += 1;
+        s.text.write(f"{CStr.from_ptr(name).to_str() orelse "?"}");
+        var at: usize = 0;
+        while not attributes.add(at).read().is_null() {
+            let (key, value): (CStr, CStr) = (
+                CStr.from_ptr(attributes.add(at).read()),
+                CStr.from_ptr(attributes.add(at + 1).read()),
+            );
+            s.text.write(f" {key.to_str() orelse "?"}={value.to_str() orelse "?"}");
+            at += 2;
+        }
+        s.text.push('\n');
+    }
+}
+
+extern "c" fn ends(user: PtrMut[c.Void], name: Ptr[u8]) effects [alloc, block, io, trap] {
+    unsafe("`user` is the state in `main`") {
+        user.cast[State]().to_mut().depth -= 1;
+    }
+}
+
+fn main() effects [alloc, block, io, trap] {
+    let document: str = "<a x='1' y='zwei'><b/><c><d z='3'/></c></a>";
+    var state: State = State(depth: 0, text: String.new());
+    unsafe("the parser is freed once, and the state is there as long as it is") {
+        let parser: expat.XmlParser = expat.xml_parser_create(Ptr.null());
+        expat.xml_set_user_data(parser, PtrMut.from(&mut state).cast[c.Void]());
+        expat.xml_set_element_handler(parser, Option.some(begins), Option.some(ends));
+        let done: c.UInt = expat.xml_parse(
+            parser,
+            document.as_bytes().ptr(),
+            i32.truncate(document.len()),
+            1,
+        );
+        assert(done == expat.XML_STATUS_OK);
+        expat.xml_parser_free(parser);
+    }
+    io.print(f"{state.text}");
+}

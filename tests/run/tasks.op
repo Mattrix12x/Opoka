@@ -1,0 +1,471 @@
+//! Functions that can pause, run by a small executor that needs no system. What they keep over a pause, what they
+//! destroy and in which order they do things has to be the same as without pauses.
+
+use alloc.boxed.Box;
+use alloc.global.Global;
+use alloc.string.String;
+use alloc.vec.Vec;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.cell.Cell;
+use core.cell.Interior;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.task;
+use core.task.Actions;
+use core.task.Waker;
+
+/// Wakers of this executor only set a flag, which is there longer than they are.
+static ACTIONS: Actions = Actions(wake: set, retain: nothing, release: nothing);
+
+fn set(flag: PtrMut[()]) effects [] {
+    unsafe("`Task.new` gives a flag to each waker") {
+        flag.cast[bool]().write(true);
+    }
+}
+
+fn nothing(flag: PtrMut[()]) effects [] {
+}
+
+/// A function that runs whenever it has been woken.
+struct Task[ref F: FnOnce() effects [alloc, suspend, trap]] {
+    memory: PtrMut[u8],
+    layout: Layout,
+    woken: Box[bool],
+    ended: bool,
+    kind: PtrMut[F],
+}
+
+impl[ref F: FnOnce() effects [alloc, suspend, trap]] Task[F] {
+    fn new(f: F) effects [alloc, trap] -> Task[F] in f {
+        let layout: Layout = task.layout(PtrMut[F].null());
+        let memory: PtrMut[u8] = Global().allocate(layout) catch _ => trap("out of memory");
+        unsafe("the memory is there until the task has ended") {
+            task.begin(memory.cast[F](), f);
+        }
+        return Task(
+            memory: memory,
+            layout: layout,
+            woken: Box.new(true),
+            ended: false,
+            kind: PtrMut.null(),
+        );
+    }
+
+    /// Goes on with the task if it has been woken. Returns whether it has ended.
+    fn step(&mut self) effects [alloc, trap] -> bool {
+        if self.ended {
+            return true;
+        }
+        assert(*self.woken);
+        *self.woken = false;
+        var end: () = ();
+        unsafe("the frame is there, and the flag lives as long as the task") {
+            let w: Waker = Waker.new(PtrMut.from(&mut *self.woken).cast[()](), &ACTIONS);
+            self.ended = task.resume(self.memory.cast[F](), &w, PtrMut.from(&mut end));
+            if self.ended {
+                Global().deallocate(self.memory, self.layout);
+            }
+        }
+        return self.ended;
+    }
+}
+
+/// Runs a function to its end, and says how often it has paused.
+fn run[F: FnOnce() effects [alloc, suspend, trap]](f: F) effects [alloc, trap] -> u32 {
+    var t: Task[F] = Task.new(f);
+    var pauses: u32 = 0;
+    while not t.step() {
+        pauses += 1;
+    }
+    return pauses;
+}
+
+/// Runs two functions in turns.
+fn run_both[F: FnOnce() effects [alloc, suspend, trap], G: FnOnce() effects [alloc, suspend, trap]](
+    f: F,
+    g: G,
+) effects [alloc, trap] {
+    var a: Task[F] = Task.new(f);
+    var b: Task[G] = Task.new(g);
+    loop {
+        let first: bool = a.step();
+        let second: bool = b.step();
+        if first and second {
+            return;
+        }
+    }
+}
+
+/// Writes digits, the first one in front.
+struct Log {
+    digits: Cell[u64],
+}
+
+impl Log {
+    fn new() effects [] -> Log {
+        return Log(digits: Cell.new(0));
+    }
+
+    fn add(&self, digit: u64) effects [] {
+        self.digits.set(self.digits.get().wrapping_mul(10).wrapping_add(digit));
+    }
+}
+
+/// Writes a digit when it is destroyed.
+ref struct Mark {
+    log: &Log,
+    digit: u64,
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) effects [] {
+        self.log.add(self.digit);
+    }
+}
+
+fn slow(n: u32) effects [suspend] -> u32 {
+    await task.yield_now();
+    return n;
+}
+
+fn noted(log: &Log, digit: u64) effects [suspend] -> u64 {
+    log.add(digit);
+    await task.yield_now();
+    log.add(digit);
+    return digit;
+}
+
+@test
+fn numbers_stay() effects [alloc, trap] {
+    let pauses: u32 = run(fn () effects [alloc, suspend, trap] {
+        let a: u8 = 200;
+        let b: i128 = -170141183460469231731687303715884105728;
+        let c: f64 = 0.1;
+        let d: (bool, char) = (true, 'ż');
+        await task.yield_now();
+        assert(a == 200 and b == i128.MIN and c == 0.1 and d.0 and d.1 == 'ż');
+        let e: u32 = await slow(1) + await slow(2) * await slow(3);
+        assert(e == 7);
+        assert(await slow(4) == 4 and await slow(5) == 5 and a == 200);
+    });
+    assert(pauses == 6);
+}
+
+@test
+fn operands_are_calculated_in_order() effects [alloc, trap] {
+    let log: Log = Log.new();
+    let _ = run(fn [&log] () effects [alloc, suspend, trap] {
+        let x: (u64, u64) = (await noted(log, 1), log.digits.get() + await noted(log, 2));
+        assert(x.0 == 1 and x.1 == 13);
+        // The second operand is not needed.
+        assert(await noted(log, 3) == 3 or await noted(log, 4) == 4);
+        let y: u64 = await noted(log, 5) == 5 ? await noted(log, 6) : await noted(log, 7);
+        assert(y == 6);
+    });
+    assert(log.digits.get() == 1_122_335_566);
+}
+
+@test
+fn borrows_of_the_frame_stay() effects [alloc, trap] {
+    let _ = run(fn () effects [alloc, suspend, trap] {
+        var values: [u32; 4] = [1, 2, 3, 4];
+        let second: &mut u32 = &mut values[1];
+        await task.yield_now();
+        *second += 10;
+        await task.yield_now();
+        *second += 10;
+        let all: Span[u32] = values.span();
+        await task.yield_now();
+        var sum: u32 = 0;
+        for v in all {
+            sum += await slow(*v);
+        }
+        assert(sum == 30);
+        var words: Vec[String] = Vec.new();
+        words.push(String.from("a"));
+        words.push(String.from("bc"));
+        for w in words.span_mut() {
+            w.push_str("!");
+            await task.yield_now();
+            w.push_str("?");
+        }
+        let last: str = words[1].as_str();
+        await task.yield_now();
+        assert(last == "bc!?" and words[0].as_str() == "a!?");
+    });
+}
+
+fn unless_odd(n: u32) fails u32 effects [suspend, trap] -> u32 {
+    await task.yield_now();
+    if n % 2 == 1 {
+        fail n;
+    }
+    return n;
+}
+
+fn both_even(log: &Log, a: u32, b: u32) fails u32 effects [suspend, trap] -> u32 {
+    let _first: Mark = Mark(log: log, digit: 1);
+    defer {
+        log.add(await noted(log, 2));
+    }
+    let x: u32 = try await unless_odd(a);
+    let _second: Mark = Mark(log: log, digit: 3);
+    let y: u32 = try await unless_odd(b);
+    return x + y;
+}
+
+@test
+fn failures_end_what_there_is() effects [alloc, trap] {
+    let log: Log = Log.new();
+    let _ = run(fn [&log] () effects [alloc, suspend, trap] {
+        assert((await both_even(log, 2, 4) catch _ => 0) == 6);
+        assert(log.digits.get() == 32221);
+        log.digits.set(0);
+        assert((await both_even(log, 3, 4) catch e => 100 + e) == 103);
+        assert(log.digits.get() == 2221);
+        log.digits.set(0);
+        let _ = await both_even(log, 2, 5) catch e {
+            log.add(u64.from(await slow(e)));
+            return;
+        };
+        trap("the function has failed");
+    });
+    assert(log.digits.get() == 322_215);
+}
+
+@test
+fn values_are_destroyed_once() effects [alloc, trap] {
+    let log: Log = Log.new();
+    let _ = run(fn [&log] () effects [alloc, suspend, trap] {
+        let outer: Mark = Mark(log: log, digit: 9);
+        for i in 0..5_u64 {
+            let mark: Mark = Mark(log: log, digit: i + 1);
+            await task.yield_now();
+            if i == 1 {
+                continue;
+            }
+            if i == 2 {
+                // It ends here, and not at the end of the block.
+                let _ = mark;
+                await task.yield_now();
+                log.add(0);
+                continue;
+            }
+            if i == 3 {
+                break;
+            }
+            await task.yield_now();
+        }
+        let kept: Mark = outer;
+        await task.yield_now();
+        log.add(7);
+    });
+    assert(log.digits.get() == 1_230_479);
+}
+
+enum Shape {
+    point,
+    circle(u32),
+    named(String, u32),
+}
+
+@test
+fn patterns_bind_over_pauses() effects [alloc, trap] {
+    let _ = run(fn () effects [alloc, suspend, trap] {
+        var shapes: Vec[Shape] = Vec.new();
+        shapes.push(Shape.point);
+        shapes.push(Shape.circle(3));
+        shapes.push(Shape.named(String.from("line"), 5));
+        var sum: u32 = 0;
+        for shape in shapes.span_mut() {
+            match shape {
+                Shape.point => {
+                    sum += await slow(1);
+                }
+                Shape.circle(r) => {
+                    *r += await slow(10);
+                    await task.yield_now();
+                    sum += *r;
+                }
+                Shape.named(name, size) => {
+                    await task.yield_now();
+                    name.push('s');
+                    *size += u32.truncate(name.len());
+                }
+            }
+        }
+        assert(sum == 14);
+        match shapes.pop() {
+            Option.some(Shape.named(name, size)) => {
+                await task.yield_now();
+                assert(name.as_str() == "lines" and size == 10);
+            }
+            _ => {
+                trap("another shape was last");
+            }
+        }
+    });
+}
+
+@align(64)
+@derive(Copy, Clone)
+struct Wide {
+    n: u64,
+}
+
+fn address(x: &Wide) effects [] -> usize {
+    return Ptr.from(x).addr();
+}
+
+@test
+fn alignment_is_kept() effects [alloc, trap] {
+    let _ = run(fn () effects [alloc, suspend, trap] {
+        let byte: u8 = 1;
+        let wide: Wide = Wide(n: 5);
+        let before: usize = address(&wide);
+        await task.yield_now();
+        let more: Wide = await wider(&wide);
+        assert(address(&wide) == before and before % 64 == 0 and address(&more) % 64 == 0);
+        await task.yield_now();
+        assert(more.n == 6 and wide.n == 5 and byte == 1);
+    });
+}
+
+fn wider(x: &Wide) effects [suspend, trap] -> Wide {
+    let own: Wide = *x;
+    await task.yield_now();
+    assert(address(&own) % 64 == 0);
+    return Wide(n: own.n + 1);
+}
+
+trait Source {
+    fn next(&mut self) effects [suspend, trap] -> Option[u32];
+}
+
+struct Down {
+    left: u32,
+}
+
+impl Source for Down {
+    fn next(&mut self) effects [suspend, trap] -> Option[u32] {
+        await task.yield_now();
+        if self.left == 0 {
+            return Option.none;
+        }
+        self.left -= 1;
+        return Option.some(self.left);
+    }
+}
+
+fn sum_of[S: Source](s: &mut S) effects [suspend, trap] -> u32 {
+    var sum: u32 = 0;
+    loop {
+        sum += await s.next() orelse break;
+    }
+    return sum;
+}
+
+/// Calls a function until it says that this is enough.
+fn repeat[F: FnMut(u32) effects [suspend, E] -> bool, effect E](
+    f: &mut F,
+) effects [suspend, trap, E] -> u32 {
+    var times: u32 = 1;
+    while not await f(times) {
+        times += 1;
+    }
+    return times;
+}
+
+@test
+fn functions_that_pause_are_generic() effects [alloc, trap] {
+    let _ = run(fn () effects [alloc, suspend, trap] {
+        var d: Down = Down(left: 5);
+        assert(await sum_of(&mut d) == 10);
+        var seen: Vec[u32] = Vec.new();
+        var next = fn [&mut seen] (n: u32) effects [alloc, suspend, trap] -> bool {
+            await task.yield_now();
+            seen.push(n);
+            return seen.len() == 3;
+        };
+        assert(await repeat(&mut next) == 3);
+        assert(seen.len() == 3 and seen[2] == 3);
+    });
+}
+
+fn boxed(n: u32) effects [alloc, suspend, trap] -> Box[u32] {
+    await task.yield_now();
+    return Box.new(n);
+}
+
+@test
+fn some_values_move_on_the_way() effects [alloc, trap] {
+    let _ = run(fn () effects [alloc, suspend, trap] {
+        for i in 0..4_u32 {
+            let first: Box[u32] = await boxed(i);
+            var second: Box[u32] = Box.new(7);
+            if i % 2 == 0 {
+                // Only here, the first one moves, so a flag has to stay over the pauses.
+                second = first;
+                await task.yield_now();
+            }
+            await task.yield_now();
+            assert(*second == (i % 2 == 0 ? i : 7));
+        }
+    });
+}
+
+/// A place in which one task leaves a number for another.
+struct Slot {
+    number: Cell[u32],
+    full: Cell[bool],
+    waiting: Interior[Option[Waker]],
+}
+
+impl Slot {
+    fn new() effects [] -> Slot {
+        return Slot(number: Cell.new(0), full: Cell.new(false), waiting: Interior.new(Option.none));
+    }
+
+    fn put(&self, n: u32) effects [] {
+        self.number.set(n);
+        self.full.set(true);
+        unsafe("one task is there, and no borrow of this lasts longer than a statement") {
+            let w: Waker = self.waiting.get().to_mut().take() orelse return;
+            w.wake();
+        }
+    }
+
+    fn take(&self) effects [suspend] -> u32 {
+        while not self.full.get() {
+            let w: Waker = await task.waker();
+            unsafe("one task is there, and no borrow of this lasts longer than a statement") {
+                *self.waiting.get().to_mut() = Option.some(w);
+            }
+            await task.pause();
+        }
+        self.full.set(false);
+        return self.number.get();
+    }
+}
+
+@test
+fn two_tasks_take_turns() effects [alloc, trap] {
+    let there: Slot = Slot.new();
+    let back: Slot = Slot.new();
+    run_both(
+        fn [&there, &back] () effects [alloc, suspend, trap] {
+            var n: u32 = 1;
+            for _ in 0..5_u32 {
+                there.put(n);
+                n = await back.take();
+            }
+            assert(n == 243);
+        },
+        fn [&there, &back] () effects [alloc, suspend, trap] {
+            for _ in 0..5_u32 {
+                back.put(await there.take() * 3);
+            }
+        },
+    );
+}

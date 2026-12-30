@@ -1,0 +1,18 @@
+//! `Range`: what `a..b` and `a..=b` make.
+
+/// The numbers from `start` up to `end`, which belongs to them if `inclusive` is true.
+@derive(Copy, Clone, PartialEq, Eq, Hash, Format)
+pub struct Range[ref T] {
+    pub start: T,
+    pub end: T,
+    pub inclusive: bool,
+}
+
+impl[ref T: PartialOrd] Range[T] {
+    pub fn contains(&self, value: &T) -> bool {
+        if *value < self.start {
+            return false;
+        }
+        return self.inclusive ? *value <= self.end : *value < self.end;
+    }
+}

@@ -1,0 +1,9 @@
+// expect: hint: a block has no value
+use core.ptr.Ptr;
+
+fn check(ok: bool) {
+}
+
+fn first(p: Ptr[u32]) {
+    check(unsafe { p.read() } == 0);
+}

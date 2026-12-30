@@ -1,0 +1,240 @@
+# Opoka 0.1 grammar (normative). Chapter 03 explains it; tools/opspec.py checks it.
+#
+# Notation:
+#   rule ::= expression ;        one rule, terminated by ';'
+#   'text'                       a keyword or punctuation token, matched exactly
+#   UPPER                        a token class produced by the lexer (chapter 02)
+#   lower_snake                  a nonterminal
+#   a b                          sequence      a | b    choice      ( ... )  grouping
+#   x?  x*  x+                   optional, zero or more, one or more
+# Comma-separated lists use the form  x_list ::= x (',' x_list?)? ;  which allows an
+# optional trailing comma and keeps the grammar LL(1).
+# The grammar must stay LL(1): `python3 specification/tools/opspec.py check` proves it.
+
+# ---------------------------------------------------------------- files and items
+file            ::= item* EOF ;
+item            ::= attribute* visibility? item_body ;
+visibility      ::= 'pub' | 'internal' ;
+attribute       ::= '@' IDENT attr_args? ;
+attr_args       ::= '(' attr_arg_list? ')' ;
+attr_arg_list   ::= attr_arg (',' attr_arg_list?)? ;
+attr_arg        ::= attr_word attr_args? | STRING | INT ;
+attr_word       ::= IDENT ;
+
+item_body       ::= fn_item | data_item | union_item | trait_item | impl_item | type_item
+                  | const_item | static_item | use_item | extern_item | unsafe_item ;
+# An unsafe fn or trait states its obligation in a `safety` clause; an unsafe impl states
+# why the obligation holds, like an unsafe block (UNS-1, UNS-2).
+unsafe_item     ::= 'unsafe' ( fn_item | trait_item | 'extern' STRING fn_item
+                  | '(' STRING ')' impl_item ) ;
+
+# ---------------------------------------------------------------- functions
+# Clause order: parameters, `fails`, `effects`, then `->` with the result type (SYN-9).
+# Putting `fails`/`effects` before the arrow (as Swift does with `throws`) keeps function
+# types unambiguous when they appear as result types.
+fn_item         ::= 'fn' IDENT generics? '(' param_list? ')' fails_clause? effects_clause?
+                    fn_ret? safety_clause? contract* fn_body ;
+fn_body         ::= block | ';' ;
+param_list      ::= param (',' param_list?)? ;
+# An `in` clause on a `&mut` parameter says the referent may come to hold the listed
+# arguments' borrows, as in `fn hold(&mut self in item, item: &T)` (MEM-24).
+# `...` is the last parameter of a variadic function of C (FFI-7).
+param           ::= self_param in_clause? | IDENT ':' type in_clause? | '...' ;
+self_param      ::= 'self' | '&' 'mut'? 'self' ;
+fn_ret          ::= '->' type in_clause? ;
+# One dependency is written bare (`in self`); several are bracketed (`in [a, b]`).
+in_clause       ::= 'in' ( dependency | '[' dependency_list ']' ) ;
+dependency_list ::= dependency (',' dependency_list?)? ;
+# `*p` is what the borrow `p` leads to, without the loan of `p` itself (MEM-18).
+dependency      ::= '*'? ( IDENT | 'self' ) ;
+# Error types are named types (SYN-10), which also keeps `fails` unambiguous after a function type.
+fails_clause    ::= 'fails' path_type ;
+effects_clause  ::= 'effects' '[' effect_list? ']' ;
+# The name of a type parameter, or `Self` in a trait, stands for what its methods do (EFF-21).
+effect_list     ::= ( IDENT | 'Self' ) (',' effect_list?)? ;
+safety_clause   ::= 'safety' STRING ;
+contract        ::= 'requires' expr | 'ensures' expr ;
+
+generics        ::= '[' generic_list ']' ;
+generic_list    ::= generic_param (',' generic_list?)? ;
+# `ref T` may be instantiated with a non-escapable type, `linear T` with a linear one (TYP-30).
+# `I.Item: Ord` and `I.Item = u32` say what an associated type of a parameter has to be (TYP-53).
+generic_param   ::= param_modifier* IDENT ('.' IDENT)? (':' bound_list)? ('=' type)?
+                  | 'Self' '.' IDENT (':' bound_list)? ('=' type)?
+                  | 'const' IDENT ':' type
+                  | 'effect' IDENT ;
+param_modifier  ::= 'ref' | 'linear' ;
+bound_list      ::= bound ('+' bound)* ;
+# `Fn(A) -> R`, `FnMut(..)` and `FnOnce(..)` take a call signature (TYP-40).
+bound           ::= path_type fn_bound_sig? ;
+fn_bound_sig    ::= '(' type_list? ')' fails_clause? effects_clause? ('->' path_type)? ;
+
+# ---------------------------------------------------------------- data types
+data_item       ::= data_modifier? ( struct_def | enum_def ) ;
+data_modifier   ::= 'linear' | 'ref' 'linear'? ;
+struct_def      ::= 'struct' IDENT generics? '{' field_list? '}' ;
+field_list      ::= field (',' field_list?)? ;
+field           ::= attribute* visibility? field_name ':' type ;
+field_name      ::= IDENT | '_' ;
+enum_def        ::= 'enum' IDENT generics? '{' variant_list? '}' ;
+variant_list    ::= variant (',' variant_list?)? ;
+variant         ::= attribute* IDENT variant_payload? ;
+variant_payload ::= '(' payload_list? ')' ;
+payload_list    ::= payload_item (',' payload_list?)? ;
+# `name: Type` is parsed as `type ':' type`; the left side must then be a bare name (SYN-7).
+payload_item    ::= type (':' type)? ;
+union_item      ::= 'union' IDENT generics? '{' field_list? '}' ;
+
+# ---------------------------------------------------------------- traits and implementations
+trait_item      ::= 'trait' IDENT generics? (':' bound_list)? safety_clause? '{' trait_member* '}' ;
+trait_member    ::= attribute* ( fn_item | 'unsafe' fn_item | assoc_type | const_item ) ;
+assoc_type      ::= 'type' param_modifier* IDENT (':' bound_list)? ';' ;
+impl_item       ::= 'impl' generics? path_type ('for' type)? '{' impl_member* '}' ;
+impl_member     ::= attribute* visibility? ( fn_item | 'unsafe' fn_item | type_item | const_item ) ;
+
+# ---------------------------------------------------------------- other items
+type_item       ::= 'type' IDENT generics? '=' type ';' ;
+const_item      ::= 'const' IDENT ':' type ('=' expr)? ';' ;
+static_item     ::= 'static' 'var'? IDENT ':' type '=' expr ';' ;
+use_item        ::= 'use' IDENT ('.' IDENT)* ('as' IDENT)? ';' ;
+extern_item     ::= 'extern' STRING ( fn_item | '{' extern_member* '}' ) ;
+extern_member   ::= attribute* visibility? ( fn_item | extern_static ) ;
+# A foreign static is defined by foreign code, so it has no initialiser (FFI-3).
+extern_static   ::= 'static' 'var'? IDENT ':' type ';' ;
+
+# ---------------------------------------------------------------- types
+# `static T`: a borrow or view type whose borrows are all of static data, which makes it
+# escapable (TYP-29).
+type            ::= 'static' type
+                  | '&' 'mut'? type
+                  | 'dyn' bound_list
+                  | fn_type
+                  | extern_fn_type
+                  | tuple_type
+                  | array_type
+                  | path_type ;
+path_type       ::= type_segment ('.' type_segment)* ;
+type_segment    ::= IDENT type_args? | 'Self' ;
+type_args       ::= '[' type_arg_list ']' ;
+type_arg_list   ::= type_arg (',' type_arg_list?)? ;
+type_arg        ::= type | INT | '{' expr '}' ;
+fn_type         ::= 'fn' '(' type_list? ')' fails_clause? effects_clause? ('->' type)? ;
+extern_fn_type  ::= 'extern' STRING 'fn' '(' type_list? ')' effects_clause? ('->' type)? ;
+type_list       ::= type (',' type_list?)? ;
+tuple_type      ::= '(' ( type ',' type_list? )? ')' ;
+array_type      ::= '[' type ';' array_len ']' ;
+array_len       ::= INT | IDENT ('.' IDENT)* | '{' expr '}' ;
+
+# ---------------------------------------------------------------- statements
+block           ::= '{' stmt* '}' ;
+stmt            ::= let_stmt | var_stmt | if_stmt | match_stmt | for_stmt | while_stmt
+                  | loop_stmt | label_stmt | return_stmt | fail_stmt | break_stmt
+                  | continue_stmt | defer_stmt | unsafe_block | block | asm_stmt | expr_stmt ;
+let_stmt        ::= 'let' pattern (':' type)? '=' init ';' ;
+var_stmt        ::= 'var' IDENT (':' type)? ('=' init)? ';' ;
+# `match` produces a value only as an initialiser, assigned value or returned value (SYN-20).
+init            ::= match_construct | expr ;
+if_stmt         ::= 'if' expr block else_part? ;
+else_part       ::= 'else' ( if_stmt | block ) ;
+match_stmt      ::= match_construct ;
+match_construct ::= 'match' expr '{' match_arm_list? '}' ;
+# Canonical form writes a jump, an assignment and a `match` that gives no value as a block with one
+# statement, a comma behind each other arm, and none behind a `}` (CAN-8).
+match_arm_list  ::= arm_head arm_rest ;
+arm_head        ::= pattern ('if' expr)? '=>' ;
+arm_rest        ::= block ','? match_arm_list? | match_construct ','? match_arm_list? | arm_short (',' match_arm_list?)? ;
+arm_short       ::= arm_jump | arm_expr ;
+arm_expr        ::= expr assign_tail? ;
+arm_jump        ::= 'return' init? | 'fail' expr | 'break' IDENT? | 'continue' IDENT? ;
+for_stmt        ::= 'for' pattern 'in' expr block ;
+while_stmt      ::= 'while' expr block ;
+loop_stmt       ::= 'loop' block ;
+label_stmt      ::= 'label' IDENT ( for_stmt | while_stmt | loop_stmt ) ;
+return_stmt     ::= 'return' init? ';' ;
+fail_stmt       ::= 'fail' expr ';' ;
+break_stmt      ::= 'break' IDENT? ';' ;
+continue_stmt   ::= 'continue' IDENT? ';' ;
+defer_stmt      ::= 'defer' block ;
+unsafe_block    ::= 'unsafe' '(' STRING ')' block ;
+asm_stmt        ::= 'asm' '(' STRING asm_rest? ')' ';' ;
+asm_rest        ::= ',' ( STRING asm_rest? | asm_operand asm_more? )? ;
+asm_more        ::= ',' ( asm_operand asm_more? )? ;
+asm_operand     ::= asm_kind '(' asm_word_list? ')' expr? ;
+asm_kind        ::= 'in' | IDENT ;
+asm_word_list   ::= asm_word (',' asm_word_list?)? ;
+asm_word        ::= IDENT | STRING ;
+expr_stmt       ::= expr assign_tail? ';' ;
+assign_tail     ::= '=' init | compound_op expr ;
+compound_op     ::= '+=' | '-=' | '*=' | '/=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>>=' ;
+
+# ---------------------------------------------------------------- expressions
+# Precedence is a partial order (chapter 03): `and`/`or`, the bitwise operators and shifts
+# never mix without parentheses, and comparisons do not chain.
+expr            ::= cond_expr expr_tail? ;
+expr_tail       ::= 'orelse' ( orelse_rhs | block ) | 'catch' catch_binder ( '=>' ( orelse_rhs | block ) | block ) ;
+orelse_rhs      ::= 'fail' expr | 'return' expr? | 'break' IDENT? | 'continue' IDENT? | cond_expr ;
+catch_binder    ::= IDENT | '_' ;
+cond_expr       ::= logic_expr ('?' logic_expr ':' logic_expr)? ;
+logic_expr      ::= not_expr ( ('and' not_expr)+ | ('or' not_expr)+ )? ;
+# `not` takes one operand: Python reads `not a == b` as `not (a == b)`, C++ as
+# `(not a) == b`, so Opoka requires the parentheses (SYN-28).
+not_expr        ::= 'not' unary_expr | cmp_expr ;
+# A bitwise or shift chain is never an operand of a comparison or range without
+# parentheses: C reads `a & b == c` as `a & (b == c)`, Rust as `(a & b) == c` (SYN-30).
+cmp_expr        ::= cast_expr operand_rest ;
+operand_rest    ::= arith_chain? cmp_rest? | bit_chain ;
+cmp_rest        ::= cmp_op arith_operand | '..' arith_operand | '..=' arith_operand | 'is' pattern ;
+cmp_op          ::= '==' | '!=' | '<' | '<=' | '>' | '>=' ;
+arith_operand   ::= cast_expr arith_chain? ;
+arith_chain     ::= mul_op cast_expr mul_rest add_rest
+                  | add_op mul_term add_rest ;
+bit_chain       ::= ('&' cast_expr)+
+                  | ('|' cast_expr)+
+                  | ('^' cast_expr)+
+                  | shift_op cast_expr ;
+mul_rest        ::= (mul_op cast_expr)* ;
+add_rest        ::= (add_op mul_term)* ;
+mul_term        ::= cast_expr mul_rest ;
+mul_op          ::= '*' | '/' | '%' ;
+add_op          ::= '+' | '-' ;
+shift_op        ::= '<<' | '>>' ;
+# `x as u64` is short for `u64.from(x)`, which canonical form writes (CAN-8).
+cast_expr       ::= unary_expr cast_more? ;
+cast_more       ::= 'as' IDENT cast_more? ;
+unary_expr      ::= prefix_op unary_expr | postfix_expr ;
+prefix_op       ::= '-' | '~' | '*' | 'try' | 'await' | '&' 'mut'? ;
+postfix_expr    ::= primary_expr postfix_op* ;
+postfix_op      ::= '.' member | '(' arg_list? ')' | '[' arg_list ']' ;
+member          ::= IDENT | INT ;
+arg_list        ::= arg (',' arg_list?)? ;
+# A named argument `name: value` is parsed as `expr ':' expr`; the left side must be a bare name (SYN-34).
+arg             ::= expr (':' expr)? ;
+primary_expr    ::= literal | IDENT | 'self' | 'Self' | paren_expr | array_expr
+                  | closure_expr | fstring ;
+literal         ::= INT | BYTE | FLOAT | STRING | BYTESTRING | CSTRING | CHAR | 'true' | 'false' ;
+paren_expr      ::= '(' ( expr paren_rest? )? ')' ;
+paren_rest      ::= ',' tuple_rest? ;
+tuple_rest      ::= expr (',' tuple_rest?)? ;
+array_expr      ::= '[' ( expr array_rest? )? ']' ;
+array_rest      ::= ';' expr | ',' array_more? ;
+array_more      ::= expr (',' array_more?)? ;
+closure_expr    ::= 'fn' capture_list? '(' param_list? ')' fails_clause? effects_clause? fn_ret? block ;
+capture_list    ::= '[' capture_items ']' ;
+capture_items   ::= capture (',' capture_items?)? ;
+capture         ::= ('&' 'mut'?)? (IDENT | 'self') ;
+fstring         ::= FSTRING_START fstring_part* FSTRING_END ;
+fstring_part    ::= FSTRING_TEXT | FSTRING_OPEN expr FSTRING_SPEC? FSTRING_CLOSE ;
+
+# ---------------------------------------------------------------- patterns
+pattern         ::= pattern_atom ('|' pattern_atom)* ;
+pattern_atom    ::= '_' | literal_pattern | path_pattern | tuple_pattern ;
+literal_pattern ::= literal_value ( '..' literal_value | '..=' literal_value )? ;
+literal_value   ::= INT | '-' INT | BYTE | CHAR | STRING | 'true' | 'false' ;
+# A bare name binds; a dotted path or a name followed by `(` names a variant or struct (SYN-40).
+path_pattern    ::= IDENT ('.' IDENT)* sub_patterns? ;
+sub_patterns    ::= '(' sub_pattern_list? ')' ;
+sub_pattern_list ::= sub_pattern (',' sub_pattern_list?)? ;
+sub_pattern     ::= '..' | pattern (':' pattern)? ;
+tuple_pattern   ::= '(' ( pattern tuple_pat_rest? )? ')' ;
+tuple_pat_rest  ::= ',' tuple_pat_more? ;
+tuple_pat_more  ::= pattern (',' tuple_pat_more?)? ;

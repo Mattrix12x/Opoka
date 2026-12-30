@@ -1,0 +1,20 @@
+[package]
+name = "opoka-codegen-llvm"
+description = "Machine code by way of LLVM: LIR as LLVM IR in text, compiled by Clang"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-asm.workspace = true
+opoka-lir.workspace = true
+opoka-target.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+opoka-link.workspace = true
+
+[lints]
+workspace = true

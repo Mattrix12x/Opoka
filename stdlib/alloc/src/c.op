@@ -1,0 +1,61 @@
+//! Strings for C that are made while the program runs.
+
+use alloc.vec.Vec;
+use core.c.CStr;
+use core.ptr.Ptr;
+
+/// A text has a zero inside, which C would take for its end.
+@derive(Copy, Clone, PartialEq, Eq, Format)
+pub struct ZeroInside {
+    /// Where the first one is.
+    pub at: usize,
+}
+
+/// A string of C that owns its bytes: a text, and one zero at its end.
+@derive(Clone, PartialEq, Eq)
+pub struct CString {
+    all: Vec[u8],
+}
+
+impl CString {
+    /// Copies a text and puts a zero behind it.
+    pub fn new(text: str) fails ZeroInside effects [alloc, trap] -> CString {
+        let bytes: Span[u8] = text.as_bytes();
+        for i in 0..bytes.len() {
+            if bytes[i] == 0 {
+                fail ZeroInside(at: i);
+            }
+        }
+        var all: Vec[u8] = Vec.with_capacity(bytes.len() + 1);
+        all.extend_from_span(bytes);
+        all.push(0);
+        return CString(all: all);
+    }
+
+    /// The pointer that C takes. It is right as long as this value is there, so give the value a name first.
+    pub fn ptr(&self) effects [] -> Ptr[u8] {
+        return self.all.span().ptr();
+    }
+
+    pub fn as_c_str(&self) effects [] -> CStr in self {
+        unsafe("the bytes end with the only zero, and nothing changes them") {
+            return CStr.from_ptr(self.ptr());
+        }
+    }
+
+    /// The text without the zero.
+    pub fn as_str(&self) effects [] -> str in self {
+        unsafe("the bytes are those of a `str`") {
+            return str.from_utf8_unchecked(Span.from_raw(self.ptr(), self.len()));
+        }
+    }
+
+    /// The number of bytes, without the zero.
+    pub fn len(&self) effects [] -> usize {
+        return self.all.len().wrapping_sub(1);
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.all.len() < 2;
+    }
+}

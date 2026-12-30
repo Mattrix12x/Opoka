@@ -1,0 +1,90 @@
+//! What a call gives that can fail may be a pointer, and what is written through it is seen by others.
+
+struct Room {
+    size: u32,
+    marks: [u64; 4],
+}
+
+@inline(never)
+fn new_room(size: u32) fails u32 effects [alloc, trap] -> Box[Room] {
+    if size > 100 {
+        fail size;
+    }
+    return Box.new(Room(size: size, marks: [7; 4]));
+}
+
+@inline(never)
+fn part(r: &mut Room, i: usize) fails u32 effects [] -> &mut u64 in r {
+    return r.marks.span_mut().get_mut(i) orelse fail 1;
+}
+
+@inline(never)
+fn sum(r: &Room) -> u64 {
+    var sum: u64 = u64.from(r.size);
+    for m in r.marks.span() {
+        sum += *m;
+    }
+    return sum;
+}
+
+@test
+fn a_box_from_a_call_that_can_fail() effects [alloc, trap] {
+    var r: Box[Room] = new_room(3) catch _ => trap("it is small");
+    r.size = 1;
+    r.marks[2] = 50;
+    assert(sum(&*r) == 72);
+}
+
+@test
+fn a_borrow_from_a_call_that_can_fail() {
+    var r: Room = Room(size: 0, marks: [0; 4]);
+    let m: &mut u64 = part(&mut r, 3) catch _ => trap("it is there");
+    *m = 9;
+    assert(sum(&r) == 9);
+}
+
+@inline(never)
+fn two(a: &mut u64, b: &mut u64) effects [] -> (u32, &mut u64, u8, &mut u64) in [a, b] {
+    return (1, a, 2, b);
+}
+
+@inline(never)
+fn see(x: &u64, y: &u64) -> u64 {
+    return *x * 10 + *y;
+}
+
+@test
+fn pointers_among_several_results() {
+    var x: u64 = 0;
+    var y: u64 = 0;
+    let (_, a, _, b) = two(&mut x, &mut y);
+    *a = 4;
+    *b = 2;
+    assert(see(a, b) == 42);
+}
+
+@inline(never)
+fn enlarge(r: &mut Room) {
+    r.size += 5;
+    r.marks[1] = 100;
+}
+
+/// What another function changes there is seen too.
+@test
+fn what_others_change() effects [alloc, trap] {
+    var r: Box[Room] = new_room(3) catch _ => trap("it is small");
+    r.size = 1;
+    r.marks[1] = 2;
+    enlarge(&mut *r);
+    assert(r.size == 6 and r.marks[1] == 100);
+    var s: Room = Room(size: 0, marks: [0; 4]);
+    let m: &mut u64 = part(&mut s, 3) catch _ => trap("it is there");
+    *m = 9;
+    double(m);
+    assert(*m == 18);
+}
+
+@inline(never)
+fn double(x: &mut u64) {
+    *x *= 2;
+}

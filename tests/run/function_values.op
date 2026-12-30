@@ -1,0 +1,85 @@
+//! A generic function can be a value too. What stands in brackets after its name says which one (TYP-47).
+
+use core.mem.size_of;
+
+fn size[T](extra: usize) effects [] -> usize {
+    return size_of[T]().saturating_add(extra);
+}
+
+fn second[T, U](_a: T, b: U) effects [] -> U {
+    return b;
+}
+
+fn show[T: Format](x: &T) effects [alloc, trap] -> String {
+    return String.format(f"<{*x}>");
+}
+
+/// Keeps which type it was made with, although its own type does not say it.
+struct Kept {
+    size: fn(usize) effects [] -> usize,
+}
+
+fn keep[T](_x: T) effects [] -> Kept {
+    return Kept(size: size[T]);
+}
+
+fn twice(f: fn(usize) effects [] -> usize) effects [] -> usize {
+    return f(f(0));
+}
+
+@test
+fn brackets_choose_the_function() {
+    let f: fn(usize) effects [] -> usize = size[u8];
+    let g = size[u32];
+    assert(f(1) == 2);
+    assert(g(1) == 5);
+}
+
+@test
+fn a_type_parameter_can_stand_there() {
+    let all: [Kept; 3] = [keep(1_u64), keep(true), keep((1_u32, 2_u32, 3_u32))];
+    assert(all[0].size(0) == 8);
+    assert(all[1].size(0) == 1);
+    assert(all[2].size(1) == 13);
+}
+
+@test
+fn a_function_gets_another() {
+    assert(twice(size[u16]) == 4);
+    assert(twice(size[u64]) == 16);
+}
+
+@test
+fn several_arguments() {
+    let f: fn(bool, u8) effects [] -> u8 = second[bool, u8];
+    assert(f(true, 7) == 7);
+}
+
+@test
+fn bounds_hold_there_too() effects [alloc, trap] {
+    let f: fn(&u32) effects [alloc, trap] -> String = show[u32];
+    assert(f(&5).as_str() == "<5>");
+}
+
+struct Both {
+    take: fn(u32) effects [] -> u32,
+}
+
+impl Both {
+    fn take(&self, x: u32) effects [] -> u32 {
+        return x.wrapping_add(100);
+    }
+}
+
+fn next(x: u32) effects [] -> u32 {
+    return x.wrapping_add(1);
+}
+
+/// A method comes before a field with the same name (TYP-48).
+@test
+fn a_method_hides_a_field() {
+    let b: Both = Both(take: next);
+    assert(b.take(1) == 101);
+    let f = b.take;
+    assert(f(1) == 2);
+}

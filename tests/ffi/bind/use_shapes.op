@@ -1,0 +1,153 @@
+//! Uses the library `shapes.c` through the declarations that `opc bind` makes of `shapes.h`.
+
+use core.c;
+use core.c.CStr;
+use core.mem;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use shapes;
+use shapes.Shape;
+use shapes.ShapeLine;
+use shapes.ShapePrecise;
+use shapes.ShapeRecord;
+
+extern "c" {
+    fn shapes_size(which: c.Int) effects [] -> usize;
+
+    fn shapes_fill(shape: PtrMut[Shape], record: PtrMut[ShapeRecord]) effects [];
+}
+
+/// What `shape_list_each` tells its visitor to remember.
+struct Seen {
+    count: u32,
+    area: f64,
+}
+
+extern "c" fn visit(shape: Ptr[Shape], data: PtrMut[c.Void]) effects [] -> c.Int {
+    unsafe("the library hands on both pointers, and the second is that of `seen` below") {
+        let seen: PtrMut[Seen] = data.cast[Seen]();
+        let old: Seen = seen.read();
+        seen.write(
+            Seen(count: old.count.wrapping_add(1), area: old.area + shapes.shape_area(shape)),
+        );
+        // The third shape is the last one that is wanted.
+        return old.count == 2 ? 77 : 0;
+    }
+}
+
+extern "c" fn done(data: PtrMut[c.Void]) effects [] {
+    unsafe("this is the pointer to a number that `shape_list_free` was given") {
+        data.cast[u32]().write(1);
+    }
+}
+
+fn boxed(width: f64, height: f64) effects [alloc, trap] -> Shape {
+    var s: Shape = Shape.default();
+    s.type_ = shapes.SHAPE_BOX;
+    s.at = shapes.Point(x: 1.0, y: 2.0);
+    unsafe("the shape is a box, and nothing is destroyed") {
+        s.part1.box = shapes.ShapePart1Box(width: width, height: height);
+    }
+    return s;
+}
+
+@test
+fn everything_lies_where_c_has_it() effects [alloc, trap] {
+    var shape: Shape = Shape.default();
+    var record: ShapeRecord = ShapeRecord.default();
+    let sizes: [usize; 5] = [
+        mem.size_of[Shape](),
+        mem.size_of[ShapeRecord](),
+        mem.size_of[ShapeLine](),
+        mem.size_of[ShapePrecise](),
+        mem.align_of[ShapeLine](),
+    ];
+    unsafe("the library only measures its own types, and fills the two values") {
+        assert(
+            sizes == [
+                shapes_size(0),
+                shapes_size(4),
+                shapes_size(6),
+                shapes_size(9),
+                shapes_size(7),
+            ],
+        );
+        shapes_fill(PtrMut.from(&mut shape), PtrMut.from(&mut record));
+        assert(shape.type_ == shapes.SHAPE_CIRCLE and shape.part1.part1.radius == 2.0);
+        assert(CStr.from_ptr(shape.name) == c"round");
+    }
+    assert(
+        shape.bits.visible == 1 and shape.bits.filled == 0 and shape.bits.layer == 33 and shape.bits.depth == -700,
+    );
+    assert(
+        shape.at.x == 1.5 and shape.at.y == -2.5 and shape.next.is_null() and shape.color[1][
+            2,
+        ] == 0.25,
+    );
+    assert(shape.self_ == PtrMut.from(&mut shape));
+    assert(
+        record.kind == 7 and record.length == 0x0102_0304 and record.bits.crc == 0x155 and record.bits.last == 1,
+    );
+}
+
+@test
+fn a_list_of_shapes() effects [alloc, block, io, trap] {
+    var seen: Seen = Seen(count: 0, area: 0.0);
+    var ended: u32 = 0;
+    unsafe("the list is freed once, and `seen` and `ended` are there as long as it is") {
+        let list: PtrMut[shapes.ShapeList] = shapes.shape_list_new();
+        for i in 1_u32..=4 {
+            assert(shapes.shape_list_add(list, boxed(f64.from(i), 10.0)) == i32.truncate(i) - 1);
+        }
+        let stopped: c.Int = shapes.shape_list_each(
+            list.as_ptr(),
+            Option.some(visit),
+            PtrMut.from(&mut seen).cast[c.Void](),
+        );
+        assert(stopped == 77 and seen.count == 3 and seen.area == 60.0);
+        shapes.shape_list_free(list, Option.some(done), PtrMut.from(&mut ended).cast[c.Void]());
+        assert(ended == 1);
+        // Special values of pointers, which the library compares with.
+        shapes.shape_list_free(shapes.SHAPES_ALL, shapes.SHAPES_COPY, PtrMut.null());
+        shapes.shape_list_free(shapes.SHAPES_ALL, shapes.SHAPES_KEEP, PtrMut.null());
+    }
+}
+
+@test
+fn values_come_back() effects [alloc, block, io, trap] {
+    let shape: Shape = boxed(4.0, 6.0);
+    unsafe("the shape is a box, and the texts of the library are always there") {
+        let center: shapes.Point = shapes.shape_center(Ptr.from(&shape));
+        assert(center.x == 3.0 and center.y == 5.0);
+        assert(shapes.SHAPES_DRAWN == 3);
+        shapes.SHAPES_DRAWN += 1;
+        assert(shapes.SHAPES_COUNT == 4);
+        assert(CStr.from_ptr(shapes.SHAPES_NAMES[1]) == c"circle");
+        var text: [u8; 32] = [0; 32];
+        let n: c.Int = shapes.shape_format(
+            PtrMut.from(&mut text).cast[u8](),
+            32,
+            c"%d %s %.1f".ptr(),
+            12,
+            c"boxes".ptr(),
+            2.5,
+        );
+        assert(n == 12 and CStr.from_bytes(text.span()[0..13]) == Option.some(c"12 boxes 2.5"));
+    }
+}
+
+@test
+fn constants_are_those_of_the_header() {
+    assert(
+        shapes.SHAPES_VERSION == c"2.1 \"beta\"" and shapes.SHAPES_MAJOR == 2 and shapes.SHAPES_MASK == 0xff00,
+    );
+    assert(
+        shapes.SHAPES_LIMIT == (1 << 40) and shapes.SHAPES_SCALE == 1.5 and shapes.SHAPES_NEWLINE == 10,
+    );
+    let any: shapes.ShapesSize = shapes.SHAPES_ANY;
+    let kind: shapes.ShapesKind = shapes.SHAPE_BOX;
+    assert(any == usize.MAX and kind == 5);
+    assert(
+        shapes.SHAPE_CIRCLE == 4 and shapes.SHAPE_BOX == 5 and shapes.SHAPE_WHITE == 0xff_ffff and shapes.SHAPE_NONE == -1,
+    );
+}

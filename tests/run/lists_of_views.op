@@ -1,0 +1,180 @@
+//! Lists, options and boxes that hold texts and borrows (MEM-17, MEM-18, MEM-22).
+
+fn words(text: str) effects [alloc, trap] -> Vec[str] in text {
+    var out: Vec[str] = Vec.new();
+    for word in text.split(' ') {
+        if not word.is_empty() {
+            out.push(word);
+        }
+    }
+    return out;
+}
+
+/// The list ends here, and the text goes on.
+fn longest(text: str) effects [alloc, trap] -> str in text {
+    let all: Vec[str] = words(text);
+    var best: str = "";
+    for word in all.span() {
+        if word.len() > best.len() {
+            best = *word;
+        }
+    }
+    return best;
+}
+
+fn put[ref T](to: &mut Vec[T] in x, x: T) effects [alloc, trap] {
+    to.push(x);
+}
+
+fn last_of[ref T](all: &Vec[T]) -> &T in all {
+    return &all[all.len() - 1];
+}
+
+/// What a formula says, as parts of its text.
+ref enum Expr {
+    number(i64),
+    name(str),
+    sum(Box[Expr], Box[Expr]),
+    call(name: str, arguments: Vec[Expr]),
+}
+
+ref struct Reader {
+    parts: Vec[str],
+    at: usize,
+}
+
+impl Reader {
+    /// Reads `+ a b`, `( f a b )`, a number or a name.
+    fn read(&mut self) effects [alloc, trap] -> Expr in *self {
+        let part: str = self.parts[self.at];
+        self.at += 1;
+        if part == "+" {
+            let a: Expr = self.read();
+            return Expr.sum(Box.new(a), Box.new(self.read()));
+        }
+        if part == "(" {
+            let name: str = self.parts[self.at];
+            self.at += 1;
+            var arguments: Vec[Expr] = Vec.new();
+            while self.parts[self.at] != ")" {
+                arguments.push(self.read());
+            }
+            self.at += 1;
+            return Expr.call(name: name, arguments: arguments);
+        }
+        let n: i64 = part.parse() catch _ => return Expr.name(part);
+        return Expr.number(n);
+    }
+}
+
+/// The names in a formula, in the order in which they come.
+fn names(e: &Expr, out: &mut Vec[str] in *e) effects [alloc, trap] {
+    match e {
+        Expr.number(_) => {
+        }
+        Expr.name(n) => out.push(*n),
+        Expr.sum(a, b) => {
+            names(a, out);
+            names(b, out);
+        }
+        Expr.call(name: n, arguments: all) => {
+            out.push(*n);
+            for x in all.span() {
+                names(x, out);
+            }
+        }
+    }
+}
+
+struct Item {
+    name: String,
+    price: u32,
+}
+
+/// The things that cost less, the cheapest first.
+fn cheap(items: Span[Item], limit: u32) effects [alloc, trap] -> Vec[&Item] in items {
+    var out: Vec[&Item] = Vec.new();
+    for item in items {
+        if item.price < limit {
+            var at: usize = out.len();
+            while at > 0 and out[at - 1].price > item.price {
+                at -= 1;
+            }
+            out.insert(at, item);
+        }
+    }
+    return out;
+}
+
+@test
+fn texts_come_out_of_a_list() effects [alloc, trap] {
+    let text: String = String.from("a few  words of some lengths");
+    assert(longest(text.as_str()) == "lengths");
+    var all: Vec[str] = words(text.as_str());
+    assert(all.len() == 6 and all[1] == "few" and *last_of(&all) == "lengths");
+    let first: str = all[0];
+    put(&mut all, "more");
+    put(&mut all, first);
+    assert(all.pop() == Option.some("a") and all.len() == 7);
+    all.span_mut().sort();
+    assert(all[0] == "a" and all[6] == "words");
+    assert(all.swap_remove(0) == "a" and all[0] == "words" and all.remove(1) == "few");
+    let copy: Vec[str] = all.clone();
+    all.clear();
+    assert(all.is_empty() and copy.len() == 5 and copy.span().contains(&"of"));
+}
+
+@test
+fn a_tree_of_texts() effects [alloc, trap] {
+    let text: String = String.from("+ x ( f 12 + y x )");
+    var reader: Reader = Reader(parts: words(text.as_str()), at: 0);
+    let e: Expr = reader.read();
+    assert(reader.at == reader.parts.len());
+    reader.parts.clear();
+    var found: Vec[str] = Vec.new();
+    names(&e, &mut found);
+    assert(found.len() == 4 and found[0] == "x" and found[1] == "f" and found[2] == "y");
+    match e {
+        Expr.sum(_, b) => {
+            match b.into_inner() {
+                Expr.call(name: n, arguments: a) => assert(n == "f" and a.len() == 2),
+                _ => trap("the second part is a call"),
+            }
+        }
+        _ => trap("it is a sum"),
+    }
+}
+
+@test
+fn borrows_of_things_in_order() effects [alloc, trap] {
+    var items: Vec[Item] = Vec.new();
+    for (i, name) in "pen book ink desk".split(' ').enumerate() {
+        items.push(Item(name: String.from(name), price: u32.truncate(7 * (i + 1) % 10)));
+    }
+    let found: Vec[&Item] = cheap(items.span(), 9);
+    assert(found.len() == 4 and found[0].name.as_str() == "ink" and found[3].price == 8);
+    var cost: u32 = 0;
+    for item in found.span() {
+        cost += item.price;
+    }
+    assert(cost == 7 + 4 + 1 + 8);
+    items.clear();
+}
+
+@test
+fn exclusive_borrows_in_a_list() effects [alloc, trap] {
+    var a: u32 = 1;
+    var b: u32 = 2;
+    {
+        var both: Vec[&mut u32] = Vec.new();
+        both.push(&mut a);
+        both.push(&mut b);
+        for x in both.span_mut() {
+            **x += 10;
+        }
+        *both[0] += 100;
+        let last: &mut u32 = both.pop() orelse return;
+        *last += 1000;
+    }
+    assert(a == 111 and b == 1012);
+}

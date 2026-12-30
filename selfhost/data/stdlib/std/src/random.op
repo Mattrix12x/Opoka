@@ -1,0 +1,30 @@
+//! Random numbers from the system, which nobody can predict.
+
+pub use core.random.Random;
+use std.sys;
+
+/// Fills a view with bytes for keys, passwords and the like.
+pub fn fill(bytes: SpanMut[u8]) effects [io, trap] {
+    var rest: SpanMut[u8] = bytes;
+    while not rest.is_empty() {
+        // The system gives at most so many at once.
+        let n: usize = rest.len().min(256);
+        let (part, others) = rest.split_at_mut(n);
+        if not sys.random(part) {
+            trap("the system has no random numbers");
+        }
+        rest = others;
+    }
+}
+
+/// A seed that is different each time.
+pub fn seed() effects [io, trap] -> u64 {
+    var bytes: [u8; 8] = [0; 8];
+    fill(bytes.span_mut());
+    return u64.from_le_bytes(bytes);
+}
+
+/// A generator with such a seed: `var r: Random = random.generator();`.
+pub fn generator() effects [io, trap] -> Random {
+    return Random.new(seed());
+}

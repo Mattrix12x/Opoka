@@ -1,0 +1,7 @@
+@test
+fn hidden_test() {
+    let values: [u32; 5] = [3, 9, 1, 9, 4];
+    assert(stats(values.span(), 3) == (9, 5, 3));
+    let empty: [u32; 0] = [];
+    assert(stats(empty.span(), 3) == (0, 0, 0));
+}

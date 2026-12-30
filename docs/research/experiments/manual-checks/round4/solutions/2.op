@@ -1,0 +1,172 @@
+use alloc.map.HashMap;
+use std.io;
+
+const NOTHING: usize = usize.MAX;
+
+struct Entry[K, V] {
+    key: K,
+    value: V,
+    before: usize,
+    after: usize,
+}
+
+/// The entries are in a list that is linked by positions: `first` was used last.
+struct Cache[K, V] {
+    most: usize,
+    places: HashMap[K, usize],
+    entries: Vec[Option[Entry[K, V]]],
+    free: Vec[usize],
+    first: usize,
+    last: usize,
+}
+
+enum Put[K, V] {
+    new,
+    changed(V),
+    instead_of(K),
+}
+
+impl[K: Hash + Eq + Clone, V] Cache[K, V] {
+    fn new(most: usize) -> Cache[K, V] {
+        return Cache(
+            most: most,
+            places: HashMap.new(),
+            entries: Vec.new(),
+            free: Vec.new(),
+            first: NOTHING,
+            last: NOTHING,
+        );
+    }
+
+    fn at(&mut self, i: usize) -> &mut Entry[K, V] in self {
+        return self.entries[i].as_mut() orelse trap("an entry is there");
+    }
+
+    fn unlink(&mut self, i: usize) {
+        let before: usize = self.at(i).before;
+        let after: usize = self.at(i).after;
+        if before == NOTHING {
+            self.first = after;
+        } else {
+            self.at(before).after = after;
+        }
+        if after == NOTHING {
+            self.last = before;
+        } else {
+            self.at(after).before = before;
+        }
+    }
+
+    fn put_first(&mut self, i: usize) {
+        let old: usize = self.first;
+        self.at(i).before = NOTHING;
+        self.at(i).after = old;
+        if old == NOTHING {
+            self.last = i;
+        } else {
+            self.at(old).before = i;
+        }
+        self.first = i;
+    }
+
+    fn take(&mut self, i: usize) effects [alloc, trap] -> Entry[K, V] {
+        self.unlink(i);
+        let e: Entry[K, V] = self.entries[i].take() orelse trap("an entry is there");
+        self.places.remove(&e.key);
+        self.free.push(i);
+        return e;
+    }
+
+    fn put(&mut self, key: K, value: V) effects [alloc, trap] -> Put[K, V] {
+        let place: Option[usize] = self.places.get(&key).copied();
+        match place {
+            Option.some(i) => {
+                self.unlink(i);
+                self.put_first(i);
+                return Put.changed(core.mem.replace(&mut self.at(i).value, value));
+            }
+            Option.none => {}
+        }
+        var result: Put[K, V] = Put.new;
+        if self.places.len() == self.most {
+            let last: usize = self.last;
+            result = Put.instead_of(self.take(last).key);
+        }
+        let e: Entry[K, V] = Entry(key: key.clone(), value: value, before: NOTHING, after: NOTHING);
+        var i: usize = self.entries.len();
+        match self.free.pop() {
+            Option.some(f) => {
+                i = f;
+                self.entries[i] = Option.some(e);
+            }
+            Option.none => self.entries.push(Option.some(e)),
+        }
+        self.places.insert(key, i);
+        self.put_first(i);
+        return result;
+    }
+
+    fn get(&mut self, key: &K) -> Option[&V] in self {
+        let i: usize = self.places.get(key).copied() orelse return Option.none;
+        self.unlink(i);
+        self.put_first(i);
+        return Option.some(&self.at(i).value);
+    }
+
+    fn drop_key(&mut self, key: &K) effects [alloc, trap] -> Option[V] {
+        let i: usize = self.places.get(key).copied() orelse return Option.none;
+        return Option.some(self.take(i).value);
+    }
+
+    fn list(&self) effects [alloc, trap] -> Vec[(&K, &V)] in self {
+        var all: Vec[(&K, &V)] = Vec.new();
+        var i: usize = self.first;
+        while i != NOTHING {
+            let e: &Entry[K, V] = self.entries[i].as_ref() orelse trap("an entry is there");
+            all.push((&e.key, &e.value));
+            i = e.after;
+        }
+        return all;
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no input");
+    var lines: Vec[str] = text.lines().collect();
+    let most: usize = lines[0].trim().parse() catch _ => trap("the first line is a number");
+    var cache: Cache[String, i64] = Cache.new(most);
+    for line in lines[1..lines.len()] {
+        let words: Vec[str] = line.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        match words[0] {
+            "put" => {
+                let n: i64 = words[2].parse() catch _ => trap("a number");
+                match cache.put(String.from(words[1]), n) {
+                    Put.new => io.println("new"),
+                    Put.changed(old) => io.println(f"was {old}"),
+                    Put.instead_of(key) => io.println(f"new, {key} left"),
+                }
+            }
+            "get" => {
+                match cache.get(&String.from(words[1])) {
+                    Option.some(v) => io.println(f"{*v}"),
+                    Option.none => io.println("none"),
+                }
+            }
+            "drop" => {
+                match cache.drop_key(&String.from(words[1])) {
+                    Option.some(v) => io.println(f"{v}"),
+                    Option.none => io.println("none"),
+                }
+            }
+            _ => {
+                let parts: Vec[String] = cache.list().iter().map(fn (e: &(&String, &i64)) -> String {
+                    return String.format(f"{e.0}={e.1}");
+                }).collect();
+                io.println(f"{parts.is_empty() ? "empty" : parts.join(" ").as_str()}");
+            }
+        }
+    }
+}

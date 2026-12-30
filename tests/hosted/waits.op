@@ -1,0 +1,132 @@
+//! What tasks wait for: a lock that is held over a pause, a semaphore, and channels.
+
+use core.cell.Cell;
+use core.time.Duration;
+use std.task;
+use std.task.Receiver;
+use std.task.Scope;
+use std.task.Sender;
+
+fn deposit(total: &task.Mutex[u32], n: u32) effects [alloc, suspend, trap] {
+    var t: task.MutexGuard[u32] = await total.lock();
+    let old: u32 = *t;
+    for _ in 0..n % 3 {
+        await task.yield_now();
+    }
+    *t = old + n;
+}
+
+fn deposits() effects [alloc, suspend, trap] {
+    let total: task.Mutex[u32] = task.Mutex.new(0);
+    var s: Scope = await Scope.new();
+    for i in 1..=20_u32 {
+        s.spawn(fn [&total, i] () {
+            await deposit(total, i);
+        });
+    }
+    await s.wait();
+    let last: task.MutexGuard[u32] = total.try_lock() orelse trap("nobody has it");
+    assert(total.try_lock().is_none() and *last == 210);
+    let _ = last;
+    assert(total.into_inner() == 210);
+}
+
+@test
+fn a_lock_is_held_over_a_pause() effects [alloc, block, io, trap] {
+    task.run(fn () {
+        await deposits();
+    });
+}
+
+/// Three tasks take numbers from one channel and put their squares into another one.
+fn squares(capacity: usize) effects [alloc, suspend, trap] -> u32 {
+    let (jobs, inbox) = task.channel[u32](capacity);
+    let (results, outbox) = task.channel[u32](capacity);
+    var s: Scope = await Scope.new();
+    for i in 0..3_u32 {
+        let mine: Receiver[u32] = inbox.clone();
+        let out: Sender[u32] = results.clone();
+        s.spawn(fn [mine, out, i] () {
+            loop {
+                let n: u32 = await mine.receive() orelse break;
+                if n % 7 == i {
+                    await task.yield_now();
+                }
+                assert(await out.send(n * n));
+            }
+        });
+    }
+    let _ = (inbox, results);
+    s.spawn(fn [jobs] () {
+        for n in 1..=100_u32 {
+            await jobs.send(n);
+        }
+    });
+    var sum: u32 = 0;
+    loop {
+        sum += await outbox.receive() orelse break;
+    }
+    await s.wait();
+    return sum;
+}
+
+@test
+fn a_channel_gives_each_value_to_one() effects [alloc, block, io, trap] {
+    for capacity in [0_usize, 1, 3, usize.MAX] {
+        let sum: u32 = task.run(fn [capacity] () -> u32 {
+            return await squares(capacity);
+        });
+        assert(sum == 338_350);
+    }
+}
+
+fn ends() effects [alloc, io, suspend, trap] {
+    let short: Duration = Duration.from_millis(1);
+    let (sender, receiver) = task.channel[u32](1);
+    let nothing: Option[u32] = await receiver.receive_for(short) catch _ => Option.some(99);
+    assert(nothing == Option.some(99) and receiver.try_receive().is_none());
+    assert(await sender.send(5));
+    assert((await receiver.receive_for(short) catch _ => Option.none) == Option.some(5));
+    let other: Sender[u32] = sender.clone();
+    let _ = sender;
+    await other.send(6);
+    let _ = other;
+    assert(await receiver.receive() == Option.some(6) and (await receiver.receive()).is_none());
+    let (to_nobody, gone) = task.channel[u32](0);
+    let _ = gone;
+    assert(not await to_nobody.send(7));
+}
+
+@test
+fn a_channel_ends_with_its_other_side() effects [alloc, block, io, trap] {
+    task.run(fn () {
+        await ends();
+    });
+}
+
+fn at_most_three() effects [alloc, suspend, trap] {
+    let (now, most) = (Cell.new(0_u32), Cell.new(0_u32));
+    let gate: task.Semaphore = task.Semaphore.new(3);
+    var s: Scope = await Scope.new();
+    for i in 0..12_u32 {
+        s.spawn(fn [&gate, &now, &most, i] () {
+            let _permit: task.Permit = await gate.acquire();
+            now.set(now.get() + 1);
+            most.set(most.get().max(now.get()));
+            for _ in 0..i % 5 {
+                await task.yield_now();
+            }
+            now.set(now.get() - 1);
+        });
+    }
+    await s.wait();
+    assert(most.get() == 3 and now.get() == 0 and gate.available() == 3);
+    assert(gate.try_acquire().is_some());
+}
+
+@test
+fn a_semaphore_lets_three_in() effects [alloc, block, io, trap] {
+    task.run(fn () {
+        await at_most_three();
+    });
+}

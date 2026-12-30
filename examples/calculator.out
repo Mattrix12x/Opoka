@@ -1,0 +1,11 @@
+1 + 2 * 3 = 7
+2 * (3 + 4) - -5 = 19
+100 / 7 / 2 = 7
+((((42)))) = 42
+9223372036854775807 + 1: Problem.too_large
+1 / (2 - 2): Problem.divides_by_zero
+3 + * 4: Problem.unexpected(found: *, at: 4)
+(1 + 2: Problem.ends_too_soon
+7 7: Problem.unexpected(found: 7, at: 2)
+--- standard error
+--- status 0

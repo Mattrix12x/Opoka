@@ -1,0 +1,153 @@
+//! What pausing is made of. A function with the effect `suspend` can pause and go on later. All that it needs then lies
+//! in a frame: memory that an executor provides. `std.task` has an executor. This is for those who write one, and for
+//! what waits in a task whichever executor runs it.
+
+use core.alloc.Layout;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "intrinsic" {
+    fn task_pause() effects [suspend];
+    fn task_context() effects [suspend] -> PtrMut[()];
+    fn task_size[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+        frame: PtrMut[F],
+    ) effects [] -> usize;
+    fn task_align[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+        frame: PtrMut[F],
+    ) effects [] -> usize;
+    fn task_begin[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+        frame: PtrMut[F],
+        f: F,
+    ) effects [];
+    fn task_resume[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+        frame: PtrMut[F],
+        context: PtrMut[()],
+        result: PtrMut[T],
+    ) effects [E] -> bool;
+}
+
+/// All that a task does.
+@allow(unused_item, "the compiler calls it when a task starts")
+fn body[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+    f: F,
+) effects [suspend, E] -> T in f {
+    return await f();
+}
+
+/// Pauses the task until somebody wakes it. It may also go on for no reason. So this stands in a loop, after a `waker`
+/// has been given to whoever knows when it is time:
+///
+///     while not ready(&place) {
+///         *waiting = Option.some(await task.waker());
+///         await task.pause();
+///     }
+pub fn pause() effects [suspend] {
+    await task_pause();
+}
+
+/// Lets the other tasks that can go on do so first.
+pub fn yield_now() effects [suspend] {
+    let at: PtrMut[()] = await task_context();
+    unsafe("`resume` has borrowed the waker until the next pause") {
+        at.cast[Waker]().to_ref().wake();
+    }
+    await task_pause();
+}
+
+/// What wakes the task that calls this.
+pub fn waker() effects [suspend] -> Waker {
+    let at: PtrMut[()] = await task_context();
+    unsafe("`resume` has borrowed the waker until the next pause") {
+        return at.cast[Waker]().to_ref().clone();
+    }
+}
+
+/// What an executor has put into the waker of the task that calls this, or nothing if another executor runs the task.
+pub fn current(actions: static &Actions) effects [suspend] -> Option[PtrMut[()]] {
+    let at: PtrMut[()] = await task_context();
+    unsafe("`resume` has borrowed the waker until the next pause") {
+        let w: &Waker = at.cast[Waker]().to_ref();
+        return Ptr.from(w.actions) == Ptr.from(actions) ? Option.some(w.data) : Option.none;
+    }
+}
+
+/// Tells the executor of a task that the task may be able to go on. Any thread can do that at any time. Once the task
+/// has ended, it does nothing.
+pub struct Waker {
+    data: PtrMut[()],
+    actions: static &Actions,
+}
+
+/// What an executor does with its wakers. Each function is given the data of the waker.
+@derive(Copy, Clone)
+pub struct Actions {
+    /// Wakes the task.
+    pub wake: fn(PtrMut[()]) effects [],
+    /// There is one more waker with this data.
+    pub retain: fn(PtrMut[()]) effects [],
+    /// There is one less.
+    pub release: fn(PtrMut[()]) effects [],
+}
+
+unsafe("`new` asks for functions that work on every thread") impl Send for Waker {
+}
+
+unsafe("`new` asks for functions that work on every thread") impl Sync for Waker {
+}
+
+impl Waker {
+    /// A waker for the tasks of an executor.
+    pub unsafe fn new(data: PtrMut[()], actions: static &Actions) effects [] -> Waker
+        safety "every thread can call the functions with `data` until `release` has been called once more than `retain`"
+    {
+        return Waker(data: data, actions: actions);
+    }
+
+    /// Wakes the task. What has happened before this comes before what the task does next.
+    pub fn wake(&self) effects [] {
+        self.actions.wake(self.data);
+    }
+}
+
+impl Clone for Waker {
+    fn clone(&self) effects [] -> Waker {
+        self.actions.retain(self.data);
+        return Waker(data: self.data, actions: self.actions);
+    }
+}
+
+impl Drop for Waker {
+    fn drop(&mut self) effects [] {
+        self.actions.release(self.data);
+    }
+}
+
+/// The size and the alignment of the frame for a run of a function. The pointer to a frame names the function by its
+/// type; this does not look at it, so it can be null.
+pub fn layout[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+    frame: PtrMut[F],
+) effects [] -> Layout {
+    return Layout(size: task_size(frame), align: task_align(frame));
+}
+
+/// Prepares a run of `f` in a frame. It begins with the first `resume`.
+pub unsafe fn begin[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+    frame: PtrMut[F],
+    f: F,
+) effects []
+    safety "the frame has the memory that `layout` asks for, and stays where it is until the run has ended"
+{
+    task_begin(frame, f);
+}
+
+/// Lets a run go on until it pauses or ends. Returns whether it has ended, and then its result is in `result`.
+/// `waker` is what the run gets when it asks for the waker of its task.
+pub unsafe fn resume[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+    frame: PtrMut[F],
+    waker: &Waker,
+    result: PtrMut[T],
+) effects [E] -> bool
+    safety "`begin` has prepared the frame, the run has not ended, and nobody else resumes it now; `result` points to memory for a `T`"
+{
+    return task_resume(frame, Ptr.from(waker).as_mut_ptr().cast[()](), result);
+}

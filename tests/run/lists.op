@@ -1,0 +1,355 @@
+// Sorting, and what else lists, views and iterators can do.
+use core.cmp.Ordering;
+use core.iter.Peekable;
+use core.num.Integer;
+use core.num.Number;
+use core.range.Range;
+use core.str.Chars;
+
+struct Person {
+    name: String,
+    age: u32,
+}
+
+/// Numbers that look random, the same in every run.
+fn numbers(seed: u64, count: usize, below: u32) effects [alloc, trap] -> Vec[(u32, usize)] {
+    var state: u64 = seed;
+    var v: Vec[(u32, usize)] = Vec.new();
+    for i in 0..count {
+        state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        v.push((u32.truncate(state.wrapping_shr(33)) % below, i));
+    }
+    return v;
+}
+
+/// Each element has the position that it had. They are sorted, and equal ones have stayed in their order, if the pairs
+/// go up. Then no pair can be there twice, so all of them still are there.
+fn in_order(v: Span[(u32, usize)]) -> bool {
+    return v.windows(2).all(fn (w: Span[(u32, usize)]) -> bool {
+        return w[0] < w[1];
+    });
+}
+
+@test
+fn sorting_keeps_the_order_of_equal_elements() effects [alloc, trap] {
+    var seed: u64 = 1;
+    for count in [0_usize, 1, 2, 3, 11, 12, 13, 16, 17, 32, 33, 48, 100, 129, 200] {
+        for below in [1_u32, 3, 20, 1000] {
+            seed += 1;
+            var v: Vec[(u32, usize)] = numbers(seed, count, below);
+            var w: Vec[(u32, usize)] = v.clone();
+            v.sort_by_key(fn (x: &(u32, usize)) -> u32 {
+                return x.0;
+            });
+            assert(v.len() == count and in_order(v.span()));
+            // The one of a view, which needs no memory.
+            w.span_mut().sort_by(fn (a: &(u32, usize), b: &(u32, usize)) -> Ordering {
+                return a.0.cmp(&b.0);
+            });
+            assert(w == v);
+            // What is sorted already, and what is in the opposite order.
+            v.sort();
+            assert(v == w and v.is_sorted());
+            v.reverse();
+            v.sort();
+            assert(v == w);
+        }
+    }
+}
+
+@test
+fn sorting_values_with_memory() effects [alloc, trap] {
+    var people: Vec[Person] = Vec.from(
+        [
+            Person(name: String.from("Zoe"), age: 3),
+            Person(name: String.from("Al"), age: 9),
+            Person(name: String.from("Bo"), age: 3),
+        ],
+    );
+    people.sort_by_key(fn (p: &Person) -> u32 {
+        return p.age;
+    });
+    assert(people[0].name.as_str() == "Zoe" and people[1].name.as_str() == "Bo");
+    people.sort_by_key(fn (p: &Person) -> str in p {
+        return p.name.as_str();
+    });
+    assert(people[0].name.as_str() == "Al" and people[2].name.as_str() == "Zoe");
+    for p in &mut people {
+        p.age += 1;
+    }
+    let oldest: &Person = people.iter().max_by_key(fn (p: & &Person) -> u32 {
+        return p.age;
+    }) orelse trap("nobody");
+    assert(oldest.name.as_str() == "Al");
+    people.retain(fn (p: &Person) -> bool {
+        return p.age < 5;
+    });
+    assert(people.len() == 2);
+    var many: Vec[String] = Vec.new();
+    for x in numbers(9, 60, 40) {
+        many.push(String.format(f"{x.0}"));
+    }
+    many.sort();
+    assert(many.is_sorted() and many.len() == 60);
+    many.dedup();
+    assert(
+        many.windows(2).all(fn (w: Span[String]) -> bool {
+            return w[0] < w[1];
+        }),
+    );
+}
+
+@test
+fn lists_change() effects [alloc, trap] {
+    var v: Vec[u32] = Vec.filled(3, 7);
+    v.extend([1, 1, 2]);
+    v.extend(1_u32..3);
+    let more: Vec[u32] = Vec.from([5]);
+    v.extend(&more);
+    v.extend(more.span());
+    v.extend(more);
+    assert(v == Vec.from([7_u32, 7, 7, 1, 1, 2, 1, 2, 5, 5, 5]));
+    v.dedup();
+    assert(v == Vec.from([7_u32, 1, 2, 1, 2, 5]));
+    let middle: Vec[u32] = v.drain(1..3).collect();
+    assert(middle == Vec.from([1_u32, 2]) and v == Vec.from([7_u32, 1, 2, 5]));
+    var end: Vec[u32] = v.split_off(2);
+    v.append(&mut end);
+    assert(v.len() == 4 and end.is_empty());
+    v.pop();
+    v.resize(5, 9);
+    assert(v == Vec.from([7_u32, 1, 2, 9, 9]));
+    v.rotate_left(2);
+    assert(v == Vec.from([2_u32, 9, 9, 7, 1]));
+    v.rotate_right(1);
+    assert(v == Vec.from([1_u32, 2, 9, 9, 7]));
+    v.sort();
+    assert(v.binary_search(&7) == Result.ok(2) and v.binary_search(&3) == Result.err(2));
+    let last: &mut u32 = v.last_mut() orelse trap("it is empty");
+    *last = 0;
+    assert(v.ends_with([9_u32, 0].span()));
+    var sums: Vec[u32] = Vec.new();
+    for part in v.chunks(2) {
+        sums.push(part.iter().sum());
+    }
+    assert(sums == Vec.from([3_u32, 16, 0]));
+}
+
+@test
+fn loops_over_lists_and_arrays() effects [alloc, trap] {
+    var v: Vec[u32] = Vec.from([1, 2, 3]);
+    var sum: u32 = 0;
+    for x in &v {
+        sum += *x;
+    }
+    for x in &mut v {
+        *x += 1;
+    }
+    for x in [10_u32, 20] {
+        sum += x;
+    }
+    for name in [String.from("a"), String.from("b"), String.from("c")] {
+        sum += u32.truncate(name.len());
+        if name.as_str() == "b" {
+            break;
+        }
+    }
+    let a: [u32; 2] = [100, 200];
+    for x in &a {
+        sum += *x;
+    }
+    assert(sum == 6 + 30 + 2 + 300 and v == Vec.from([2_u32, 3, 4]));
+    for (i, x) in v.iter_mut().enumerate() {
+        if i > 0 {
+            *x = 0;
+        }
+    }
+    assert(v[1..3].to_vec() == Vec.from([0_u32, 0]) and v[0] == 2);
+}
+
+@test
+fn iterators_give_the_elements() effects [alloc, trap] {
+    let v: Vec[u32] = Vec.from([3, 1, 2]);
+    let doubled: Vec[u32] = v.iter().map(fn (x: &u32) -> u32 {
+        return *x * 2;
+    }).collect();
+    assert(doubled == Vec.from([6_u32, 2, 4]));
+    // A closure may allocate, and then so does whoever goes over the results.
+    let names: Vec[String] = v.iter().map(fn (x: &u32) -> String {
+        return String.format(f"n{x}");
+    }).collect();
+    assert(names[1].as_str() == "n1");
+    let back: Vec[u32] = (0_u32..5).rev().step_by(2).collect();
+    assert(back == Vec.from([4_u32, 2, 0]));
+    let pairs: Vec[(u32, char)] = v.iter().copied().zip("xyz".chars()).skip(1).collect();
+    assert(pairs == Vec.from([(1_u32, 'y'), (2, 'z')]));
+    let flat: Vec[u32] = [1_u32, 2, 3].iter().flat_map(fn (n: &u32) -> Range[u32] {
+        return 0..*n;
+    }).collect();
+    assert(flat == Vec.from([0_u32, 0, 1, 0, 1, 2]));
+    let both: Vec[u32] = [1_u32, 2].iter().copied().chain(5_u32..=6).collect();
+    assert(both == Vec.from([1_u32, 2, 5, 6]));
+    let digits: Vec[u32] = "a1b22".chars().filter_map(fn (c: char) -> Option[u32] {
+        return c.to_digit(10);
+    }).collect();
+    assert(digits == Vec.from([1_u32, 2, 2]));
+    let some: Vec[u32] = (0_u32..10).skip_while(fn (x: &u32) -> bool {
+        return *x < 4;
+    }).take_while(fn (x: &u32) -> bool {
+        return *x < 7;
+    }).collect();
+    assert(some == Vec.from([4_u32, 5, 6]));
+    let kept: Vec[String] = names.iter().cloned().filter(fn (s: &String) -> bool {
+        return s.as_str() != "n1";
+    }).collect();
+    assert(kept.len() == 2);
+}
+
+@test
+fn iterators_give_one_value() effects [alloc, trap] {
+    let v: Vec[u32] = Vec.from([3, 1, 2, 3]);
+    let sum: u32 = v.iter().sum();
+    let product: u64 = (1_u64..=20).product();
+    assert(sum == 9 and product == 2_432_902_008_176_640_000);
+    let mean: f64 = [1.5_f64, 2.5].iter().sum[f64]() / 2.0;
+    assert(mean == 2.0);
+    assert(v.iter().max() == Option.some(&3) and v.iter().copied().min() == Option.some(1));
+    let far: Option[i32] = [-7_i32, 3, 7].iter().copied().max_by_key(fn (x: &i32) -> i32 {
+        return x.abs();
+    });
+    assert(far == Option.some(7));
+    assert(
+        "hello".chars().position(fn (c: char) -> bool {
+            return c == 'l';
+        }) == Option.some(2),
+    );
+    assert(
+        "hello".chars().find(fn (c: &char) -> bool {
+            return *c > 'j';
+        }) == Option.some('l'),
+    );
+    assert("abc".chars().last() == Option.some('c') and "abc".chars().nth(1) == Option.some('b'));
+    assert((0_u8..=255).count() == 256 and (5_u32..5).next().is_none());
+    let near: Option[i32] = [-7_i32, 3].iter().copied().min_by_key(fn (x: &i32) -> i32 {
+        return x.abs();
+    });
+    let digit: Option[u32] = "ab7c".chars().find_map(fn (c: char) -> Option[u32] {
+        return c.to_digit(10);
+    });
+    assert(near == Option.some(3) and digit == Option.some(7));
+    var log: Vec[u32] = Vec.new();
+    v.iter().for_each(fn [&mut log] (x: &u32) {
+        log.push(*x);
+    });
+    assert(log == v);
+}
+
+/// Splits a text into numbers and other characters, with one character of foresight.
+fn tokens(text: str) effects [alloc, trap] -> Vec[String] {
+    var it: Peekable[Chars] = text.chars().peekable();
+    var out: Vec[String] = Vec.new();
+    loop {
+        let c: char = it.next() orelse break;
+        var word: String = String.new();
+        word.push(c);
+        if c.is_ascii_digit() {
+            loop {
+                word.push(
+                    it.next_if(fn (d: &char) -> bool {
+                        return d.is_ascii_digit();
+                    }) orelse break,
+                );
+            }
+        }
+        out.push(word);
+    }
+    return out;
+}
+
+@test
+fn a_look_at_what_comes_next() effects [alloc, trap] {
+    let t: Vec[String] = tokens("12+(3*45)");
+    assert(t.len() == 7 and t[0].as_str() == "12" and t[5].as_str() == "45");
+    var it: Peekable[Chars] = "ab".chars().peekable();
+    assert(
+        it.peek() == Option.some(&'a') and it.next() == Option.some(
+            'a',
+        ) and it.next() == Option.some('b'),
+    );
+    assert(it.peek().is_none() and it.next().is_none());
+}
+
+fn total[T: Number](values: Span[T]) -> T {
+    var sum: T = T.ZERO;
+    for x in values {
+        sum += *x * T.ONE;
+    }
+    return sum;
+}
+
+fn gcd[T: Integer](a: T, b: T) -> T {
+    return b == T.ZERO ? a : gcd(b, a % b);
+}
+
+/// Any iterator over numbers of a type.
+fn spread[ref I: Iterator, T: Number + Ord, I.Item = T](values: I) effects [trap, I] -> T {
+    var rest: I = values;
+    var low: T = rest.next() orelse return T.ZERO;
+    var high: T = low;
+    for x in &mut rest {
+        low = x < low ? x : low;
+        high = x > high ? x : high;
+    }
+    return high - low;
+}
+
+@test
+fn functions_for_all_numbers() {
+    assert(total([1_u8, 2, 3].span()) == 6 and total([0.5_f32, 0.25].span()) == 0.75);
+    assert(gcd(48_u32, 18) == 6 and gcd(-48_i64, 18).abs() == 6);
+    assert(spread([4_i32, -3, 9].iter().copied()) == 12);
+}
+
+@test
+fn an_option_can_do_things() effects [alloc, trap] {
+    let a: Option[u8] = Option.some(3);
+    let more: Option[u8] = a.filter(fn (x: &u8) -> bool {
+        return *x > 3;
+    });
+    let three: bool = a.is_some_and(fn (x: u8) -> bool {
+        return x == 3;
+    });
+    assert(more.is_none() and three);
+    var c: Option[String] = Option.none;
+    c.get_or_insert_with(fn () effects [alloc, trap] -> String {
+        return String.from("x");
+    }).push('y');
+    let old: Option[String] = c.replace(String.from("z"));
+    assert(old == Option.some(String.from("xy")) and c.as_ref().cloned() == c);
+    let b: Option[str] = Option.some("a b");
+    let w: str = b.and_then(fn (t: str) -> Option[str] in t {
+        return t.split(" ").nth(1);
+    }) orelse "none";
+    assert(
+        w == "b" and a.is_none_or(fn (x: u8) -> bool {
+            return x > 1;
+        }),
+    );
+}
+
+fn first_even(all: Span[u32], log: &mut String) effects [alloc, trap] -> Option[u32] {
+    let n: &u32 = all.iter().find(fn (x: & &u32) -> bool {
+        return **x % 2 == 0;
+    }) orelse {
+        log.push_str("none;");
+        return Option.none;
+    };
+    return Option.some(*n);
+}
+
+@test
+fn a_block_can_stand_after_orelse() effects [alloc, trap] {
+    var log: String = String.new();
+    assert(first_even([3, 4].span(), &mut log) == Option.some(4) and log.is_empty());
+    assert(first_even([3].span(), &mut log).is_none() and log.as_str() == "none;");
+}

@@ -1,0 +1,3726 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "OP-JSON, format version 1, language 0.1 (generated from kinds.txt)",
+ "type": "object",
+ "properties": {
+  "format": {
+   "const": "op-json"
+  },
+  "version": {
+   "const": 1
+  },
+  "language": {
+   "const": "0.1"
+  },
+  "root": {
+   "$ref": "#/$defs/file"
+  }
+ },
+ "required": [
+  "format",
+  "version",
+  "language",
+  "root"
+ ],
+ "additionalProperties": false,
+ "$defs": {
+  "cat_item": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/fn"
+    },
+    {
+     "$ref": "#/$defs/struct"
+    },
+    {
+     "$ref": "#/$defs/enum"
+    },
+    {
+     "$ref": "#/$defs/union"
+    },
+    {
+     "$ref": "#/$defs/trait"
+    },
+    {
+     "$ref": "#/$defs/impl"
+    },
+    {
+     "$ref": "#/$defs/type_alias"
+    },
+    {
+     "$ref": "#/$defs/const"
+    },
+    {
+     "$ref": "#/$defs/static"
+    },
+    {
+     "$ref": "#/$defs/use"
+    },
+    {
+     "$ref": "#/$defs/extern_block"
+    },
+    {
+     "$ref": "#/$defs/error"
+    }
+   ]
+  },
+  "cat_member": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/fn"
+    },
+    {
+     "$ref": "#/$defs/assoc_type"
+    },
+    {
+     "$ref": "#/$defs/type_alias"
+    },
+    {
+     "$ref": "#/$defs/const"
+    },
+    {
+     "$ref": "#/$defs/error"
+    }
+   ]
+  },
+  "cat_attr_arg": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/attr_word"
+    },
+    {
+     "$ref": "#/$defs/attr_str"
+    },
+    {
+     "$ref": "#/$defs/attr_int"
+    }
+   ]
+  },
+  "cat_generic": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/generic_type"
+    },
+    {
+     "$ref": "#/$defs/generic_const"
+    },
+    {
+     "$ref": "#/$defs/generic_effect"
+    },
+    {
+     "$ref": "#/$defs/generic_item"
+    }
+   ]
+  },
+  "cat_param": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/param_self"
+    },
+    {
+     "$ref": "#/$defs/param"
+    },
+    {
+     "$ref": "#/$defs/param_more"
+    }
+   ]
+  },
+  "cat_payload": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/payload_positional"
+    },
+    {
+     "$ref": "#/$defs/payload_named"
+    }
+   ]
+  },
+  "cat_type": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/type_path"
+    },
+    {
+     "$ref": "#/$defs/type_ref"
+    },
+    {
+     "$ref": "#/$defs/type_static"
+    },
+    {
+     "$ref": "#/$defs/type_dyn"
+    },
+    {
+     "$ref": "#/$defs/type_fn"
+    },
+    {
+     "$ref": "#/$defs/type_extern_fn"
+    },
+    {
+     "$ref": "#/$defs/type_tuple"
+    },
+    {
+     "$ref": "#/$defs/type_array"
+    },
+    {
+     "$ref": "#/$defs/type_never"
+    }
+   ]
+  },
+  "cat_type_arg": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/cat_type"
+    },
+    {
+     "$ref": "#/$defs/type_arg_int"
+    },
+    {
+     "$ref": "#/$defs/type_arg_expr"
+    }
+   ]
+  },
+  "cat_array_len": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/len_int"
+    },
+    {
+     "$ref": "#/$defs/len_path"
+    },
+    {
+     "$ref": "#/$defs/len_expr"
+    }
+   ]
+  },
+  "cat_stmt": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/let"
+    },
+    {
+     "$ref": "#/$defs/var"
+    },
+    {
+     "$ref": "#/$defs/assign"
+    },
+    {
+     "$ref": "#/$defs/expr_stmt"
+    },
+    {
+     "$ref": "#/$defs/if"
+    },
+    {
+     "$ref": "#/$defs/match"
+    },
+    {
+     "$ref": "#/$defs/for"
+    },
+    {
+     "$ref": "#/$defs/while"
+    },
+    {
+     "$ref": "#/$defs/loop"
+    },
+    {
+     "$ref": "#/$defs/return"
+    },
+    {
+     "$ref": "#/$defs/fail"
+    },
+    {
+     "$ref": "#/$defs/break"
+    },
+    {
+     "$ref": "#/$defs/continue"
+    },
+    {
+     "$ref": "#/$defs/defer"
+    },
+    {
+     "$ref": "#/$defs/unsafe_block"
+    },
+    {
+     "$ref": "#/$defs/block"
+    },
+    {
+     "$ref": "#/$defs/asm"
+    }
+   ]
+  },
+  "cat_else": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/block"
+    },
+    {
+     "$ref": "#/$defs/if"
+    }
+   ]
+  },
+  "cat_expr": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/lit_int"
+    },
+    {
+     "$ref": "#/$defs/lit_float"
+    },
+    {
+     "$ref": "#/$defs/lit_str"
+    },
+    {
+     "$ref": "#/$defs/lit_bytes"
+    },
+    {
+     "$ref": "#/$defs/lit_cstr"
+    },
+    {
+     "$ref": "#/$defs/lit_char"
+    },
+    {
+     "$ref": "#/$defs/lit_bool"
+    },
+    {
+     "$ref": "#/$defs/fstring"
+    },
+    {
+     "$ref": "#/$defs/name"
+    },
+    {
+     "$ref": "#/$defs/dot"
+    },
+    {
+     "$ref": "#/$defs/call"
+    },
+    {
+     "$ref": "#/$defs/index"
+    },
+    {
+     "$ref": "#/$defs/unary"
+    },
+    {
+     "$ref": "#/$defs/binary"
+    },
+    {
+     "$ref": "#/$defs/cond"
+    },
+    {
+     "$ref": "#/$defs/orelse"
+    },
+    {
+     "$ref": "#/$defs/catch"
+    },
+    {
+     "$ref": "#/$defs/closure"
+    },
+    {
+     "$ref": "#/$defs/array"
+    },
+    {
+     "$ref": "#/$defs/array_repeat"
+    },
+    {
+     "$ref": "#/$defs/tuple"
+    },
+    {
+     "$ref": "#/$defs/todo"
+    },
+    {
+     "$ref": "#/$defs/is"
+    }
+   ]
+  },
+  "cat_init": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/cat_expr"
+    },
+    {
+     "$ref": "#/$defs/match"
+    }
+   ]
+  },
+  "cat_rhs": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/cat_expr"
+    },
+    {
+     "$ref": "#/$defs/ctl_fail"
+    },
+    {
+     "$ref": "#/$defs/ctl_return"
+    },
+    {
+     "$ref": "#/$defs/ctl_break"
+    },
+    {
+     "$ref": "#/$defs/ctl_continue"
+    }
+   ]
+  },
+  "cat_handler": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/cat_rhs"
+    },
+    {
+     "$ref": "#/$defs/block"
+    }
+   ]
+  },
+  "cat_arm_body": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/block"
+    },
+    {
+     "$ref": "#/$defs/match"
+    },
+    {
+     "$ref": "#/$defs/cat_expr"
+    }
+   ]
+  },
+  "cat_fpart": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/fstr_text"
+    },
+    {
+     "$ref": "#/$defs/fstr_interp"
+    }
+   ]
+  },
+  "cat_pattern": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/pat_wild"
+    },
+    {
+     "$ref": "#/$defs/pat_bind"
+    },
+    {
+     "$ref": "#/$defs/pat_path"
+    },
+    {
+     "$ref": "#/$defs/pat_ctor"
+    },
+    {
+     "$ref": "#/$defs/pat_lit"
+    },
+    {
+     "$ref": "#/$defs/pat_range"
+    },
+    {
+     "$ref": "#/$defs/pat_or"
+    },
+    {
+     "$ref": "#/$defs/pat_tuple"
+    }
+   ]
+  },
+  "cat_subpattern": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/cat_pattern"
+    },
+    {
+     "$ref": "#/$defs/pat_rest"
+    },
+    {
+     "$ref": "#/$defs/pat_field"
+    }
+   ]
+  },
+  "file": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "file"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_item"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "items"
+   ],
+   "additionalProperties": false
+  },
+  "fn": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "fn"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "unsafe": {
+     "type": "boolean"
+    },
+    "abi": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "generics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_generic"
+     }
+    },
+    "params": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_param"
+     }
+    },
+    "fails": {
+     "$ref": "#/$defs/type_path"
+    },
+    "effects": {
+     "$ref": "#/$defs/effects"
+    },
+    "ret": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "ret_deps": {
+     "$ref": "#/$defs/deps"
+    },
+    "safety": {
+     "type": "string"
+    },
+    "contracts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/contract"
+     }
+    },
+    "body": {
+     "$ref": "#/$defs/block"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "unsafe",
+    "name",
+    "generics",
+    "params",
+    "contracts"
+   ],
+   "additionalProperties": false
+  },
+  "struct": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "struct"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "modifier": {
+     "enum": [
+      "linear",
+      "ref",
+      "ref_linear"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "generics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_generic"
+     }
+    },
+    "fields": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/field"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "name",
+    "generics",
+    "fields"
+   ],
+   "additionalProperties": false
+  },
+  "enum": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "enum"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "modifier": {
+     "enum": [
+      "linear",
+      "ref",
+      "ref_linear"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "generics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_generic"
+     }
+    },
+    "variants": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/variant"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "name",
+    "generics",
+    "variants"
+   ],
+   "additionalProperties": false
+  },
+  "union": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "union"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "generics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_generic"
+     }
+    },
+    "fields": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/field"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "name",
+    "generics",
+    "fields"
+   ],
+   "additionalProperties": false
+  },
+  "trait": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "trait"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "unsafe": {
+     "type": "boolean"
+    },
+    "name": {
+     "type": "string"
+    },
+    "generics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_generic"
+     }
+    },
+    "supertraits": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/bound"
+     }
+    },
+    "safety": {
+     "type": "string"
+    },
+    "members": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_member"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "unsafe",
+    "name",
+    "generics",
+    "supertraits",
+    "members"
+   ],
+   "additionalProperties": false
+  },
+  "impl": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "impl"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "unsafe_reason": {
+     "type": "string"
+    },
+    "generics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_generic"
+     }
+    },
+    "trait": {
+     "$ref": "#/$defs/type_path"
+    },
+    "target": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "members": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_member"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "generics",
+    "target",
+    "members"
+   ],
+   "additionalProperties": false
+  },
+  "type_alias": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_alias"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "generics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_generic"
+     }
+    },
+    "value": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "name",
+    "generics",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "assoc_type": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "assoc_type"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "ref": {
+     "type": "boolean"
+    },
+    "linear": {
+     "type": "boolean"
+    },
+    "name": {
+     "type": "string"
+    },
+    "bounds": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/bound"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "ref",
+    "linear",
+    "name",
+    "bounds"
+   ],
+   "additionalProperties": false
+  },
+  "const": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "const"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "name",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "static": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "static"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "mutable": {
+     "type": "boolean"
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "mutable",
+    "name",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "use": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "use"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "path": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "alias": {
+     "type": "string"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "path"
+   ],
+   "additionalProperties": false
+  },
+  "extern_block": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "extern_block"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "abi": {
+     "type": "string"
+    },
+    "members": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_item"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "abi",
+    "members"
+   ],
+   "additionalProperties": false
+  },
+  "error": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "error"
+    },
+    "raw": {
+     "type": "string"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "raw"
+   ],
+   "additionalProperties": false
+  },
+  "attr": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "attr"
+    },
+    "name": {
+     "type": "string"
+    },
+    "args": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_attr_arg"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "attr_word": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "attr_word"
+    },
+    "name": {
+     "type": "string"
+    },
+    "args": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_attr_arg"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "attr_str": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "attr_str"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "attr_int": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "attr_int"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "generic_type": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "generic_type"
+    },
+    "ref": {
+     "type": "boolean"
+    },
+    "linear": {
+     "type": "boolean"
+    },
+    "name": {
+     "type": "string"
+    },
+    "bounds": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/bound"
+     }
+    },
+    "default": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "ref",
+    "linear",
+    "name",
+    "bounds"
+   ],
+   "additionalProperties": false
+  },
+  "generic_const": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "generic_const"
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    }
+   },
+   "required": [
+    "kind",
+    "name",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "generic_effect": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "generic_effect"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "generic_item": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "generic_item"
+    },
+    "base": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "bounds": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/bound"
+     }
+    },
+    "value": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "base",
+    "name",
+    "bounds"
+   ],
+   "additionalProperties": false
+  },
+  "bound": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "bound"
+    },
+    "path": {
+     "$ref": "#/$defs/type_path"
+    },
+    "sig": {
+     "$ref": "#/$defs/bound_sig"
+    }
+   },
+   "required": [
+    "kind",
+    "path"
+   ],
+   "additionalProperties": false
+  },
+  "bound_sig": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "bound_sig"
+    },
+    "params": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_type"
+     }
+    },
+    "fails": {
+     "$ref": "#/$defs/type_path"
+    },
+    "effects": {
+     "$ref": "#/$defs/effects"
+    },
+    "ret": {
+     "$ref": "#/$defs/type_path"
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "params"
+   ],
+   "additionalProperties": false
+  },
+  "param_self": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "param_self"
+    },
+    "mode": {
+     "enum": [
+      "value",
+      "ref",
+      "ref_mut"
+     ]
+    },
+    "deps": {
+     "$ref": "#/$defs/deps"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "mode"
+   ],
+   "additionalProperties": false
+  },
+  "param": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "param"
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "deps": {
+     "$ref": "#/$defs/deps"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "name",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "deps": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "deps"
+    },
+    "names": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "through": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "names",
+    "through"
+   ],
+   "additionalProperties": false
+  },
+  "effects": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "effects"
+    },
+    "names": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "names"
+   ],
+   "additionalProperties": false
+  },
+  "contract": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "contract"
+    },
+    "clause": {
+     "enum": [
+      "requires",
+      "ensures"
+     ]
+    },
+    "expr": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "clause",
+    "expr"
+   ],
+   "additionalProperties": false
+  },
+  "field": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "field"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "vis": {
+     "enum": [
+      "pub",
+      "internal"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "name",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "variant": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "variant"
+    },
+    "attrs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/attr"
+     }
+    },
+    "name": {
+     "type": "string"
+    },
+    "payload": {
+     "$ref": "#/$defs/cat_payload"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "attrs",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "payload_positional": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "payload_positional"
+    },
+    "types": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_type"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "types"
+   ],
+   "additionalProperties": false
+  },
+  "payload_named": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "payload_named"
+    },
+    "fields": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/payload_field"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "fields"
+   ],
+   "additionalProperties": false
+  },
+  "payload_field": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "payload_field"
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "name",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "type_path": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_path"
+    },
+    "segments": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/segment"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "segments"
+   ],
+   "additionalProperties": false
+  },
+  "segment": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "segment"
+    },
+    "name": {
+     "type": "string"
+    },
+    "args": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_type_arg"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "type_ref": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_ref"
+    },
+    "mut": {
+     "type": "boolean"
+    },
+    "inner": {
+     "$ref": "#/$defs/cat_type"
+    }
+   },
+   "required": [
+    "kind",
+    "mut",
+    "inner"
+   ],
+   "additionalProperties": false
+  },
+  "type_static": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_static"
+    },
+    "inner": {
+     "$ref": "#/$defs/cat_type"
+    }
+   },
+   "required": [
+    "kind",
+    "inner"
+   ],
+   "additionalProperties": false
+  },
+  "type_dyn": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_dyn"
+    },
+    "bounds": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/bound"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "bounds"
+   ],
+   "additionalProperties": false
+  },
+  "type_fn": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_fn"
+    },
+    "params": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_type"
+     }
+    },
+    "fails": {
+     "$ref": "#/$defs/type_path"
+    },
+    "effects": {
+     "$ref": "#/$defs/effects"
+    },
+    "ret": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "params"
+   ],
+   "additionalProperties": false
+  },
+  "type_extern_fn": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_extern_fn"
+    },
+    "abi": {
+     "type": "string"
+    },
+    "params": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_type"
+     }
+    },
+    "effects": {
+     "$ref": "#/$defs/effects"
+    },
+    "ret": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "abi",
+    "params"
+   ],
+   "additionalProperties": false
+  },
+  "type_tuple": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_tuple"
+    },
+    "elems": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_type"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "elems"
+   ],
+   "additionalProperties": false
+  },
+  "type_array": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_array"
+    },
+    "elem": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "len": {
+     "$ref": "#/$defs/cat_array_len"
+    }
+   },
+   "required": [
+    "kind",
+    "elem",
+    "len"
+   ],
+   "additionalProperties": false
+  },
+  "type_never": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_never"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "type_arg_int": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_arg_int"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "type_arg_expr": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "type_arg_expr"
+    },
+    "expr": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "expr"
+   ],
+   "additionalProperties": false
+  },
+  "len_int": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "len_int"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "len_path": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "len_path"
+    },
+    "path": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "path"
+   ],
+   "additionalProperties": false
+  },
+  "len_expr": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "len_expr"
+    },
+    "expr": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "expr"
+   ],
+   "additionalProperties": false
+  },
+  "block": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "block"
+    },
+    "stmts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_stmt"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "stmts"
+   ],
+   "additionalProperties": false
+  },
+  "let": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "let"
+    },
+    "pattern": {
+     "$ref": "#/$defs/cat_pattern"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "init": {
+     "$ref": "#/$defs/cat_init"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "pattern",
+    "init"
+   ],
+   "additionalProperties": false
+  },
+  "var": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "var"
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "init": {
+     "$ref": "#/$defs/cat_init"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "assign": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "assign"
+    },
+    "op": {
+     "enum": [
+      "set",
+      "add",
+      "sub",
+      "mul",
+      "div",
+      "rem",
+      "and",
+      "or",
+      "xor",
+      "shl",
+      "shr"
+     ]
+    },
+    "place": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_init"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "op",
+    "place",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "expr_stmt": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "expr_stmt"
+    },
+    "expr": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "expr"
+   ],
+   "additionalProperties": false
+  },
+  "if": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "if"
+    },
+    "cond": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "then": {
+     "$ref": "#/$defs/block"
+    },
+    "else": {
+     "$ref": "#/$defs/cat_else"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "cond",
+    "then"
+   ],
+   "additionalProperties": false
+  },
+  "match": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "match"
+    },
+    "scrutinee": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "arms": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/arm"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "scrutinee",
+    "arms"
+   ],
+   "additionalProperties": false
+  },
+  "arm": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "arm"
+    },
+    "pattern": {
+     "$ref": "#/$defs/cat_pattern"
+    },
+    "guard": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "body": {
+     "$ref": "#/$defs/cat_arm_body"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "pattern",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "for": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "for"
+    },
+    "label": {
+     "type": "string"
+    },
+    "pattern": {
+     "$ref": "#/$defs/cat_pattern"
+    },
+    "iter": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "body": {
+     "$ref": "#/$defs/block"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "pattern",
+    "iter",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "while": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "while"
+    },
+    "label": {
+     "type": "string"
+    },
+    "cond": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "body": {
+     "$ref": "#/$defs/block"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "cond",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "loop": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "loop"
+    },
+    "label": {
+     "type": "string"
+    },
+    "body": {
+     "$ref": "#/$defs/block"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "return": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "return"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_init"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "fail": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "fail"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "break": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "break"
+    },
+    "label": {
+     "type": "string"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "continue": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "continue"
+    },
+    "label": {
+     "type": "string"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "defer": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "defer"
+    },
+    "body": {
+     "$ref": "#/$defs/block"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "unsafe_block": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "unsafe_block"
+    },
+    "reason": {
+     "type": "string"
+    },
+    "body": {
+     "$ref": "#/$defs/block"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "reason",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "asm": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "asm"
+    },
+    "lines": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "operands": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/asm_operand"
+     }
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "lines",
+    "operands"
+   ],
+   "additionalProperties": false
+  },
+  "asm_operand": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "asm_operand"
+    },
+    "class": {
+     "type": "string"
+    },
+    "words": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "class",
+    "words"
+   ],
+   "additionalProperties": false
+  },
+  "lit_int": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "lit_int"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "lit_float": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "lit_float"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "lit_str": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "lit_str"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "lit_bytes": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "lit_bytes"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "lit_char": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "lit_char"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "lit_bool": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "lit_bool"
+    },
+    "value": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "fstring": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "fstring"
+    },
+    "parts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_fpart"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "parts"
+   ],
+   "additionalProperties": false
+  },
+  "fstr_text": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "fstr_text"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "fstr_interp": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "fstr_interp"
+    },
+    "expr": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "spec": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "expr"
+   ],
+   "additionalProperties": false
+  },
+  "name": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "name"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "dot": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "dot"
+    },
+    "base": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "member": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "base",
+    "member"
+   ],
+   "additionalProperties": false
+  },
+  "call": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "call"
+    },
+    "callee": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "args": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/arg"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "callee",
+    "args"
+   ],
+   "additionalProperties": false
+  },
+  "index": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "index"
+    },
+    "base": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "args": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/arg"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "base",
+    "args"
+   ],
+   "additionalProperties": false
+  },
+  "arg": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "arg"
+    },
+    "name": {
+     "type": "string"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "unary": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "unary"
+    },
+    "op": {
+     "enum": [
+      "neg",
+      "bitnot",
+      "deref",
+      "ref",
+      "ref_mut",
+      "try",
+      "await",
+      "not"
+     ]
+    },
+    "operand": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "op",
+    "operand"
+   ],
+   "additionalProperties": false
+  },
+  "binary": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "binary"
+    },
+    "op": {
+     "enum": [
+      "mul",
+      "div",
+      "rem",
+      "add",
+      "sub",
+      "bitand",
+      "bitor",
+      "bitxor",
+      "shl",
+      "shr",
+      "eq",
+      "ne",
+      "lt",
+      "le",
+      "gt",
+      "ge",
+      "range",
+      "range_incl",
+      "and",
+      "or"
+     ]
+    },
+    "lhs": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "rhs": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "op",
+    "lhs",
+    "rhs"
+   ],
+   "additionalProperties": false
+  },
+  "cond": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "cond"
+    },
+    "test": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "then": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "else": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "test",
+    "then",
+    "else"
+   ],
+   "additionalProperties": false
+  },
+  "orelse": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "orelse"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "rhs": {
+     "$ref": "#/$defs/cat_handler"
+    }
+   },
+   "required": [
+    "kind",
+    "value",
+    "rhs"
+   ],
+   "additionalProperties": false
+  },
+  "catch": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "catch"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "binder": {
+     "type": "string"
+    },
+    "handler": {
+     "$ref": "#/$defs/cat_handler"
+    }
+   },
+   "required": [
+    "kind",
+    "value",
+    "binder",
+    "handler"
+   ],
+   "additionalProperties": false
+  },
+  "ctl_fail": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "ctl_fail"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "ctl_return": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "ctl_return"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "ctl_break": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "ctl_break"
+    },
+    "label": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "ctl_continue": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "ctl_continue"
+    },
+    "label": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "closure": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "closure"
+    },
+    "captures": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/capture"
+     }
+    },
+    "params": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_param"
+     }
+    },
+    "fails": {
+     "$ref": "#/$defs/type_path"
+    },
+    "effects": {
+     "$ref": "#/$defs/effects"
+    },
+    "ret": {
+     "$ref": "#/$defs/cat_type"
+    },
+    "ret_deps": {
+     "$ref": "#/$defs/deps"
+    },
+    "body": {
+     "$ref": "#/$defs/block"
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "params",
+    "body"
+   ],
+   "additionalProperties": false
+  },
+  "capture": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "capture"
+    },
+    "mode": {
+     "enum": [
+      "move",
+      "ref",
+      "ref_mut"
+     ]
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "mode",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "array": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "array"
+    },
+    "elems": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_expr"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "elems"
+   ],
+   "additionalProperties": false
+  },
+  "array_repeat": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "array_repeat"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "len": {
+     "$ref": "#/$defs/cat_expr"
+    }
+   },
+   "required": [
+    "kind",
+    "value",
+    "len"
+   ],
+   "additionalProperties": false
+  },
+  "tuple": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "tuple"
+    },
+    "elems": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_expr"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "elems"
+   ],
+   "additionalProperties": false
+  },
+  "todo": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "todo"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "pat_wild": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_wild"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "pat_bind": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_bind"
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "pat_path": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_path"
+    },
+    "path": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "path"
+   ],
+   "additionalProperties": false
+  },
+  "pat_ctor": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_ctor"
+    },
+    "path": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "subs": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_subpattern"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "path",
+    "subs"
+   ],
+   "additionalProperties": false
+  },
+  "pat_lit": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_lit"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "pat_range": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_range"
+    },
+    "lo": {
+     "type": "string"
+    },
+    "inclusive": {
+     "type": "boolean"
+    },
+    "hi": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "lo",
+    "inclusive",
+    "hi"
+   ],
+   "additionalProperties": false
+  },
+  "pat_or": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_or"
+    },
+    "alts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_pattern"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "alts"
+   ],
+   "additionalProperties": false
+  },
+  "pat_tuple": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_tuple"
+    },
+    "elems": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/cat_pattern"
+     }
+    },
+    "end": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "kind",
+    "elems"
+   ],
+   "additionalProperties": false
+  },
+  "pat_rest": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_rest"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "pat_field": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "pat_field"
+    },
+    "name": {
+     "type": "string"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_pattern"
+    }
+   },
+   "required": [
+    "kind",
+    "name",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "param_more": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "param_more"
+    },
+    "leading": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "trailing": {
+     "type": "string"
+    },
+    "blank_before": {
+     "const": true
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": false
+  },
+  "lit_cstr": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "lit_cstr"
+    },
+    "value": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "is": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "const": "is"
+    },
+    "value": {
+     "$ref": "#/$defs/cat_expr"
+    },
+    "pattern": {
+     "$ref": "#/$defs/cat_pattern"
+    }
+   },
+   "required": [
+    "kind",
+    "value",
+    "pattern"
+   ],
+   "additionalProperties": false
+  }
+ }
+}

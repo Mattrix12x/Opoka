@@ -1,0 +1,4 @@
+// expect: hint: `match` is a reserved word, so nothing can have this name; choose another one
+fn next(match: u16) -> u16 {
+    return match + 1;
+}

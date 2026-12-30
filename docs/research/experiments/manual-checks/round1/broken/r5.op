@@ -1,0 +1,7 @@
+fn average(values: Span[u32]) -> f64 {
+    var sum: u64 = 0;
+    for v in values {
+        sum += *v;
+    }
+    return sum / values.len();
+}

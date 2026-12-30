@@ -1,0 +1,4687 @@
+//! Written by `compiler/port` from `opoka-own`.
+
+use alloc.btree.BTreeMap;
+use alloc.deque.VecDeque;
+use alloc.map.HashMap;
+use alloc.map.HashSet;
+use alloc.rc.Rc;
+use alloc.vec.IntoIter;
+use core.cell.Ref;
+use core.cell.RefCell;
+use core.cell.RefMut;
+use core.mem;
+use core.range.Range;
+use core.span.Items;
+use core.str.Chars;
+use opc.diag.Fix;
+use opc.diag.Grade;
+use opc.diag.Replacement;
+use opc.mir.Bb;
+use opc.mir.Call;
+use opc.mir.Instance;
+use opc.mir.Layouts;
+use opc.mir.LocalDecl;
+use opc.mir.Mir;
+use opc.mir.MirBlock;
+use opc.mir.MirCallee;
+use opc.mir.MirLocal;
+use opc.mir.MirPlace;
+use opc.mir.MirStmt;
+use opc.mir.MirStmtKind;
+use opc.mir.Operand;
+use opc.mir.Paths;
+use opc.mir.Pos;
+use opc.mir.Proj;
+use opc.mir.Rvalue;
+use opc.mir.State;
+use opc.mir.Term;
+use opc.mir.Trap;
+use opc.mir.is_object;
+use opc.mir.lower;
+use opc.mir.slot;
+use opc.mir.solve;
+use opc.mir.suspends;
+use opc.support;
+use opc.tree.CONST_VALUE;
+use opc.tree.FN_BODY;
+use opc.tree.Node;
+use opc.tree.STATIC_VALUE;
+use opc.tree.TreeSpan;
+use opc.types.Arg;
+use opc.types.Clause;
+use opc.types.Clauses;
+use opc.types.Closure;
+use opc.types.Const;
+use opc.types.Cx;
+use opc.types.CxSource;
+use opc.types.Def;
+use opc.types.DefId;
+use opc.types.DefKind;
+use opc.types.Field;
+use opc.types.FnTy;
+use opc.types.GParam;
+use opc.types.Generics;
+use opc.types.Header;
+use opc.types.HirBody;
+use opc.types.Pred;
+use opc.types.Problem;
+use opc.types.Program;
+use opc.types.Proof;
+use opc.types.SUSPEND;
+use opc.types.Sig;
+use opc.types.TraitRef;
+use opc.types.Ty;
+use opc.types.TyEffects;
+use opc.types.TyKind;
+use opc.types.Types;
+use opc.types.UNSUPPORTED;
+use opc.types.Variant;
+use opc.types.param_arg;
+
+pub fn own_check[F1: Fn(&CxSource) effects [alloc, trap] -> bool](p: &Program, which: F1) effects [alloc, trap] {
+let cx = &p.cx;
+let layouts: Layouts = Layouts.new(&**cx);
+let chosen: Vec[bool] = cx.modules.iter().map(which).collect[Vec[bool]]();
+let troubled: Vec[(usize, usize)] = cx.problems.borrow().iter().map(fn (x: &Problem) -> (usize, usize) {
+return (x.module, x.diagnostic.start);
+}).collect[Vec[(usize, usize)]]();
+let fine = fn [cx, &chosen, &troubled] (d: DefId) -> bool {
+let def = cx.def(d);
+let span: TreeSpan = def.node.span;
+return chosen[def.module] and (not troubled.iter().any(fn [def, span] (p0: &(usize, usize)) -> bool {
+let (m, at2) = p0;
+return ((*m) == def.module) and (usize.from(span.start)..=usize.from(span.end)).contains(at2);
+}));
+};
+let caches: Caches = Caches.default();
+var flows: Vec[Vec[(u32, u32, u32)]] = Vec[Vec[(u32, u32, u32)]].new();
+let closures: u32 = u32.truncate(cx.closures.borrow().len());
+for c in 0_u32..closures {
+let closure: Closure = cx.closures.borrow()[usize.from(c)].clone();
+if not fine(closure.owner) {
+flows.push(Vec[(u32, u32, u32)].new());
+continue;
+}
+let args: Vec[Arg] = cx.generics(closure.owner).identity(&cx.types);
+let known2: Known = Known(generics: cx.generics(closure.owner), env: cx.preds(closure.owner), clauses: closure.clauses.clone(), params: closure.ty.params.clone(), ret: closure.ty.ret, owner: Option.some(closure.owner), made: Rc[Made].new(Made.default()), closure: Option.some(c));
+let found: Vec[(u32, u32, u32)] = own_function(p, &layouts, &caches, &Instance.closure(c, args), closure.module, known2, flows.span());
+flows.push(found);
+}
+label loop_ for d3 in cx.all().filter(fn [&fine, p] (d2: &DefId) -> bool {
+return fine(*d2) and p.is_checked(*d2);
+}) {
+let args2: Vec[Arg] = cx.generics(d3).identity(&cx.types);
+let node2 = cx.def(d3).node;
+let plain2: Known = Known(generics: cx.generics(d3), env: cx.preds(d3), clauses: Clauses.default(), params: Vec[Ty].new(), ret: cx.types.unit(), owner: Option.none, made: Rc[Made].new(Made.default()), closure: Option.none);
+var value: (Instance, Known);
+match cx.def(d3).kind {
+DefKind.fn_ if node2.node(FN_BODY).is_some() => {
+let sig: Rc[Sig] = cx.sig(d3);
+let first: Instance = Instance.fn_(d3, args2);
+let field: Clauses = cx.clauses(d3);
+let field2: Vec[Ty] = sig.ty.params.clone();
+let field3: Option[DefId] = Option.some(d3);
+value = (first, Known(generics: plain2.generics, env: plain2.env, clauses: field, params: field2, ret: sig.ty.ret, owner: field3, made: plain2.made, closure: plain2.closure));
+}
+DefKind.const_ if node2.node(CONST_VALUE).is_some() => {
+value = (Instance.value(d3, args2), plain2);
+}
+DefKind.static_ if node2.node(STATIC_VALUE).is_some() => {
+value = (Instance.value(d3, args2), plain2);
+}
+_ => {
+continue loop_;
+}
+}
+let (inst, known3) = value;
+let _ = own_function(p, &layouts, &caches, &inst, cx.def(d3).module, known3, flows.span());
+}
+}
+
+pub struct Known {
+    pub generics: Rc[Generics],
+    pub env: Rc[Vec[Pred]],
+    pub clauses: Clauses,
+    pub params: Vec[Ty],
+    pub ret: Ty,
+    pub owner: Option[DefId],
+    pub made: Rc[Made],
+    pub closure: Option[u32],
+}
+
+@derive(Default)
+pub struct Caches {
+    pub made: RefCell[HashMap[DefId, Rc[Made]]],
+    pub lending: RefCell[HashMap[DefId, bool]],
+}
+
+pub type Flow = (u32, u32, u32);
+
+pub fn own_function(p: &Program, layouts: &Layouts, caches: &Caches, inst: &Instance, module2: usize, known2: Known, flows: Span[Vec[Flow]]) effects [alloc, trap] -> Vec[Flow] {
+let cx = &p.cx;
+var mir: Mir;
+match lower(p, layouts, inst, false) {
+Result.ok(m) => {
+mir = m;
+}
+Result.err(u) => {
+if not u.message.ends_with("has an error") {
+report(&**cx, module2, UNSUPPORTED, u.pos, u.message, Option.none);
+}
+return Vec[(u32, u32, u32)].new();
+}
+}
+var c: OwnChecker = OwnChecker(cx: &**cx, layouts: layouts, mir: &mir, module: module2, known: known2, caches: caches, spots: RefCell[HashMap[Ty, Rc[Vec[Spot]]]].default());
+match c.known.owner {
+Option.some(d) => {
+c.known.made = c.made(d);
+}
+_ => {
+}
+}
+let gone: HashSet[u32] = moves_check(&c);
+return loans_check(&c, &gone, flows);
+}
+
+pub fn report(cx: &Cx, module2: usize, code: static str, at2: Pos, message: String, hint: Option[String]) effects [alloc, trap] {
+cx.report_at(module2, code, TreeSpan(start: at2.start, end: at2.end), message, hint);
+}
+
+pub ref struct OwnChecker {
+    pub cx: &Cx,
+    pub layouts: &Layouts,
+    pub mir: &Mir,
+    pub module: usize,
+    pub known: Known,
+    pub caches: &Caches,
+    pub spots: RefCell[HashMap[Ty, Rc[Vec[Spot]]]],
+}
+
+@derive(PartialEq, Clone, Copy)
+pub enum Through {
+    shared,
+    exclusive,
+    owned,
+    raw,
+}
+
+pub struct CallsSignature {
+    pub frame: SpotsFrame,
+    pub params: Vec[Ty],
+    pub ret: Ty,
+    pub clauses: Clauses,
+}
+
+pub struct Outcome {
+    pub result: SetValue,
+    pub stored: Vec[Option[Stored]],
+}
+
+pub struct Stored {
+    pub ways: Vec[(usize, bool)],
+    pub value: SetValue,
+    pub through: SetValue,
+}
+
+pub enum Called {
+    exact(Box[CallsSignature]),
+    clauses(Clauses),
+    nothing,
+    plain,
+}
+
+fn behind_1(i: usize, me: &Spots, types: Span[Ty], values: Span[SetValue]) effects [alloc, trap] -> Span[Set] in [me, types, values, *me] {
+return me.c.referent(types[i]).is_some() ? (support.part_from(values[i].span(), 1_usize) orelse [].span()) : values[i].span();
+}
+
+pub fn positions(blocks: Span[(Spot, usize)]) effects [alloc, trap] -> IntoIter[(usize, &(Spot, usize))] in blocks {
+var at2: usize = 0;
+var out: Vec[(usize, &(Spot, usize))] = Vec.new();
+for b in blocks {
+out.push((at2, b));
+at2 += b.1;
+}
+return out.into_iter();
+}
+
+pub struct Contract {
+    pub result: SetValue,
+    pub params: Vec[SetValue],
+    pub through: Vec[SetValue],
+    pub of: Option[DefId],
+}
+
+@derive(PartialEq, Clone)
+pub enum Origin {
+    loan(usize),
+    param(u32, u32, bool),
+    capture(u32, u32, bool),
+}
+
+pub struct Loan {
+    pub place: MirPlace,
+    pub exclusive: bool,
+    pub pos: Pos,
+    pub at: (Bb, usize),
+    pub watch: bool,
+    pub via: Set,
+}
+
+pub type Key = u32;
+
+pub type LoansState = BTreeMap[Key, SetValue];
+
+@derive(PartialEq, Clone, Copy)
+pub enum LoansAccess {
+    read,
+    borrow,
+    borrow_exclusive,
+    write,
+    move,
+    drop,
+    end,
+}
+
+pub ref struct Loans {
+    pub c: &OwnChecker,
+    pub flows: Span[Vec[Flow]],
+    pub origins: Vec[Origin],
+    pub mixed: Vec[usize],
+    pub loans: Vec[Loan],
+    pub made: HashMap[(Bb, usize), usize],
+    pub needed: Vec[Set],
+    pub idle: HashSet[Bb],
+    pub routes: RefCell[HashMap[MirPlace, Rc[Route]]],
+    pub contracts: Vec[Contract],
+    pub stores: Vec[Flow],
+    pub reported: HashSet[(usize, Pos)],
+    pub speaks: bool,
+}
+
+@derive(Default)
+pub struct Route {
+    pub key: Key,
+    pub through: Vec[(usize, Through, Option[Set])],
+    pub read: SetValue,
+    pub write: SetValue,
+}
+
+pub struct Item {
+    pub ty: Option[Ty],
+    pub spots: Rc[Vec[Spot]],
+    pub value: SetValue,
+    pub given: bool,
+}
+
+pub fn loans_check(c: &OwnChecker, gone: &HashSet[Bb], flows: Span[Vec[Flow]]) effects [alloc, trap] -> Vec[Flow] {
+var me: Loans = Loans(c: c, flows: flows, origins: Vec[Origin].new(), mixed: Vec[usize].new(), loans: Vec[Loan].new(), made: HashMap[(u32, usize), usize].new(), needed: Vec[Set].new(), idle: gone.clone(), routes: RefCell[HashMap[MirPlace, Rc[Route]]].default(), contracts: Vec[Contract].new(), stores: Vec[(u32, u32, u32)].new(), reported: HashSet[(usize, Pos)].new(), speaks: false);
+me.number();
+me.live();
+me.solve();
+me.stores.sort();
+me.stores.dedup();
+return me.stores;
+}
+
+fn place_2[F1: FnMut(Key, bool) effects [alloc, trap]](p: &MirPlace, f: &mut F1, me: &Loans) effects [alloc, trap] {
+f(me.key(p).0, true);
+for (step2, _) in &p.steps {
+match step2 {
+Proj.index(l) => {
+f(*l, true);
+}
+_ => {
+}
+}
+}
+}
+
+fn operand_3[F1: FnMut(Key, bool) effects [alloc, trap]](o: &Operand, f: &mut F1, self_: &Loans) effects [alloc, trap] {
+match o {
+Operand.copy(p) | Operand.move(p) => {
+place_2(p, f, self_);
+}
+_ => {
+}
+}
+}
+
+fn use_of_4[F1: FnMut(Key, bool) effects [alloc, trap]](o: &Operand, f: &mut F1, me: &Loans) effects [alloc, trap] {
+let look2: MirStmtKind = MirStmtKind.assert_(o.clone(), Trap.assert_);
+me.mentions(&look2, f);
+}
+
+fn note_5(list2: &mut Vec[(Key, bool)], g: &mut Set, u: &mut Set) effects [alloc, trap] {
+list2.sort_by_key(fn (x: &(u32, bool)) -> bool {
+return not x.1;
+});
+for (l, used) in list2.drain(0..list2.len()) {
+if used and (not g.has(usize.from(l))) {
+u.insert(usize.from(l));
+} else if not used {
+g.insert(usize.from(l));
+}
+}
+}
+
+fn part_6(i: u32, parts2: Span[(u32, Operand)]) effects [alloc, trap] -> Option[&Operand] in parts2 {
+var found: Option[&(u32, Operand)] = Option.none;
+label once loop {
+for x in parts2.iter() {
+let p = &x;
+if p.0 == i {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+return found.map(fn (p2: &(u32, Operand)) -> &Operand {
+return &p2.1;
+});
+}
+
+pub struct LoansWalk {
+    pub through: Vec[(usize, Through, Set)],
+    pub value: SetValue,
+}
+
+pub ref struct Moves {
+    pub c: &OwnChecker,
+    pub paths: Paths,
+    pub moved: Vec[(usize, Pos)],
+    pub reported: HashSet[usize],
+    pub held: HashSet[usize],
+}
+
+pub fn moves_check(c: &OwnChecker) effects [alloc, trap] -> HashSet[Bb] {
+let m = c.mir;
+var paths: Paths = Paths.new(c.layouts, true);
+let readable = fn [c] (t: Ty) -> bool {
+return c.cx.is_copy(t, c.known.env.span()) or ((&*c.kind(t)) is TyKind.ref_mut(_) | TyKind.span_mut(_));
+};
+paths.kept = (1_u32..=u32.truncate(m.params)).filter(fn [&readable, m] (l: &u32) -> bool {
+return readable(m.locals[usize.from(*l)].ty);
+}).collect[Vec[u32]]();
+for l2 in 0_usize..m.locals.len() {
+paths.add(m, &MirPlace.of(u32.truncate(l2)));
+}
+var moved2: Vec[(MirPlace, Pos)] = Vec[(MirPlace, Pos)].new();
+var opened: Vec[(MirPlace, Pos)] = Vec[(MirPlace, Pos)].new();
+for b in &m.blocks {
+for s in &b.stmts {
+match &s.kind {
+MirStmtKind.open(p, _) => {
+opened.push((p.clone(), s.pos));
+}
+_ => {
+}
+}
+match &s.kind {
+MirStmtKind.assign(to, r) => {
+moved2.extend(Mir.reads(r).into_iter().filter_map(fn [s] (o: &Operand) -> Option[(MirPlace, Pos)] {
+match o {
+Operand.move(p2) => {
+return Option.some((p2.clone(), s.pos));
+}
+_ => {
+return Option.none;
+}
+}
+}));
+paths.add(m, to);
+}
+_ => {
+}
+}
+}
+match &b.term {
+Term.call(x) => {
+moved2.extend(x.args.iter().filter_map(fn [b] (o2: &Operand) -> Option[(MirPlace, Pos)] {
+match o2 {
+Operand.move(p3) => {
+return Option.some((p3.clone(), b.pos));
+}
+_ => {
+return Option.none;
+}
+}
+}));
+paths.add(m, &x.dest);
+}
+_ => {
+}
+}
+}
+for x2 in moved2.iter() {
+paths.add(m, &x2.0);
+}
+let moved3: Vec[(usize, Pos)] = moved2.into_iter().chain(opened.into_iter()).filter_map(fn [&paths] (p0: (MirPlace, Pos)) -> Option[(usize, Pos)] {
+let (p4, pos) = p0;
+return Option.some(((paths.find(&p4) orelse return Option.none), pos));
+}).collect[Vec[(usize, Pos)]]();
+let at2: Vec[Option[State]] = solve(m, &paths);
+var me: Moves = Moves(c: c, paths: paths, moved: moved3, reported: HashSet[usize].new(), held: HashSet[usize].new());
+var gone: HashSet[u32] = HashSet[u32].new();
+for (b2, state) in at2.into_iter().enumerate() {
+var state2: State = state orelse {
+continue;
+};
+let block = &m.blocks[b2];
+for s2 in &block.stmts {
+me.stmt(&state2, s2);
+let paths2 = &me.paths;
+me.paths.of_stmt(m, &s2.kind, &mut fn [paths2, &mut state2] (i: usize, full: bool) {
+state2.set(&*paths2, i, full);
+});
+}
+match &block.term {
+Term.drop(p5, _) => {
+match me.paths.find(p5) {
+Option.some(i2) => {
+let full2 = &state2.full;
+if me.paths.below(i2).iter().all(fn [full2] (k2: &usize) -> bool {
+return not full2[*k2];
+}) {
+let _ = gone.insert(u32.truncate(b2));
+}
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+me.term(&state2, block);
+}
+return gone;
+}
+
+@derive(PartialEq, Clone, Default)
+pub struct Set {
+    pub n0: Vec[u64],
+}
+
+impl core.iter.FromIterator[usize] for Set {
+fn from_iter[ref I: Iterator, I.Item = usize](source: I) effects [alloc, trap, I] -> Set {
+var out: Set = Set.default();
+for x in source {
+out.insert(x);
+}
+return out;
+}
+}
+
+pub type SetValue = Vec[Set];
+
+pub fn all(v: Span[Set]) effects [alloc, trap] -> Set {
+var out: Set = Set.default();
+for x in v.iter() {
+{
+let _ = out.add(x);
+}
+}
+return out;
+}
+
+pub fn fit(v: SetValue, n: usize) effects [alloc, trap] -> SetValue {
+return match (v.len(), n) {
+(a, b) if (a == b) => v,
+(_, 0) => Vec[Set].new(),
+(0, _) => Vec[Set].filled(n, Set.default()),
+_ => Vec[Set].filled(n, all(v.span())),
+};
+}
+
+pub fn set_join(into: &mut SetValue, v: Span[Set]) effects [alloc, trap] -> bool {
+if into.len() < v.len() {
+into.resize(v.len(), Set.default());
+}
+var changed: bool = false;
+for (a, b) in into.iter_mut().zip(v.iter()) {
+let also: bool = a.add(b);
+changed = changed or also;
+}
+return changed;
+}
+
+@derive(PartialEq, Eq, Clone, Copy)
+pub enum SpotsKind {
+    shared,
+    exclusive,
+    own,
+    open,
+}
+
+@derive(PartialEq, Clone, Copy)
+pub struct Spot {
+    pub kind: SpotsKind,
+    pub ty: Ty,
+    pub fixed: bool,
+    pub behind: bool,
+    pub up: usize,
+}
+
+fn note_7[G0: Fn(Ty) effects [alloc, trap] -> Vec[From]](clause: Span[(u32, bool)], into: Span[Spot], cx: &Cx, me: &OwnChecker, r: &TraitRef, sig: &Rc[Sig], own: &Rc[Generics], edges: &mut Vec[(From, From)], here2: &G0) effects [alloc, trap] {
+label loop_ for x in into {
+var targets: Vec[From];
+match (&x.kind, &*cx.types.kind(x.ty)) {
+(SpotsKind.open, TyKind.param(_, _)) if (not me.is_free(x.ty, r)) => {
+targets = here2(x.ty);
+}
+(SpotsKind.open, _) => {
+continue loop_;
+}
+_ => {
+targets = Vec[From].from([From.known]);
+}
+}
+if me.leads(x) {
+var list2: Vec[Spot] = Vec.new();
+for x2 in clause.iter() {
+let (i, _) = x2;
+for x3 in me.spots_in(sig.ty.params[usize.from(*i)], &**own) {
+list2.push(x3);
+}
+}
+let lent2 = list2.into_iter();
+var list3: Vec[From] = Vec.new();
+for x4 in lent2 {
+let s = &x4;
+if (s.kind == SpotsKind.open) and (not s.fixed) {
+for x5 in here2(x4.ty) {
+list3.push(x5);
+}
+}
+}
+edges.extend(list3.into_iter().map(fn (t: From) -> (From, From) {
+return (t, From.any);
+}));
+}
+for (i2, behind) in clause {
+label loop_3 for s2 in me.spots_in(sig.ty.params[usize.from(*i2)], &**own).iter().skip(((*behind) ? 1 : 0)) {
+var sources: Vec[From];
+match s2.kind {
+SpotsKind.open if (s2.ty == x.ty) => {
+continue loop_3;
+}
+SpotsKind.open => {
+sources = here2(s2.ty);
+}
+_ => {
+sources = Vec[From].from([From.known]);
+}
+}
+var list4: Vec[(From, From)] = Vec.new();
+for x6 in targets.iter() {
+for x7 in sources.iter().map(fn [x6] (f: &From) -> (From, From) {
+return (*x6, *f);
+}) {
+list4.push(x7);
+}
+}
+edges.extend(list4.into_iter());
+}
+}
+}
+}
+
+@derive(PartialEq, Clone, Copy)
+pub enum From {
+    open(Ty),
+    known,
+    any,
+}
+
+@derive(Default)
+pub struct Made {
+    pub from: Vec[(Ty, Vec[From])],
+    pub touched: Vec[Ty],
+}
+
+pub struct SpotsFrame {
+    pub generics: Rc[Generics],
+    pub args: Vec[Arg],
+    pub made: Rc[Made],
+}
+
+@derive(Default)
+pub struct Supply {
+    pub open: Vec[(Ty, SetValue)],
+    pub own: Set,
+    pub known: Set,
+}
+
+pub ref struct Spots {
+    pub c: &OwnChecker,
+    pub mixed: Span[usize],
+    pub writing: bool,
+}
+
+impl Through {
+pub fn shown(self) -> static str {
+return match self {
+Through.shared => "Shared",
+Through.exclusive => "Exclusive",
+Through.owned => "Owned",
+Through.raw => "Raw",
+};
+}
+
+}
+
+impl OwnChecker {
+pub fn report(&self, code: static str, at2: Pos, message: String, hint: Option[String]) effects [alloc, trap] {
+report(self.cx, self.module, code, at2, message, hint);
+}
+
+pub fn library(&self) effects [alloc, trap] -> bool {
+return self.cx.modules[self.module].library;
+}
+
+pub fn kind(&self, t: Ty) effects [alloc, trap] -> Rc[TyKind] {
+return self.cx.types.kind(self.cx.types.plain(t));
+}
+
+pub fn is_linear(&self, t: Ty) effects [alloc, trap] -> bool {
+return self.cx.is_linear(t, &*self.known.generics);
+}
+
+pub fn implements_drop(&self, t: Ty) effects [alloc, trap] -> Option[DefId] {
+let def: DefId = (self.cx.lang("Drop").filter(fn [self, t] (unused0: &DefId) -> bool {
+return (&*self.kind(t)) is TyKind.adt(_, _);
+}) orelse return Option.none);
+return match (self.cx.prove(&TraitRef(def: def, args: Vec[Arg].from([Arg.ty(self.cx.types.plain(t))])), self.known.env.span()) orelse return Option.none) {
+Proof.impl_(i, _) => Option.some(i),
+_ => Option.none,
+};
+}
+
+pub fn after(&self, t: Ty, variant2: u32, step2: &Proj) effects [alloc, trap] -> Ty {
+let out: Ty = match (&*self.kind(t), step2) {
+(_, Proj.variant(_)) => return t,
+(TyKind.ref_(e) | TyKind.ref_mut(e) | TyKind.ptr(e) | TyKind.ptr_mut(e), Proj.deref) => *e,
+(TyKind.span(e2) | TyKind.span_mut(e2) | TyKind.array(e2, _), Proj.index(_) | Proj.deref) => *e2,
+(TyKind.adt(_, args), Proj.deref) => args[0].ty() orelse self.cx.types.error(),
+(TyKind.adt(d, args2), Proj.field(i)) => self.cx.fields(*d, variant2, args2.span())[usize.from(*i)].ty,
+(TyKind.tuple(e3), Proj.field(i2)) => e3[usize.from(*i2)],
+(TyKind.closure(c, args3), Proj.field(i3)) => self.cx.types.subst(self.cx.closures.borrow()[usize.from(*c)].captures[usize.from(*i3)], args3.span()),
+_ => self.cx.types.error(),
+};
+return self.cx.norm(out, self.known.env.span());
+}
+
+pub fn through(&self, before: Ty, step2: &Proj) effects [alloc, trap] -> Option[Through] {
+return match (&*self.kind(before), step2) {
+(TyKind.ref_(_), Proj.deref) | (TyKind.span(_), Proj.index(_) | Proj.deref) => Option.some(Through.shared),
+(TyKind.ref_mut(_), Proj.deref) | (TyKind.span_mut(_), Proj.index(_) | Proj.deref) => Option.some(Through.exclusive),
+(TyKind.ptr(_) | TyKind.ptr_mut(_), Proj.deref) => Option.some(Through.raw),
+(_, Proj.deref) => Option.some(Through.owned),
+_ => Option.none,
+};
+}
+
+pub fn steps(&self, p: &MirPlace) effects [alloc, trap] -> IntoIter[(Ty, &Proj)] in [self, p] {
+let first: Ty = self.mir.locals[usize.from(p.local)].ty;
+return core.iter.once(first).chain(p.steps.iter().map(fn (s: &(Proj, Ty)) -> Ty {
+return s.1;
+})).zip(p.steps.iter().map(fn (s2: &(Proj, Ty)) -> &Proj {
+return &s2.0;
+})).collect[Vec[(Ty, &Proj)]]().into_iter();
+}
+
+pub fn is_owned(&self, p: &MirPlace) effects [alloc, trap] -> bool {
+return self.steps(p).all(fn [self] (p0: (Ty, &Proj)) -> bool {
+let (t, s) = p0;
+return self.through(t, s) is Option.none | Option.some(Through.owned);
+});
+}
+
+pub fn local_name(&self, l: MirLocal) effects [alloc, trap] -> Option[str] in self {
+return support.text_in(&self.mir.locals[usize.from(l)].name).filter(fn (n: &str) -> bool {
+return not n.is_empty();
+});
+}
+
+pub fn signature(&self, d: DefId, args: Vec[Arg]) effects [alloc, trap] -> CallsSignature {
+let sig: Rc[Sig] = self.cx.sig(d);
+return CallsSignature(frame: self.frame(d, args), params: sig.ty.params.clone(), ret: sig.ty.ret, clauses: self.cx.clauses(d));
+}
+
+pub fn called(&self, call2: &Call) effects [alloc, trap] -> (Called, usize) {
+let exact2 = fn [self] (d: DefId, args: Vec[Arg]) -> Called {
+return Called.exact(Box[CallsSignature].new(self.signature(d, args)));
+};
+match &call2.callee {
+MirCallee.direct(Instance.fn_(d2, args2)) | MirCallee.abstract(Option.some((d2, args2)), _) => {
+return (exact2(*d2, args2.clone()), 0_usize);
+}
+MirCallee.direct(Instance.provided(d3, me, own)) => {
+return (exact2(*d3, core.iter.once(Arg.ty(*me)).chain(own.iter().cloned()).collect[Vec[Arg]]()), 0_usize);
+}
+MirCallee.direct(Instance.closure(k2, args3)) => {
+let c: Closure = self.cx.closures.borrow()[usize.from(*k2)].clone();
+let frame2: SpotsFrame = self.frame(c.owner, args3.clone());
+return (Called.exact(Box[CallsSignature].new(CallsSignature(frame: frame2, params: c.ty.params, ret: c.ty.ret, clauses: c.clauses))), 1_usize);
+}
+MirCallee.direct(_) => {
+return (Called.plain, 0_usize);
+}
+MirCallee.foreign(d4) => {
+return (Called.clauses(self.cx.clauses(*d4)), 0_usize);
+}
+MirCallee.virtual(slot2, _) => {
+let object: Option[Ty] = call2.args.first().and_then(fn [self] (a: &Operand) -> Option[Ty] {
+match a {
+Operand.copy(p) | Operand.move(p) => {
+return self.referent(p.ty(self.mir));
+}
+_ => {
+return Option.none;
+}
+}
+});
+return match object.and_then(fn [self, slot2] (t: Ty) -> Option[DefId] {
+return slot(self.layouts, t, *slot2);
+}) {
+Option.some(d5) => (Called.clauses(self.cx.clauses(d5)), 0_usize),
+Option.none => (Called.nothing, 0_usize),
+};
+}
+MirCallee.pointer(_, _) | MirCallee.callable(_, _) => {
+return (Called.nothing, 0_usize);
+}
+MirCallee.abstract(Option.none, _) => {
+return (Called.nothing, 1_usize);
+}
+}
+}
+
+pub fn signatures(&self) effects [alloc, trap] -> Vec[(CallsSignature, Option[DefId])] {
+let owner: DefId = self.known.owner orelse {
+return Vec[(CallsSignature, Option[DefId])].new();
+};
+let cx = self.cx;
+let args: Vec[Arg] = cx.generics(owner).identity(&cx.types);
+let own: CallsSignature = CallsSignature(frame: self.frame(owner, args.clone()), params: self.known.params.clone(), ret: self.known.ret, clauses: self.known.clauses.clone());
+var out: Vec[(CallsSignature, Option[DefId])] = Vec[(CallsSignature, Option[DefId])].from([(own, Option.none)]);
+if self.known.closure.is_none() {
+match cx.def(owner).parent.filter(fn [cx] (p: &DefId) -> bool {
+return cx.def(*p).kind == DefKind.impl_;
+}) {
+Option.some(i) => {
+match &cx.header(i).trait_ref {
+Option.some(r) => {
+var found: Option[&DefId] = Option.none;
+label once loop {
+for x in cx.def(r.def).members.iter() {
+let m = &x;
+if (cx.def(*(*m)).kind == DefKind.fn_) and (cx.def(*(*m)).name == cx.def(owner).name) {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+match found {
+Option.some(m2) => {
+let first: usize = cx.generics(owner).own;
+let args2: Vec[Arg] = r.args.iter().cloned().chain(args.span()[first..args.len()].iter().cloned()).collect[Vec[Arg]]();
+out.push((self.signature(*m2, args2), Option.some(*m2)));
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+}
+return out;
+}
+
+pub fn at(&self, p: Pos) effects [alloc, trap] -> String {
+let (line, column) = self.cx.position(usize.from(p.module), p.start);
+return String.format(f"{line}:{column}");
+}
+
+pub fn source(&self, p: Pos) effects [alloc, trap] -> Option[str] in self {
+let text2 = support.trim_end_matches((self.cx.modules[usize.from(p.module)].text.get(usize.from(p.start)..usize.from(p.end)) orelse return Option.none), ';');
+return (((not text2.is_empty()) and (text2.len() <= 40)) and (not text2.contains('\n'))) ? Option.some(text2) : Option.none;
+}
+
+pub fn place_name(&self, p: &MirPlace) effects [alloc, trap] -> String {
+let closure: bool = self.known.closure.is_some() and (p.local == 1);
+var out: String;
+match self.local_name(p.local) {
+Option.some(n) => {
+out = String.from(n);
+}
+Option.none => {
+out = match self.source(self.mir.locals[usize.from(p.local)].pos) {
+Option.some(text2) => String.from(text2),
+Option.none => return String.from("a temporary value"),
+};
+}
+}
+var before: Ty = self.mir.locals[usize.from(p.local)].ty;
+var variant2: u32 = 0;
+for (i, (step2, ty2)) in p.steps.iter().enumerate() {
+match step2 {
+Proj.deref if p.steps.get(i + 1).is_some_and(fn (s: &(Proj, Ty)) -> bool {
+return s.0 is Proj.field(_) | Proj.index(_);
+}) => {
+
+}
+Proj.deref => {
+out = String.format(f"*{out}");
+}
+Proj.index(_) => {
+out.push_str("[..]");
+}
+Proj.variant(v) => {
+variant2 = *v;
+}
+Proj.field(k2) => {
+match &*self.kind(before) {
+TyKind.adt(d, args) if (self.cx.def(*d).kind == DefKind.enum_) => {
+let held: Rc[Vec[Variant]] = self.cx.variants(*d);
+let v2 = &held[usize.from(variant2)];
+let _ = args;
+out = v2.positional ? String.format(f"the payload of `{out}`") : String.format(f"`{v2.fields[usize.from(*k2)].name}` of `{out}`");
+return out;
+}
+TyKind.adt(d2, args2) => {
+out = String.format(f"{out}.{self.cx.fields(*d2, 0, args2.span())[usize.from(*k2)].name}");
+}
+TyKind.closure(c, _) if closure => {
+out = self.cx.closures.borrow()[usize.from(*c)].body.as_ref().map(fn [k2] (b: &Rc[HirBody]) -> String {
+return b.locals[usize.from(*k2)].name.clone();
+}) orelse out;
+}
+_ => {
+out = String.format(f"{out}.{k2}");
+}
+}
+variant2 = 0;
+}
+}
+before = *ty2;
+}
+if self.local_name(p.local).is_none() {
+match self.source(self.mir.locals[usize.from(p.local)].pos) {
+Option.some(text3) => {
+if out.strip_prefix(text3).is_some_and(fn [text3] (more: str) -> bool {
+return text3.ends_with(more);
+}) {
+return String.from(text3);
+}
+}
+_ => {
+}
+}
+}
+return out;
+}
+
+pub fn quoted(&self, p: &MirPlace) effects [alloc, trap] -> String {
+let name2: String = self.place_name(p);
+return (name2.contains('`') or name2.starts_with("a temporary")) ? name2 : String.format(f"`{name2}`");
+}
+
+pub fn spots(&self, t: Ty) effects [alloc, trap] -> Rc[Vec[Spot]] {
+match self.spots.borrow().get(&t) {
+Option.some(s) => {
+return s.clone();
+}
+_ => {
+}
+}
+let out: Rc[Vec[Spot]] = Rc[Vec[Spot]].new(self.spots_in(t, &*self.known.generics));
+let _ = self.spots.borrow_mut().insert(t, out.clone());
+return out;
+}
+
+pub fn count(&self, t: Ty) effects [alloc, trap] -> usize {
+return self.spots(t).len();
+}
+
+pub fn spots_in(&self, t: Ty, g: &Generics) effects [alloc, trap] -> Vec[Spot] {
+var out: Vec[Spot] = Vec[Spot].new();
+self.collect(t, g, (false, false, 0_usize), &mut out);
+return out;
+}
+
+pub fn collect(&self, t: Ty, g: &Generics, at2: (bool, bool, usize), out: &mut Vec[Spot]) effects [alloc, trap] {
+let cx = self.cx;
+let kind2: Rc[TyKind] = cx.types.kind(t);
+let (fixed, behind, up2) = at2;
+var spot = fn [&mut out, t, fixed, behind, up2] (kind3: SpotsKind) {
+out.push(Spot(kind: kind3, ty: t, fixed: fixed, behind: behind, up: up2));
+};
+match &*kind2 {
+TyKind.ref_(e) | TyKind.span(e) => {
+spot(SpotsKind.shared);
+self.collect(*e, g, (true, behind, out.len()), out);
+}
+TyKind.ref_mut(e2) | TyKind.span_mut(e2) => {
+spot(SpotsKind.exclusive);
+self.collect(*e2, g, (fixed, behind or (not fixed), out.len()), out);
+}
+TyKind.str | TyKind.callable(_) => {
+spot(SpotsKind.shared);
+}
+TyKind.dyn_(_) => {
+spot(SpotsKind.own);
+}
+TyKind.param(i, _) if g.params.get(usize.from(*i)).is_some_and(fn (p: &GParam) -> bool {
+return p.reference;
+}) => {
+spot(SpotsKind.open);
+}
+TyKind.proj(_, _) if cx.is_ref(t, g) => {
+spot(SpotsKind.open);
+}
+TyKind.tuple(e3) => {
+for x in e3.iter() {
+self.collect(*x, g, at2, out);
+}
+}
+TyKind.array(e4, _) => {
+self.collect(*e4, g, at2, out);
+}
+TyKind.closure(c, args) => {
+for t2 in cx.closures.borrow()[usize.from(*c)].captures.clone() {
+self.collect(cx.types.subst(t2, args.span()), g, at2, out);
+}
+}
+TyKind.adt(d, args2) => {
+var holds2: bool = cx.is_ref_type(*d);
+if holds2 {
+var value: bool;
+{
+spot(SpotsKind.own);
+value = self.lends(*d, &mut Vec[DefId].new());
+}
+holds2 = value;
+}
+let lends2: bool = holds2;
+let inside2: (bool, bool, usize) = lends2 ? (fixed, behind or (not fixed), out.len()) : at2;
+for x2 in self.lent(*d, args2.span()) {
+let (_, t3) = x2;
+self.collect(t3, g, inside2, out);
+}
+}
+_ => {
+
+}
+}
+}
+
+pub fn lent(&self, d: DefId, args: Span[Arg]) effects [alloc, trap] -> IntoIter[(usize, Ty)] {
+let g: Rc[Generics] = self.cx.generics(d);
+var list2: Vec[(usize, Ty)] = Vec.new();
+for x in args.iter().enumerate() {
+let (i, a) = x;
+var result: Option[(usize, Ty)];
+label once loop {
+let t: Ty = (a.ty() orelse { result = Option.none; break once; });
+result = (g.params[i].reference and (not ((&*self.cx.types.kind(t)) is TyKind.dyn_(_)))) ? Option.some((i, t)) : Option.none;
+break;
+}
+match result {
+Option.some(x2) => {
+list2.push(x2);
+}
+Option.none => {
+}
+}
+}
+return list2.into_iter();
+}
+
+pub fn around(spots: Span[Spot], k2: usize) effects [alloc, trap] -> Vec[usize] {
+var out: Vec[usize] = Vec[usize].new();
+var up2: usize = spots[k2].up;
+while up2 > 0 {
+out.push(up2 - 1);
+up2 = spots[up2 - 1].up;
+}
+return out;
+}
+
+pub fn exchanged(&self, spots: Span[Spot], v: Span[Set], k2: usize) effects [alloc, trap] -> Set {
+let around2: Vec[usize] = Self.around(spots, k2);
+var out: Set = Set.default();
+for x in v.iter().enumerate() {
+let x2 = &x;
+if not around2.contains(&x2.0) {
+{
+let _ = out.add(x.1);
+}
+}
+}
+return out;
+}
+
+pub fn referent(&self, t: Ty) effects [alloc, trap] -> Option[Ty] {
+return match &*self.kind(t) {
+TyKind.ref_(e) | TyKind.ref_mut(e) | TyKind.span(e) | TyKind.span_mut(e) => Option.some(*e),
+_ => Option.none,
+};
+}
+
+pub fn leads(&self, s: &Spot) effects [alloc, trap] -> bool {
+var holds2: bool = not s.fixed;
+if holds2 {
+var value: bool;
+match s.kind {
+SpotsKind.exclusive => {
+value = true;
+}
+SpotsKind.own => {
+var fits2: bool = false;
+match &*self.kind(s.ty) {
+TyKind.adt(d, _) => {
+fits2 = not self.lends(*d, &mut Vec[DefId].new());
+}
+_ => {
+}
+}
+value = not fits2;
+}
+SpotsKind.shared | SpotsKind.open => {
+value = false;
+}
+}
+holds2 = value;
+}
+return holds2;
+}
+
+pub fn lends(&self, d: DefId, seen2: &mut Vec[DefId]) effects [alloc, trap] -> bool {
+match self.caches.lending.borrow().get(&d) {
+Option.some(known2) => {
+return *known2;
+}
+_ => {
+}
+}
+if seen2.contains(&d) {
+return false;
+}
+seen2.push(d);
+let variants: Rc[Vec[Variant]] = self.cx.variants(d);
+var list2: Vec[&Field] = Vec.new();
+for x in variants.iter() {
+for x2 in &x.fields {
+list2.push(x2);
+}
+}
+let out: bool = list2.into_iter().any(fn [self, &mut seen2] (f: &Field) -> bool {
+return self.exclusive_inside(f.ty, seen2);
+});
+let _ = seen2.pop();
+if seen2.is_empty() {
+let _ = self.caches.lending.borrow_mut().insert(d, out);
+}
+return out;
+}
+
+pub fn exclusive_inside(&self, t: Ty, seen2: &mut Vec[DefId]) effects [alloc, trap] -> bool {
+return match &*self.cx.types.kind(t) {
+TyKind.ref_mut(e) | TyKind.span_mut(e) => self.receives(*e),
+TyKind.dyn_(r) => self.takes(r),
+TyKind.tuple(e2) => e2.iter().any(fn [self, &mut seen2] (t2: &Ty) -> bool {
+return self.exclusive_inside(*t2, seen2);
+}),
+TyKind.array(e3, _) => self.exclusive_inside(*e3, seen2),
+TyKind.adt(d, args) => (self.cx.is_ref_type(*d) and self.lends(*d, seen2)) or self.lent(*d, args.span()).any(fn [self, &mut seen2] (p0: (usize, Ty)) -> bool {
+let (_, t3) = p0;
+return self.exclusive_inside(t3, seen2);
+}),
+_ => false,
+};
+}
+
+pub fn receives(&self, t: Ty) effects [alloc, trap] -> bool {
+return match &*self.cx.types.kind(t) {
+TyKind.dyn_(r) => self.takes(r),
+TyKind.param(_, _) | TyKind.proj(_, _) | TyKind.closure(_, _) | TyKind.ref_(_) | TyKind.ref_mut(_) | TyKind.span(_) | TyKind.span_mut(_) | TyKind.str | TyKind.callable(_) | TyKind.static_(_) => true,
+TyKind.tuple(e) => e.iter().any(fn [self] (t2: &Ty) -> bool {
+return self.receives(*t2);
+}),
+TyKind.array(e2, _) => self.receives(*e2),
+TyKind.adt(d, args) => self.cx.is_ref_type(*d) or self.lent(*d, args.span()).any(fn [self] (p0: (usize, Ty)) -> bool {
+let (_, t3) = p0;
+return self.receives(t3);
+}),
+_ => false,
+};
+}
+
+pub fn takes(&self, r: &TraitRef) effects [alloc, trap] -> bool {
+return core.iter.once(r.clone()).chain(self.cx.supertraits(r).into_iter()).any(fn [self] (r2: TraitRef) -> bool {
+return self.cx.def(r2.def).members.iter().filter(fn [self] (m: & &DefId) -> bool {
+return self.cx.def(*(*m)).kind == DefKind.fn_;
+}).any(fn [self] (m2: &DefId) -> bool {
+return self.cx.clauses(*m2).params.iter().any(fn (c: &Vec[(u32, bool)]) -> bool {
+return not c.is_empty();
+});
+});
+});
+}
+
+pub fn hides(&self, t: Ty, part: &Spot, seen2: &mut Vec[Ty]) effects [alloc, trap] -> bool {
+let held: Rc[TyKind] = self.kind(t);
+var d: &DefId;
+var args: &Vec[Arg];
+match &*held {
+TyKind.adt(d2, args2) => {
+d = d2;
+args = args2;
+}
+_ => {
+return true;
+}
+}
+if seen2.contains(&t) {
+return false;
+}
+seen2.push(t);
+let g: Rc[Generics] = self.cx.generics(*d);
+let variants: Rc[Vec[Variant]] = self.cx.variants(*d);
+var list2: Vec[Spot] = Vec.new();
+for x in variants.iter() {
+for x2 in &x.fields {
+for x3 in self.spots_in(x2.ty, &*g) {
+list2.push(x3);
+}
+}
+}
+return list2.into_iter().any(fn [self, args, part, &mut seen2] (s: Spot) -> bool {
+if (s.kind == SpotsKind.open) and ((&*self.cx.types.kind(s.ty)) is TyKind.param(_, _)) {
+return false;
+}
+let here2: Ty = self.cx.norm(self.cx.types.subst(s.ty, args.span()), self.known.env.span());
+let inside2: Vec[Spot] = (s.kind == SpotsKind.open) ? self.spots(here2).to_vec() : Vec[Spot].from([Spot(kind: s.kind, ty: here2, fixed: s.fixed, behind: s.behind, up: s.up)]);
+return inside2.iter().any(fn [part, self, &mut seen2] (x4: &Spot) -> bool {
+return x4.same(part) or ((x4.kind == SpotsKind.own) and self.hides(x4.ty, part, seen2));
+});
+});
+}
+
+pub fn frame(&self, d: DefId, args: Vec[Arg]) effects [alloc, trap] -> SpotsFrame {
+return SpotsFrame(generics: self.cx.generics(d), args: args, made: self.made(d));
+}
+
+pub fn made(&self, d: DefId) effects [alloc, trap] -> Rc[Made] {
+match self.caches.made.borrow().get(&d) {
+Option.some(m) => {
+return m.clone();
+}
+_ => {
+}
+}
+let cx = self.cx;
+let g: Rc[Generics] = cx.generics(d);
+var edges: Vec[(From, From)] = Vec[(From, From)].new();
+var inside2: Vec[Ty] = (cx.def(d).kind == DefKind.fn_) ? cx.sig(d).ty.params.clone() : Vec[Ty].new();
+for p in cx.preds(d).iter() {
+match p {
+Pred.call(_, _, sig) => {
+self.made_by_call(sig, &*g, &mut edges);
+inside2.extend(sig.params.iter().chain([&sig.ret].into_iter()).copied());
+}
+Pred.trait_(r) => {
+self.made_by_trait(r, &*g, &mut edges);
+inside2.extend(r.args.iter().filter_map(fn (x: &Arg) -> Option[Ty] {
+return x.ty();
+}));
+}
+Pred.ref_(_) | Pred.equal(_, _, _) => {
+
+}
+}
+}
+var found: Vec[Ty] = Vec[Ty].new();
+loop {
+match inside2.pop() {
+Option.some(t) => {
+if not found.contains(&t) {
+found.push(t);
+match &*cx.types.kind(t) {
+TyKind.fn_(s) | TyKind.callable(s) => {
+self.made_by_call(&**s, &*g, &mut edges);
+}
+TyKind.proj(r2, name2) => {
+for x2 in cx.assoc_bounds(r2, name2.as_str(), t).iter() {
+self.made_by_trait(x2, &*g, &mut edges);
+}
+}
+_ => {
+
+}
+}
+let _ = cx.types.map(t, &mut fn [&mut inside2] (x3: Ty) -> Ty {
+inside2.push(x3);
+return x3;
+}, &mut fn (x4: &Const) -> Const {
+return x4.clone();
+}, &mut fn (x5: &TyEffects) -> TyEffects {
+return x5.clone();
+});
+}
+}
+_ => {
+break;
+}
+}
+}
+let preds: Rc[Vec[Pred]] = cx.preds(d);
+if preds.iter().any(fn (p2: &Pred) -> bool {
+return p2 is Pred.equal(_, _, _);
+}) {
+let said = fn [cx, &preds, self, &g] (x6: From) -> Vec[From] {
+return match x6 {
+From.open(t2) if (cx.norm(t2, preds.span()) != t2) => self.spots_in(cx.norm(t2, preds.span()), &**g).iter().map(fn (x7: &Spot) -> From {
+return From.of(x7);
+}).collect[Vec[From]](),
+x8 => Vec[From].from([x8]),
+};
+};
+var list2: Vec[(From, From)] = Vec.new();
+for x9 in edges.into_iter() {
+let (a, b) = x9;
+var list3: Vec[(From, From)] = Vec.new();
+for x10 in said(a).into_iter() {
+for x11 in said(b).into_iter().map(fn [x10] (b2: From) -> (From, From) {
+return (x10, b2);
+}).collect[Vec[(From, From)]]() {
+list3.push(x11);
+}
+}
+for x12 in list3 {
+list2.push(x12);
+}
+}
+edges = list2;
+for p3 in preds.iter() {
+var r3: &TraitRef;
+var t3: &Ty;
+match p3 {
+Pred.equal(r4, _, t4) => {
+r3 = r4;
+t3 = t4;
+}
+_ => {
+continue;
+}
+}
+var list4: Vec[Spot] = Vec.new();
+for x13 in r3.args.iter() {
+match x13.ty() {
+Option.some(x14) => {
+for x15 in self.spots_in(x14, &*g) {
+list4.push(x15);
+}
+}
+Option.none => {
+}
+}
+}
+let sources: Vec[From] = list4.into_iter().map(fn (s2: Spot) -> From {
+return From.of(&s2);
+}).collect[Vec[From]]();
+var list5: Vec[(From, From)] = Vec.new();
+for x16 in self.spots_in(*t3, &*g).iter() {
+for x17 in sources.iter().map(fn [x16] (f: &From) -> (From, From) {
+return (From.of(x16), *f);
+}) {
+list5.push(x17);
+}
+}
+edges.extend(list5.into_iter());
+}
+}
+var touched: Vec[Ty] = edges.iter().filter_map(fn (e: &(From, From)) -> Option[Ty] {
+match e.0 {
+From.open(t5) => {
+return Option.some(t5);
+}
+_ => {
+return Option.none;
+}
+}
+}).collect[Vec[Ty]]();
+for r6 in cx.preds(d).iter().filter_map(fn (p4: &Pred) -> Option[&TraitRef] {
+match p4 {
+Pred.trait_(r5) => {
+return Option.some(r5);
+}
+_ => {
+return Option.none;
+}
+}
+}) {
+let own = fn [cx] (s3: &Spot) -> bool {
+return (not s3.fixed) and ((&*cx.types.kind(s3.ty)) is TyKind.param(0, _));
+};
+let takes = fn [cx, self, &own] (m2: &DefId) -> bool {
+return (cx.def(*m2).kind == DefKind.fn_) and cx.sig(*m2).ty.params.iter().any(fn [self, cx, m2, own] (t6: &Ty) -> bool {
+return self.spots_in(*t6, &*cx.generics(*m2)).iter().any(fn [&own] (x18: &Spot) -> bool {
+return own(x18);
+});
+});
+};
+if cx.def(r6.def).members.iter().any(fn [&takes] (x19: &DefId) -> bool {
+return takes(x19);
+}) {
+touched.extend(r6.args[0].ty().into_iter());
+}
+}
+var out: Vec[(Ty, Vec[From])] = Vec[(Ty, Vec[From])].new();
+for x20 in edges.iter().filter_map(fn (e2: &(From, From)) -> Option[Ty] {
+match e2.0 {
+From.open(t7) => {
+return Option.some(t7);
+}
+_ => {
+return Option.none;
+}
+}
+}) {
+if out.iter().any(fn [x20] (o: &(Ty, Vec[From])) -> bool {
+return o.0 == x20;
+}) {
+continue;
+}
+var from: Vec[From] = Vec[From].new();
+var work: Vec[From] = Vec[From].from([From.open(x20)]);
+loop {
+match work.pop() {
+Option.some(y) => {
+for (_, f2) in edges.iter().filter(fn [y] (e3: & &(From, From)) -> bool {
+return e3.0 == y;
+}) {
+if not from.contains(f2) {
+from.push(*f2);
+work.push(*f2);
+}
+}
+}
+_ => {
+break;
+}
+}
+}
+out.push((x20, from));
+}
+let out2: Rc[Made] = Rc[Made].new(Made(from: out, touched: touched));
+let _ = self.caches.made.borrow_mut().insert(d, out2.clone());
+return out2;
+}
+
+pub fn made_by_call(&self, sig: &FnTy, g: &Generics, edges: &mut Vec[(From, From)]) effects [alloc, trap] {
+var list2: Vec[Spot] = Vec.new();
+for x in sig.params.iter() {
+for x2 in self.spots_in(*x, g) {
+list2.push(x2);
+}
+}
+let given: Vec[Spot] = list2;
+var targets: Vec[From] = self.spots_in(sig.ret, g).iter().map(fn (x3: &Spot) -> From {
+return From.of(x3);
+}).collect[Vec[From]]();
+var changed: Vec[Ty] = given.iter().filter(fn (s: & &Spot) -> bool {
+return (s.kind == SpotsKind.open) and (s.behind or (not s.fixed));
+}).map(fn (s2: &Spot) -> Ty {
+return s2.ty;
+}).collect[Vec[Ty]]();
+loop {
+match changed.pop() {
+Option.some(t) => {
+if not targets.contains(&From.open(t)) {
+targets.push(From.open(t));
+}
+match &*self.cx.types.kind(t) {
+TyKind.proj(r, _) => {
+var list3: Vec[Spot] = Vec.new();
+for x4 in r.args.iter() {
+match x4.ty() {
+Option.some(x5) => {
+for x6 in self.spots_in(x5, g) {
+list3.push(x6);
+}
+}
+Option.none => {
+}
+}
+}
+changed.extend(list3.into_iter().filter(fn (s3: &Spot) -> bool {
+return s3.kind == SpotsKind.open;
+}).map(fn (s4: Spot) -> Ty {
+return s4.ty;
+}));
+}
+_ => {
+}
+}
+}
+_ => {
+break;
+}
+}
+}
+for x7 in targets {
+edges.extend(given.iter().map(fn [x7] (s5: &Spot) -> (From, From) {
+return (x7, From.of(s5));
+}));
+}
+}
+
+pub fn made_by_trait(&self, r: &TraitRef, g: &Generics, edges: &mut Vec[(From, From)]) effects [alloc, trap] {
+let cx = self.cx;
+for m2 in cx.def(r.def).members.iter().filter(fn [cx] (m: & &DefId) -> bool {
+return cx.def(*(*m)).kind == DefKind.fn_;
+}) {
+let (sig, own, clauses): (Rc[Sig], Rc[Generics], Clauses) = (cx.sig(*m2), cx.generics(*m2), cx.clauses(*m2));
+let here2 = fn [self, r, m2, cx, g] (t: Ty) -> Vec[From] {
+if self.is_free(t, r) {
+return self.opens(t, *m2, &mut Vec[Ty].new()) ? Vec[From].from([From.any]) : Vec[From].new();
+}
+return self.spots_in(cx.types.subst(t, r.args.span()), g).iter().map(fn (x: &Spot) -> From {
+return From.of(x);
+}).collect[Vec[From]]();
+};
+match &clauses.ret {
+Option.some(clause) => {
+note_7(clause.span(), self.spots_in(sig.ty.ret, &*own).span(), &*cx, self, &*r, &sig, &own, &mut *edges, &here2);
+}
+_ => {
+}
+}
+for (t2, clause2) in sig.ty.params.iter().zip(clauses.params.iter()) {
+let changed: Vec[Spot] = self.spots_in(*t2, &*own).into_iter().filter(fn (s: &Spot) -> bool {
+return s.behind or (not s.fixed);
+}).collect[Vec[Spot]]();
+note_7(clause2.span(), changed.span(), &*cx, self, &*r, &sig, &own, &mut *edges, &here2);
+}
+}
+}
+
+pub fn is_free(&self, t: Ty, r: &TraitRef) effects [alloc, trap] -> bool {
+return self.cx.types.any(t, &mut fn [r] (k2: &TyKind) -> bool {
+var fits2: bool = false;
+match k2 {
+TyKind.param(i, _) => {
+fits2 = usize.from(*i) >= r.args.len();
+}
+_ => {
+}
+}
+return fits2;
+});
+}
+
+pub fn opens(&self, t: Ty, m: DefId, seen2: &mut Vec[Ty]) effects [alloc, trap] -> bool {
+if seen2.contains(&t) {
+return false;
+}
+seen2.push(t);
+let cx = self.cx;
+let g: Rc[Generics] = cx.generics(m);
+let trait_params: usize = cx.generics((cx.def(m).parent orelse trap("a trait"))).params.len();
+let bounds2: Rc[Vec[Pred]] = cx.preds(m);
+let other = fn [cx, &bounds2, trait_params, t, self, m] (s: &Spot, seen3: &mut Vec[Ty]) -> bool {
+let ty2: Ty = cx.norm(s.ty, bounds2.span());
+let free: bool = cx.types.any(ty2, &mut fn [trait_params] (k2: &TyKind) -> bool {
+var fits2: bool = false;
+match k2 {
+TyKind.param(i, _) => {
+fits2 = usize.from(*i) >= trait_params;
+}
+_ => {
+}
+}
+return fits2;
+});
+return (s.kind != SpotsKind.open) or ((ty2 != t) and ((not free) or self.opens(ty2, m, seen3)));
+};
+let of_trait = fn [cx, self, &g, &other] (r: &TraitRef, seen4: &mut Vec[Ty]) -> bool {
+return cx.def(r.def).members.iter().filter(fn [cx] (m2: & &DefId) -> bool {
+return (cx.def(*(*m2)).kind == DefKind.fn_) and cx.clauses(*(*m2)).ret.is_some();
+}).any(fn [self, cx, r, g, other, &mut seen4] (k_: &DefId) -> bool {
+let k3 = *k_;
+let ret: Vec[Spot] = self.spots_in(cx.sig(k3).ty.ret, &*cx.generics(k3));
+return ret.iter().any(fn [self, r, cx, g, other, &mut seen4] (s2: &Spot) -> bool {
+return (s2.kind != SpotsKind.open) or ((not self.is_free(s2.ty, r)) and self.spots_in(cx.types.subst(s2.ty, r.args.span()), &**g).iter().any(fn [other, &mut seen4] (s3: &Spot) -> bool {
+return other(s3, seen4);
+}));
+});
+});
+};
+let by_bound: bool = bounds2.iter().any(fn [t, self, &g, &other, &mut seen2, &of_trait] (p: &Pred) -> bool {
+return match p {
+Pred.call(x, _, sig) => ((*x) == t) and self.spots_in(sig.ret, &**g).iter().any(fn [other, &mut seen2] (s4: &Spot) -> bool {
+return other(s4, seen2);
+}),
+Pred.trait_(r2) => (r2.args[0] == Arg.ty(t)) and of_trait(r2, seen2),
+Pred.ref_(_) | Pred.equal(_, _, _) => false,
+};
+});
+var holds2: bool = by_bound;
+if not holds2 {
+var fits3: bool = false;
+match &*cx.types.kind(t) {
+TyKind.proj(r3, name2) => {
+fits3 = cx.assoc_bounds(r3, name2.as_str(), t).iter().any(fn [&of_trait, &mut seen2] (b: &TraitRef) -> bool {
+return of_trait(b, seen2);
+});
+}
+_ => {
+}
+}
+holds2 = fits3;
+}
+return holds2;
+}
+
+}
+
+impl Spots {
+pub fn call(&self, call2: &Call, types: Span[Ty], values: Span[SetValue], n: usize) effects [alloc, trap] -> Outcome {
+let (called, skip) = self.c.called(call2);
+let skip2: usize = skip.min(values.len());
+var out: Outcome = match called {
+Called.exact(s) => self.outcome(&*s, values[skip2..values.len()], n),
+Called.clauses(c) => self.hidden(Option.some(&c), types[skip2..types.len()], values[skip2..values.len()], n),
+Called.nothing => self.hidden(Option.none, types[skip2..types.len()], values[skip2..values.len()], n),
+Called.plain => Outcome(result: Vec[Set].new(), stored: Vec[Option[Stored]].new()),
+};
+let _ = support.splice(&mut out.stored, 0_usize..0, support.listed((0_usize..skip2).map(fn (unused0: usize) -> Option[Stored] {
+return Option.none;
+}).into_iter()));
+return out;
+}
+
+pub fn outcome(&self, s: &CallsSignature, values: Span[SetValue], n: usize) effects [alloc, trap] -> Outcome {
+let f = &s.frame;
+let take = fn [s, values, self, f] (supply: &mut Supply, i: usize, behind: bool, whole: bool) {
+match (s.params.get(i), values.get(i)) {
+(Option.some(t), Option.some(v)) => {
+self.take(f, supply, *t, v.span(), behind, whole);
+}
+_ => {
+}
+}
+};
+let named2 = fn [&take] (clause: &Clause) -> Supply {
+var supply2: Supply = Supply.default();
+for x in clause.iter() {
+let (i2, behind2) = x;
+take(&mut supply2, usize.from(*i2), *behind2, true);
+}
+return supply2;
+};
+let result: Vec[Set] = s.clauses.ret.as_ref().map(fn [self, f, &named2, s, n] (c: &Vec[(u32, bool)]) -> Vec[Set] {
+return fit(self.fill(f, &named2(c), s.ret), n);
+}) orelse Vec[Set].new();
+var stored: Vec[Option[Stored]] = Vec[Option[Stored]].new();
+for (i3, t2) in s.params.iter().enumerate() {
+let blocks: Vec[(Spot, usize)] = self.blocks(f, *t2);
+let inner: Rc[Vec[Spot]] = self.c.spots(self.instance(f, *t2));
+var ways: Vec[(usize, bool)] = Vec[(usize, bool)].new();
+let open = fn [f] (s2: &Spot) -> bool {
+return ((s2.kind == SpotsKind.open) and (not s2.fixed)) and f.made.touches(s2.ty);
+};
+for (at2, (spot, n2)) in positions(blocks.span()) {
+if self.c.leads(spot) {
+ways.push((at2, false));
+} else if open(spot) {
+let made: bool = not f.made.of(spot.ty).is_empty();
+let way = fn [self, made] (s3: &Spot) -> bool {
+return self.c.leads(s3) or ((made and (s3.kind == SpotsKind.open)) and (not s3.fixed));
+};
+ways.extend((at2..(at2 + (*n2))).filter(fn [&inner, &way] (k2: &usize) -> bool {
+return inner.get(*k2).is_some_and(fn [&way] (x2: &Spot) -> bool {
+return way(x2);
+});
+}).map(fn (k3: usize) -> (usize, bool) {
+return (k3, true);
+}));
+}
+}
+if ways.is_empty() {
+stored.push(Option.none);
+continue;
+}
+var got: Supply;
+match s.clauses.params.get(i3) {
+Option.some(x3) => {
+got = named2(x3);
+}
+Option.none => {
+got = Supply.default();
+}
+}
+var supply3: Supply = got;
+take(&mut supply3, i3, false, false);
+let new: Vec[Set] = self.fill(f, &supply3, *t2);
+let (value_, through_): (Vec[Set], Vec[Set]) = (Vec[Set].new(), Vec[Set].new());
+var value: Vec[Set] = value_;
+var through: Vec[Set] = through_;
+for (at3, (spot2, n3)) in positions(blocks.span()) {
+let changes: bool = (spot2.behind or open(spot2)) or (self.c.leads(spot2) and (spot2.kind != SpotsKind.exclusive));
+value.extend(changes ? new.span()[at3..(at3 + (*n3))].to_vec() : Vec[Set].filled(*n3, Set.default()));
+if self.c.leads(spot2) {
+if spot2.kind == SpotsKind.own {
+var got2: Option[&Set];
+match values.get(i3) {
+Option.some(x4) => {
+got2 = x4.get(at3);
+}
+Option.none => {
+got2 = Option.none;
+}
+}
+match got2 {
+Option.some(v2) => {
+let _ = value[at3].add(v2);
+}
+_ => {
+}
+}
+}
+}
+var mixed2: Option[Set];
+if open(spot2) {
+var got3: Option[Span[Set]];
+match values.get(i3) {
+Option.some(x5) => {
+got3 = support.part(x5.span(), at3..(at3 + (*n3)));
+}
+Option.none => {
+got3 = Option.none;
+}
+}
+mixed2 = got3.map(fn [self] (v3: Span[Set]) -> Set {
+return self.mix(&all(v3));
+});
+} else {
+mixed2 = Option.none;
+}
+through.extend(Vec[Set].filled(*n3, mixed2.unwrap_or_default()));
+}
+stored.push(Option.some(Stored(ways: ways, value: value, through: through)));
+}
+return Outcome(result: result, stored: stored);
+}
+
+pub fn hidden(&self, clauses: Option[&Clauses], types: Span[Ty], values: Span[SetValue], n: usize) effects [alloc, trap] -> Outcome {
+let named2 = fn [values, self, types] (clause: &Clause) -> Set {
+var out: Set = Set.default();
+for (i2, b2) in clause.iter().map(fn (p0: &(u32, bool)) -> (usize, bool) {
+let (i, b) = p0;
+return (usize.from(*i), *b);
+}).filter(fn [values] (x: &(usize, bool)) -> bool {
+return x.0 < values.len();
+}) {
+let _ = out.add(&all(b2 ? behind_1(i2, self, types, values) : values[i2].span()));
+}
+return out;
+};
+let result: Set = match clauses {
+Option.some(c) => c.ret.as_ref().map(fn [&named2] (x2: &Vec[(u32, bool)]) -> Set {
+return named2(x2);
+}) orelse Set.default(),
+Option.none => all(values.iter().map(fn (v: &Vec[Set]) -> Set {
+return all(v.span());
+}).collect[Vec[Set]]().span()),
+};
+var stored: Vec[Option[Stored]] = Vec[Option[Stored]].new();
+for (i3, t) in types.iter().enumerate() {
+let spots: Rc[Vec[Spot]] = self.c.spots(*t);
+let leads = fn [self] (s: &Spot) -> bool {
+return (s.kind == SpotsKind.open) ? (not s.fixed) : self.c.leads(s);
+};
+let ways: Vec[(usize, bool)] = (0_usize..spots.len()).filter(fn [&leads, &spots] (k2: &usize) -> bool {
+return leads(&spots[*k2]);
+}).map(fn [&spots] (k3: usize) -> (usize, bool) {
+return (k3, spots[k3].kind == SpotsKind.open);
+}).collect[Vec[(usize, bool)]]();
+let others: Set = match clauses {
+Option.some(c2) => c2.params.get(i3).map(fn [&named2] (x3: &Vec[(u32, bool)]) -> Set {
+return named2(x3);
+}) orelse Set.default(),
+Option.none => all((0_usize..values.len()).filter(fn [i3] (j: &usize) -> bool {
+return (*j) != i3;
+}).map(fn [values] (j2: usize) -> Set {
+return all(values[j2].span());
+}).collect[Vec[Set]]().span()),
+};
+if ways.is_empty() or (clauses.is_some() and others.is_empty()) {
+stored.push(Option.none);
+continue;
+}
+let changes = fn [&leads] (s2: &Spot) -> bool {
+return s2.behind or (leads(s2) and (s2.kind != SpotsKind.exclusive));
+};
+let new = fn [&others, clauses, self, &spots, values, i3] (k4: usize) -> Set {
+var out2: Set = others.clone();
+if clauses.is_none() {
+let _ = out2.add(&self.c.exchanged(spots.span(), values[i3].span(), k4));
+}
+return self.mix(&out2);
+};
+let value: SetValue = spots.iter().enumerate().map(fn [&changes, &new] (p02: (usize, &Spot)) -> Set {
+let (k5, s3) = p02;
+return changes(s3) ? new(k5) : Set.default();
+}).collect[Vec[Set]]();
+let field: Vec[Set] = value.clone();
+stored.push(Option.some(Stored(ways: ways, value: value, through: field)));
+}
+return Outcome(result: Vec[Set].filled(n, self.mix(&result)), stored: stored);
+}
+
+pub fn contract(&self, s: &CallsSignature, of: Option[DefId], values: Span[SetValue], n: usize) effects [alloc, trap] -> Contract {
+let out: Outcome = self.outcome(s, values, n);
+var params2: Vec[Vec[Set]] = values.to_vec();
+var through: Vec[SetValue] = values.iter().map(fn (v: &Vec[Set]) -> Vec[Set] {
+return Vec[Set].filled(v.len(), Set.default());
+}).collect[Vec[Vec[Set]]]();
+for (i, new) in out.stored.iter().enumerate() {
+match new {
+Option.some(new2) => {
+let _ = set_join(&mut params2[i], new2.value.span());
+let _ = set_join(&mut through[i], new2.value.span());
+let _ = set_join(&mut through[i], new2.through.span());
+}
+_ => {
+}
+}
+}
+return Contract(result: out.result, params: params2, through: through, of: of);
+}
+
+pub fn mix(&self, s: &Set) effects [alloc, trap] -> Set {
+return self.mixed.is_empty() ? s.clone() : s.iter().map(fn [self] (i: usize) -> usize {
+return self.mixed.get(i).copied() orelse i;
+}).collect[Set]();
+}
+
+pub fn instance(&self, f: &SpotsFrame, t: Ty) effects [alloc, trap] -> Ty {
+return self.c.cx.norm(self.c.cx.types.subst(t, f.args.span()), self.c.known.env.span());
+}
+
+pub fn blocks(&self, f: &SpotsFrame, t: Ty) effects [alloc, trap] -> Vec[(Spot, usize)] {
+let one = fn [self, f] (s: Spot) -> (Spot, usize) {
+return (s, (s.kind == SpotsKind.open) ? self.c.count(self.instance(f, s.ty)) : 1);
+};
+return self.c.spots_in(t, &*f.generics).into_iter().map(fn [&one] (x: Spot) -> (Spot, usize) {
+return one(x);
+}).collect[Vec[(Spot, usize)]]();
+}
+
+pub fn take(&self, f: &SpotsFrame, s: &mut Supply, t: Ty, v: Span[Set], behind: bool, whole: bool) effects [alloc, trap] {
+let blocks: Vec[(Spot, usize)] = self.blocks(f, t);
+let v2: Vec[Set] = fit(v.to_vec(), blocks.iter().map(fn (b: &(Spot, usize)) -> usize {
+return b.1;
+}).sum[usize]());
+var at2: usize = 0;
+for (spot, n) in blocks {
+let part = v2.span()[at2..(at2 + n)];
+at2 += n;
+if behind and (at2 == 1) and (spot.kind != SpotsKind.open) {
+continue;
+}
+if spot.kind == SpotsKind.open {
+s.open.push((spot.ty, part.to_vec()));
+}
+if whole {
+let flat: Set = self.mix(&all(part));
+let _ = s.own.add(&flat);
+if spot.kind != SpotsKind.open {
+let _ = s.known.add(&flat);
+}
+}
+}
+}
+
+pub fn fill(&self, f: &SpotsFrame, s: &Supply, t: Ty) effects [alloc, trap] -> SetValue {
+var out: Vec[Set] = Vec[Set].new();
+for (spot, n) in self.blocks(f, t) {
+if spot.kind == SpotsKind.open {
+out.extend(self.open(f, s, spot.ty, n));
+} else {
+out.push(s.own.clone());
+}
+}
+return out;
+}
+
+pub fn open(&self, f: &SpotsFrame, s: &Supply, x: Ty, n: usize) effects [alloc, trap] -> SetValue {
+var out: Vec[Set] = self.passed(f, s, x, n);
+var flat: Set = Set.default();
+for from in f.made.of(x) {
+match from {
+From.known => {
+let _ = flat.add(&s.known);
+}
+From.open(y) if ((*y) == x) => {
+out = self.mingled(&out, self.c.spots(self.instance(f, x)).span(), fn (unused0: &Spot) -> bool {
+return true;
+});
+let _ = false;
+}
+From.open(y2) => {
+let _ = flat.add(&all(self.passed(f, s, *y2, self.c.count(self.instance(f, *y2))).span()));
+}
+From.any => {
+let _ = s.open.iter().fold(flat.add(&s.own), fn [&mut flat] (unused02: bool, p1: &(Ty, Vec[Set])) -> bool {
+let (_, v) = p1;
+return flat.add(&all(v.span()));
+});
+}
+}
+}
+if not flat.is_empty() {
+let flat2: Set = self.mix(&flat);
+for x2 in out.iter_mut() {
+{
+let _ = x2.add(&flat2);
+}
+}
+}
+return out;
+}
+
+pub fn mingled[F2: Fn(&Spot) effects [alloc, trap] -> bool](&self, v: &SetValue, spots: Span[Spot], which: F2) effects [alloc, trap] -> SetValue {
+var out: Vec[Set] = v.clone();
+for (k2, _) in spots.iter().enumerate().take(v.len()).filter(fn [&which] (x: &(usize, &Spot)) -> bool {
+return which(x.1);
+}) {
+let _ = out[k2].add(&self.mix(&self.c.exchanged(spots, v.span(), k2)));
+}
+return out;
+}
+
+pub fn passed(&self, f: &SpotsFrame, s: &Supply, x: Ty, n: usize) effects [alloc, trap] -> SetValue {
+var out: Vec[Set] = Vec[Set].filled(n, Set.default());
+for (_, v) in s.open.iter().filter(fn [x] (o: & &(Ty, Vec[Set])) -> bool {
+return o.0 == x;
+}) {
+let _ = set_join(&mut out, fit(v.clone(), n).span());
+}
+if (n > 1) and f.made.touches(x) {
+out = self.mingled(&out, self.c.spots(self.instance(f, x)).span(), fn (s2: &Spot) -> bool {
+return s2.behind;
+});
+}
+match &*self.c.cx.types.kind(x) {
+TyKind.proj(r, name2) => {
+let _ = set_join(&mut out, self.derived(f, s, r, name2.as_str(), n).span());
+}
+_ => {
+}
+}
+return out;
+}
+
+pub fn derived(&self, f: &SpotsFrame, s: &Supply, r: &TraitRef, name2: str, n: usize) effects [alloc, trap] -> SetValue {
+let cx = self.c.cx;
+let arg = fn [self, f] (a: &Arg) -> Arg {
+return a.ty().map(fn [self, f] (t: Ty) -> Arg {
+return Arg.ty(self.instance(f, t));
+}) orelse a.clone();
+};
+let used: TraitRef = TraitRef(def: r.def, args: r.args.iter().map(fn [&arg] (x: &Arg) -> Arg {
+return arg(x);
+}).collect[Vec[Arg]]());
+let given: Vec[(usize, SetValue)] = r.args.iter().enumerate().filter_map(fn [self, f, s] (p0: (usize, &Arg)) -> Option[(usize, Vec[Set])] {
+let (i, a2) = p0;
+return Option.some((i, self.fill_known(f, s, (a2.ty() orelse return Option.none))));
+}).collect[Vec[(usize, Vec[Set])]]();
+var every: Set = Set.default();
+for x2 in given.iter() {
+let (_, v) = x2;
+{
+let _ = every.add(&all(v.span()));
+}
+}
+let found: Option[Proof] = cx.prove(&used, self.c.known.env.span());
+match found {
+Option.some(Proof.impl_(i2, args)) => {
+var found2: Option[&DefId] = Option.none;
+label once loop {
+for x3 in cx.def(i2).members.iter() {
+let m = &x3;
+if (cx.def(*(*m)).name == name2) and (cx.def(*(*m)).kind == DefKind.assoc_type) {
+found2 = Option.some(x3);
+break once;
+}
+}
+break;
+}
+match found2 {
+Option.some(m2) => {
+let header2: Rc[Header] = cx.header(i2);
+let pattern = (header2.trait_ref.as_ref() orelse trap("an impl of a trait"));
+let inner: SpotsFrame = self.c.frame(i2, args);
+let field: Vec[(Ty, Vec[Set])] = Vec[(Ty, Vec[Set])].new();
+let field2: Set = s.known.clone();
+let field3: Set = s.own.clone();
+var t2: Supply = Supply(open: field, own: field3, known: field2);
+if not (self.writing and (not s.own.is_empty())) {
+let _ = t2.own.add(&self.mix(&every));
+}
+for (i3, v2) in &given {
+match pattern.args[*i3].ty() {
+Option.some(p) => {
+self.take(&inner, &mut t2, p, v2.span(), false, false);
+}
+_ => {
+}
+}
+}
+return fit(self.fill(&inner, &t2, cx.assoc_value(*m2)), n);
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+let _ = every.add(&s.known);
+return Vec[Set].filled(n, every);
+}
+
+pub fn fill_known(&self, f: &SpotsFrame, s: &Supply, t: Ty) effects [alloc, trap] -> SetValue {
+var out: Vec[Set] = Vec[Set].new();
+for (spot, n) in self.blocks(f, t) {
+out.extend((spot.kind == SpotsKind.open) ? self.passed(f, s, spot.ty, n) : Vec[Set].from([s.known.clone()]));
+}
+return out;
+}
+
+pub fn field(&self, d: DefId, args: Span[Arg], variant2: u32, i: u32, v: Span[Set]) effects [alloc, trap] -> SetValue {
+let cx = self.c.cx;
+let generics: Rc[Generics] = cx.generics(d);
+var s: Supply = Supply.default();
+var at2: usize = 0;
+if cx.is_ref_type(d) {
+s.own = v[0].clone();
+s.known = v[0].clone();
+at2 = 1;
+}
+for (k2, t) in self.c.lent(d, args) {
+let n: usize = self.c.count(t);
+var p: Ty;
+match param_arg(&cx.types, k2, &generics.params[k2]) {
+Arg.ty(p2) => {
+p = p2;
+}
+_ => {
+trap("internal error: entered unreachable code: {}");
+}
+}
+s.open.push((p, v[at2..(at2 + n)].to_vec()));
+at2 += n;
+}
+let f: SpotsFrame = SpotsFrame(generics: generics, args: args.to_vec(), made: Rc[Made].new(Made.default()));
+return self.fill(&f, &s, cx.variants(d)[usize.from(variant2)].fields[usize.from(i)].ty);
+}
+
+pub fn spread[F3: Fn(usize) effects [alloc, trap] -> bool](&self, from: Span[Spot], to: Span[Spot], known2: bool, may2: F3) effects [alloc, trap] -> Vec[(usize, usize)] {
+let holds2 = fn [to, self] (k2: usize, s: &Spot) -> bool {
+return match to[k2].kind {
+_ if to[k2].same(s) => true,
+SpotsKind.own => self.c.hides(to[k2].ty, s, &mut Vec[Ty].new()),
+SpotsKind.open => self.c.known.made.of(to[k2].ty).contains(&From.any),
+SpotsKind.shared | SpotsKind.exclusive => false,
+};
+};
+var out: Vec[(usize, usize)] = Vec[(usize, usize)].new();
+for (i, s2) in from.iter().enumerate() {
+let blind: bool = (not known2) and (s2.kind is SpotsKind.own | SpotsKind.open);
+let before: usize = out.len();
+out.extend((0_usize..to.len()).filter(fn [&may2, blind, &holds2, s2] (k3: &usize) -> bool {
+return may2(*k3) and (blind or holds2(*k3, s2));
+}).map(fn [i] (k4: usize) -> (usize, usize) {
+return (i, k4);
+}));
+if (out.len() == before) and (not known2) {
+out.extend((0_usize..to.len()).filter(fn [&may2] (k5: &usize) -> bool {
+return may2(*k5);
+}).map(fn [i] (k6: usize) -> (usize, usize) {
+return (i, k6);
+}));
+}
+}
+return out;
+}
+
+}
+
+impl LoansAccess {
+pub fn shown(self) -> static str {
+return match self {
+LoansAccess.read => "Read",
+LoansAccess.borrow => "Borrow",
+LoansAccess.borrow_exclusive => "BorrowExclusive",
+LoansAccess.write => "Write",
+LoansAccess.move => "Move",
+LoansAccess.drop => "Drop",
+LoansAccess.end => "End",
+};
+}
+
+}
+
+impl Loans {
+pub fn number(&mut self) effects [alloc, trap] {
+let m = self.c.mir;
+for (b, block) in m.blocks.iter().enumerate() {
+label loop_2 for (i, s) in block.stmts.iter().enumerate() {
+var value: (MirPlace, bool, bool);
+match &s.kind {
+MirStmtKind.assign(_, Rvalue.ref_(exclusive, p)) => {
+value = (p.clone(), *exclusive, false);
+}
+MirStmtKind.assign(_, Rvalue.address(p2)) => {
+value = (p2.clone(), false, false);
+}
+MirStmtKind.assign(_, Rvalue.reborrow(p3)) => {
+value = (self.content(p3), true, false);
+}
+MirStmtKind.watch(_, p4) => {
+value = (p4.clone(), false, true);
+}
+_ => {
+continue loop_2;
+}
+}
+let (place2, exclusive2, watch) = value;
+let _ = self.made.insert((u32.truncate(b), i), self.origins.len());
+self.origins.push(Origin.loan(self.loans.len()));
+self.loans.push(Loan(place: place2, exclusive: exclusive2, pos: s.pos, at: (u32.truncate(b), i), watch: watch, via: Set.default()));
+}
+match &block.term {
+Term.drop(p5, _) => {
+if not self.looks_at_borrows(p5.ty(m), &mut Vec[Ty].new()) {
+let _ = self.idle.insert(u32.truncate(b));
+}
+}
+_ => {
+}
+}
+}
+self.mixed = (0_usize..self.origins.len()).collect[Vec[usize]]();
+}
+
+pub fn content(&self, p: &MirPlace) effects [alloc, trap] -> MirPlace {
+let t: Ty = p.ty(self.c.mir);
+let inner: Ty = self.c.cx.types.plain(self.c.after(t, 0, &Proj.deref));
+return p.then(Proj.deref, inner);
+}
+
+pub fn start[F1: Fn(u32, bool) effects [alloc, trap] -> Origin](&mut self, t: Ty, make2: F1) effects [alloc, trap] -> SetValue {
+let spots: Rc[Vec[Spot]] = self.c.spots(t);
+var out: Vec[Set] = Vec[Set].new();
+for (k2, s) in spots.iter().enumerate() {
+let i: usize = self.origins.len();
+self.origins.push(make2(u32.truncate(k2), false));
+if s.kind == SpotsKind.open {
+self.origins.push(make2(u32.truncate(k2), true));
+self.mixed.extend([i + 1, i + 1]);
+} else {
+self.mixed.push(i);
+}
+out.push(Set.one(i));
+}
+return out;
+}
+
+pub fn spots(&self) effects [alloc, trap] -> Spots in self {
+return Spots(c: self.c, mixed: self.mixed.span(), writing: false);
+}
+
+pub fn looks_at_borrows(&self, t: Ty, seen2: &mut Vec[Ty]) effects [alloc, trap] -> bool {
+let c = self.c;
+if (c.count(t) == 0) or seen2.contains(&t) {
+return false;
+}
+seen2.push(t);
+match &*c.kind(t) {
+TyKind.tuple(e) => {
+return e.iter().any(fn [self, &mut seen2] (t2: &Ty) -> bool {
+return self.looks_at_borrows(*t2, seen2);
+});
+}
+TyKind.array(e2, _) => {
+return self.looks_at_borrows(*e2, seen2);
+}
+TyKind.closure(k2, args) => {
+let captures: Vec[Ty] = c.cx.closures.borrow()[usize.from(*k2)].captures.clone();
+return captures.iter().any(fn [self, c, args, &mut seen2] (t3: &Ty) -> bool {
+return self.looks_at_borrows(c.cx.types.subst(*t3, args.span()), seen2);
+});
+}
+TyKind.adt(d, args2) => {
+match c.implements_drop(t) {
+Option.some(i) => {
+let bounded = fn [c, i, self] (k3: usize) -> bool {
+return c.cx.preds(i).iter().any(fn [self, k3, c] (p: &Pred) -> bool {
+return match p {
+Pred.trait_(r) => self.is_param(r, k3) and (not c.cx.def(r.def).members.is_empty()),
+Pred.call(_, _, _) => true,
+Pred.ref_(_) | Pred.equal(_, _, _) => false,
+};
+});
+};
+let g: Rc[Generics] = c.cx.generics(*d);
+var lent2 = args2.iter().enumerate().filter_map(fn (p0: (usize, &Arg)) -> Option[(usize, Ty)] {
+let (k4, a) = p0;
+return Option.some((k4, (a.ty() orelse return Option.none)));
+}).filter(fn [&g, c] (p02: &(usize, Ty)) -> bool {
+let (k5, t4) = p02;
+return g.params[*k5].reference and (c.count(*t4) > 0);
+});
+return c.cx.is_ref_type(*d) or lent2.any(fn [&bounded, self, &mut seen2] (p03: (usize, Ty)) -> bool {
+let (k6, t5) = p03;
+return bounded(k6) or self.looks_at_borrows(t5, seen2);
+});
+}
+_ => {
+}
+}
+return (0_u32..u32.truncate(c.cx.variants(*d).len())).any(fn [c, d, args2, self, &mut seen2] (v: u32) -> bool {
+return c.cx.fields(*d, v, args2.span()).iter().any(fn [c, self, &mut seen2] (f: &Field) -> bool {
+return c.layouts.needs_drop(f.ty) and self.looks_at_borrows(f.ty, seen2);
+});
+});
+}
+TyKind.param(_, _) | TyKind.proj(_, _) => {
+return true;
+}
+_ => {
+return false;
+}
+}
+}
+
+pub fn is_param(&self, r: &TraitRef, k2: usize) effects [alloc, trap] -> bool {
+var fits2: bool = false;
+match r.args.first() {
+Option.some(Arg.ty(t)) => {
+var fits3: bool = false;
+match &*self.c.cx.types.kind(*t) {
+TyKind.param(i, _) => {
+fits3 = usize.from(*i) == k2;
+}
+_ => {
+}
+}
+fits2 = fits3;
+}
+_ => {
+}
+}
+return fits2;
+}
+
+pub fn key(&self, p: &MirPlace) effects [alloc, trap] -> (Key, usize) {
+if self.c.known.closure.is_some() and (p.local == 1) {
+let k2: usize = ((p.steps.first() is Option.some((Proj.deref, _))) ? 1 : 0);
+match p.steps.get(k2) {
+Option.some((Proj.field(i), _)) => {
+return (u32.truncate(self.c.mir.locals.len()) + (*i), k2 + 1_usize);
+}
+_ => {
+}
+}
+}
+return (p.local, 0_usize);
+}
+
+pub fn key_type(&self, key2: Key) effects [alloc, trap] -> Ty {
+let locals = &self.c.mir.locals;
+return match self.c.known.closure {
+Option.some(k2) if (usize.from(key2) >= locals.len()) => self.c.cx.closures.borrow()[usize.from(k2)].captures[usize.from(key2) - locals.len()],
+_ => locals[usize.from(key2)].ty,
+};
+}
+
+pub fn mentions[F1: FnMut(Key, bool) effects [alloc, trap]](&self, s: &MirStmtKind, f: &mut F1) effects [alloc, trap] {
+match s {
+MirStmtKind.assign(to, r) => {
+for x in Mir.reads(r).into_iter() {
+operand_3(x, f, self);
+}
+match r {
+Rvalue.ref_(_, p) | Rvalue.reborrow(p) | Rvalue.address(p) | Rvalue.variant(p) => {
+place_2(p, f, self);
+}
+_ => {
+}
+}
+if to.steps.is_empty() {
+f(to.local, false);
+} else if self.c.steps(to).any(fn [self] (p0: (Ty, &Proj)) -> bool {
+let (t, s2) = p0;
+return self.c.through(t, s2).is_some();
+}) {
+place_2(to, f, self);
+}
+}
+MirStmtKind.watch(l, _) => {
+f(*l, false);
+}
+other => {
+for x2 in other.operands().into_iter() {
+operand_3(x2, f, self);
+}
+}
+}
+}
+
+pub fn mentions_at_end[F1: FnMut(Key, bool) effects [alloc, trap]](&self, b: Bb, f: &mut F1) effects [alloc, trap] {
+let m = self.c.mir;
+match &m.blocks[usize.from(b)].term {
+Term.switch(o, _, _) | Term.trap_(Trap.message(o)) => {
+use_of_4(o, f, self);
+}
+Term.call(c) => {
+for x in c.args.iter() {
+use_of_4(x, f, self);
+}
+match &c.callee {
+MirCallee.pointer(o2, _) | MirCallee.callable(o2, _) => {
+use_of_4(o2, f, self);
+}
+_ => {
+}
+}
+if c.dest.steps.is_empty() {
+f(c.dest.local, false);
+} else {
+use_of_4(&Operand.copy(c.dest.clone()), f, self);
+}
+}
+Term.drop(p, _) if (not self.idle.contains(&b)) => {
+use_of_4(&Operand.copy(p.clone()), f, self);
+}
+Term.return_ => {
+f(0, true);
+}
+Term.fail_ => {
+f((m.error orelse trap("it can fail")), true);
+}
+_ => {
+
+}
+}
+}
+
+pub fn live(&mut self) effects [alloc, trap] {
+let m = self.c.mir;
+let n: usize = m.blocks.len();
+var uses2: Vec[Set] = Vec[Set].filled(n, Set.default());
+var gives: Vec[Set] = Vec[Set].filled(n, Set.default());
+for b in 0_usize..n {
+let (u, g) = (&mut uses2[b], &mut gives[b]);
+var list2: Vec[(u32, bool)] = Vec[(u32, bool)].new();
+for s in &m.blocks[b].stmts {
+self.mentions(&s.kind, &mut fn [&mut list2] (l: u32, used: bool) {
+list2.push((l, used));
+});
+note_5(&mut list2, &mut *g, &mut *u);
+}
+self.mentions_at_end(u32.truncate(b), &mut fn [&mut list2] (l2: u32, used2: bool) {
+list2.push((l2, used2));
+});
+note_5(&mut list2, &mut *g, &mut *u);
+}
+var before: Vec[Vec[usize]] = Vec[Vec[usize]].filled(n, Vec[usize].new());
+for (b2, block) in m.blocks.iter().enumerate() {
+for x in block.term.successors().into_iter() {
+before[usize.from(x)].push(b2);
+}
+}
+var needed2: Vec[Set] = uses2.clone();
+var work: VecDeque[usize] = (0_usize..n).rev().collect[VecDeque[usize]]();
+loop {
+match work.pop_front() {
+Option.some(b3) => {
+var out: Set = Set.default();
+for s2 in m.blocks[b3].term.successors() {
+let _ = out.add(&needed2[usize.from(s2)]);
+}
+for x2 in gives[b3].iter() {
+out.remove(x2);
+}
+if needed2[b3].add(&out) {
+for p in &before[b3] {
+if not work.contains(p) {
+work.push_back(*p);
+}
+}
+}
+}
+_ => {
+break;
+}
+}
+}
+self.needed = needed2;
+}
+
+pub fn needs(&self, b: Bb) effects [alloc, trap] -> Vec[Set] {
+let block = &self.c.mir.blocks[usize.from(b)];
+var now: Set = Set.default();
+for s in block.term.successors() {
+let _ = now.add(&self.needed[usize.from(s)]);
+}
+let n: usize = block.stmts.len();
+var out: Vec[Set] = Vec[Set].filled(n + 1, Set.default());
+for i in (0_usize..=n).rev() {
+var list2: Vec[(u32, bool)] = Vec[(u32, bool)].new();
+var note = fn [&mut list2] (l: Key, used: bool) {
+list2.push((l, used));
+};
+if i == n {
+self.mentions_at_end(b, &mut note);
+} else {
+self.mentions(&block.stmts[i].kind, &mut note);
+}
+for (l2, used2) in &list2 {
+if not (*used2) {
+now.remove(usize.from(*l2));
+}
+}
+for (l3, used3) in list2 {
+if used3 {
+now.insert(usize.from(l3));
+}
+}
+out[i] = now.clone();
+}
+return out;
+}
+
+pub fn solve(&mut self) effects [alloc, trap] {
+let m = self.c.mir;
+var at2: Vec[Option[LoansState]] = Vec[Option[BTreeMap[u32, Vec[Set]]]].filled(m.blocks.len(), Option.none);
+at2[0] = Option.some(self.first());
+var work: VecDeque[Bb] = VecDeque[u32].from([0_u32]);
+loop {
+match work.pop_front() {
+Option.some(b) => {
+var state: BTreeMap[u32, Vec[Set]] = (at2[usize.from(b)].clone() orelse trap("reached"));
+for i in 0_usize..m.blocks[usize.from(b)].stmts.len() {
+self.stmt(&mut state, b, i, Option.none);
+}
+for (to, next) in self.term(&mut state, b, Option.none) {
+let needed2 = &self.needed[usize.from(to)];
+let next2 = next.into_iter().filter(fn [needed2] (p0: &(u32, Vec[Set])) -> bool {
+let (l, _) = p0;
+return needed2.has(usize.from(*l));
+});
+var changed: bool;
+match &mut at2[usize.from(to)] {
+Option.some(known2) => {
+var changed2: bool = false;
+for (l2, v) in next2 {
+let also: bool = set_join(known2.entry(l2).or_default(), v.span());
+changed2 = changed2 or also;
+}
+changed = changed2;
+}
+empty => {
+*empty = Option.some(next2.collect[BTreeMap[u32, Vec[Set]]]());
+changed = true;
+}
+}
+if changed and (not work.contains(&to)) {
+work.push_back(to);
+}
+}
+}
+_ => {
+break;
+}
+}
+}
+self.speaks = true;
+for (b2, state2) in at2.into_iter().enumerate() {
+var state3: BTreeMap[u32, Vec[Set]] = state2 orelse {
+continue;
+};
+let needs: Vec[Set] = self.needs(u32.truncate(b2));
+for (i2, live) in needs.windows(2).enumerate() {
+self.stmt(&mut state3, u32.truncate(b2), i2, Option.some(live));
+}
+let _ = self.term(&mut state3, u32.truncate(b2), Option.some((needs.last() orelse trap("one for the end"))));
+}
+}
+
+pub fn first(&mut self) effects [alloc, trap] -> LoansState {
+let c = self.c;
+let m = c.mir;
+var state: BTreeMap[u32, Vec[Set]] = BTreeMap[u32, Vec[Set]].new();
+let shift: u32 = (c.known.closure.is_some() ? 1 : 0);
+match c.known.closure {
+Option.some(k2) => {
+let env: Ty = m.locals[1].ty;
+if (&*c.kind(env)) is TyKind.ref_(_) | TyKind.ref_mut(_) {
+let own: usize = self.origins.len();
+self.origins.push(Origin.param(0, 0, false));
+self.mixed.push(own);
+let _ = state.insert(1, Vec[Set].from([Set.one(own)]));
+}
+let captures: Vec[Ty] = c.cx.closures.borrow()[usize.from(k2)].captures.clone();
+for (i, t) in captures.iter().enumerate() {
+let v: Vec[Set] = self.start(*t, fn [i] (k3: u32, mixed2: bool) -> Origin {
+return Origin.capture(u32.truncate(i), k3, mixed2);
+});
+if not v.is_empty() {
+let _ = state.insert(u32.truncate(m.locals.len()) + u32.truncate(i), v);
+}
+}
+}
+_ => {
+}
+}
+var values: Vec[Vec[Set]] = Vec[Vec[Set]].new();
+for (i2, t2) in c.known.params.iter().enumerate() {
+let v2: Vec[Set] = self.start(*t2, fn [i2, shift] (k4: u32, mixed3: bool) -> Origin {
+return Origin.param(u32.truncate(i2) + shift, k4, mixed3);
+});
+if not v2.is_empty() {
+let _ = state.insert((u32.truncate(i2) + 1) + shift, v2.clone());
+}
+values.push(v2);
+}
+let n: usize = c.count(m.locals[0].ty);
+self.contracts = c.signatures().iter().map(fn [&self, &values, n] (p0: &(CallsSignature, Option[DefId])) -> Contract {
+let (s, of) = p0;
+return self.spots().contract(s, *of, values.span(), n);
+}).collect[Vec[Contract]]();
+return state;
+}
+
+pub fn route(&self, p: &MirPlace) effects [alloc, trap] -> Rc[Route] {
+match self.routes.borrow().get(p) {
+Option.some(r) => {
+return r.clone();
+}
+_ => {
+}
+}
+let (key2, skip) = self.key(p);
+var out: Route = self.follow(self.key_type(key2), p.steps.span()[skip..p.steps.len()]);
+out.key = key2;
+for x in out.through.iter_mut() {
+x.0 += skip;
+}
+match p.steps.first().filter(fn [skip] (unused0: & &(Proj, Ty)) -> bool {
+return skip > 0;
+}) {
+Option.some((step2, _)) if step2 is Proj.deref => {
+out.through.insert(0, (0_usize, (self.c.through(self.c.mir.locals[1].ty, step2) orelse trap("a borrow")), Option.none));
+}
+_ => {
+}
+}
+let out2: Rc[Route] = Rc[Route].new(out);
+let _ = self.routes.borrow_mut().insert(p.clone(), out2.clone());
+return out2;
+}
+
+pub fn follow(&self, t: Ty, steps: Span[(Proj, Ty)]) effects [alloc, trap] -> Route {
+let c = self.c;
+let reads: Spots = self.spots();
+let rest: Spots = self.spots();
+let writes: Spots = Spots(c: rest.c, mixed: rest.mixed, writing: true);
+var out: Route = Route.default();
+var read2: SetValue = (0_usize..c.count(t)).map(fn (x: usize) -> Set {
+return Set.one(x);
+}).collect[Vec[Set]]();
+var write: Vec[Set] = read2.clone();
+var variant2: u32 = 0;
+var before: Ty = t;
+for (i, (step2, next)) in steps.iter().enumerate() {
+let last: Ty = core.mem.replace(&mut before, *next);
+match step2 {
+Proj.variant(v) => {
+variant2 = *v;
+continue;
+}
+_ => {
+}
+}
+let how: Option[Through] = c.through(last, step2);
+let take = fn (v2: &mut SetValue) -> Set {
+return v2.is_empty() ? Set.default() : v2.remove(0);
+};
+match how {
+Option.some(Through.shared | Through.exclusive) => {
+let _ = take(&mut write);
+out.through.push((i, (how orelse trap("matched")), Option.some(take(&mut read2))));
+}
+Option.some(Through.raw) => {
+read2.clear();
+write.clear();
+out.through.push((i, Through.raw, Option.some(Set.default())));
+}
+Option.some(Through.owned) | Option.none => {
+if how.is_some() {
+out.through.push((i, Through.owned, Option.some(Set.default())));
+}
+let parts2 = fn [c] (types: Span[Ty]) -> Option[Range[usize]] {
+let counts: Vec[usize] = types.iter().map(fn [c] (t2: &Ty) -> usize {
+return c.count(*t2);
+}).collect[Vec[usize]]();
+let all2: usize = counts.iter().sum[usize]();
+return counts.last().map(fn [all2] (n: &usize) -> Range[usize] {
+return (all2 - (*n))..all2;
+});
+};
+var part: Option[Range[usize]];
+match (&*c.kind(last), step2) {
+(TyKind.adt(d, args), Proj.deref) => {
+let own: usize = (c.cx.is_ref_type(*d) ? 1 : 0);
+let lent2: bool = c.cx.generics(*d).params[0].reference;
+part = args[0].ty().filter(fn [lent2] (unused0: &Ty) -> bool {
+return lent2;
+}).map(fn [own, c] (t3: Ty) -> Range[usize] {
+return own..(own + c.count(t3));
+});
+}
+(TyKind.tuple(e), Proj.field(k2)) => {
+part = parts2(e.span()[0..(usize.from(*k2) + 1)]);
+}
+(TyKind.closure(x2, args2), Proj.field(k3)) => {
+let captures: Vec[Ty] = c.cx.closures.borrow()[usize.from(*x2)].captures.clone();
+part = parts2(captures.span()[0..(usize.from(*k3) + 1)].iter().map(fn [c, args2] (t4: &Ty) -> Ty {
+return c.cx.types.subst(*t4, args2.span());
+}).collect[Vec[Ty]]().span());
+}
+(TyKind.adt(d2, args3), Proj.field(k4)) => {
+if not read2.is_empty() {
+read2 = reads.field(*d2, args3.span(), variant2, *k4, read2.span());
+write = writes.field(*d2, args3.span(), variant2, *k4, write.span());
+}
+part = Option.some(0_usize..read2.len());
+}
+_ => {
+part = Option.some(0_usize..read2.len());
+}
+}
+let cut = fn [&part] (v3: &SetValue) -> Vec[Set] {
+var got: Option[Span[Set]];
+match part.clone() {
+Option.some(x3) => {
+got = support.part(v3.span(), x3);
+}
+Option.none => {
+got = Option.none;
+}
+}
+return got.map(fn (x4: Span[Set]) -> Vec[Set] {
+return x4.to_vec();
+}).unwrap_or_default();
+};
+let (part2, part3): (Vec[Set], Vec[Set]) = (cut(&read2), cut(&write));
+read2 = part2;
+write = part3;
+}
+}
+let n2: usize = c.count(c.after(last, variant2, step2));
+variant2 = 0;
+let (part4, part5): (Vec[Set], Vec[Set]) = (fit(read2, n2), fit(write, n2));
+read2 = part4;
+write = part5;
+}
+out.read = read2;
+out.write = write;
+return out;
+}
+
+pub fn walk(&self, state: &LoansState, p: &MirPlace) effects [alloc, trap] -> LoansWalk {
+let r: Rc[Route] = self.route(p);
+let none: Vec[Set] = Vec[Set].new();
+let v = state.get(&r.key) orelse (&none);
+let of = fn [v] (spots: &Set) -> Set {
+var out: Set = Set.default();
+for x in spots.iter() {
+match v.get(x) {
+Option.some(x2) => {
+{
+let _ = out.add(x2);
+}
+}
+Option.none => {
+}
+}
+}
+return out;
+};
+let through = r.through.iter().map(fn [state, &of] (p0: &(usize, Through, Option[Set])) -> (usize, Through, Set) {
+let (i, how, spots2) = p0;
+var got: Set;
+match spots2.as_ref() {
+Option.some(x3) => {
+got = of(x3);
+}
+Option.none => {
+got = state.get(&1).map(fn (own: &Vec[Set]) -> Set {
+return all(own.span());
+}).unwrap_or_default();
+}
+}
+let set: Set = got;
+return (*i, *how, set);
+});
+let whole: bool = p.steps.len() == self.key(p).1;
+return LoansWalk(through: through.collect[Vec[(usize, Through, Set)]](), value: whole ? v.clone() : r.read.iter().map(fn [&of] (x4: &Set) -> Set {
+return of(x4);
+}).collect[Vec[Set]]());
+}
+
+pub fn operand(&self, state: &LoansState, o: &Operand) effects [alloc, trap] -> SetValue {
+return match o {
+Operand.copy(p) | Operand.move(p) => self.walk(state, p).value,
+Operand.const_(_, _) => Vec[Set].new(),
+};
+}
+
+pub fn type_of(&self, o: &Operand) effects [alloc, trap] -> Ty {
+return match o {
+Operand.copy(p) | Operand.move(p) => p.ty(self.c.mir),
+Operand.const_(_, t) => *t,
+};
+}
+
+pub fn borrowed(&mut self, state: &LoansState, p: &MirPlace, own: usize) effects [alloc, trap] -> SetValue {
+let w: LoansWalk = self.walk(state, p);
+let nothing: bool = (&*self.c.kind(p.ty(self.c.mir))) is TyKind.array(_, Const.value(0));
+var first: Set = nothing ? Set.default() : Set.one(own);
+label loop_ for (_, how, s) in w.through.iter().rev() {
+match how {
+Through.owned => {
+
+}
+Through.raw => {
+break loop_;
+}
+Through.shared => {
+let _ = first.add(s);
+break loop_;
+}
+Through.exclusive => {
+let _ = first.add(s);
+}
+}
+}
+match self.origins[own] {
+Origin.loan(l) => {
+let _ = self.loans[l].via.add(&first);
+}
+_ => {
+}
+}
+let n: usize = self.c.count(p.ty(self.c.mir));
+if n == 0 {
+let _ = first.add(&all(w.value.span()));
+}
+var out: Vec[Set] = Vec[Set].from([first]);
+out.extend(fit(w.value, n));
+return out;
+}
+
+pub fn stmt(&mut self, state: &mut LoansState, b: Bb, i: usize, live: Option[Span[Set]]) effects [alloc, trap] {
+let m = self.c.mir;
+let s = &m.blocks[usize.from(b)].stmts[i];
+let at2: (u32, usize) = (b, i);
+match live {
+Option.some(live2) => {
+self.accesses(&*state, live2, s, at2);
+}
+_ => {
+}
+}
+match &s.kind {
+MirStmtKind.assign(to, r) => {
+let own: Option[usize] = self.made.get(&at2).copied();
+var v: Vec[Set];
+match r {
+Rvalue.ref_(_, p) | Rvalue.address(p) => {
+v = self.borrowed(&*state, p, (own orelse trap("numbered")));
+}
+Rvalue.reborrow(p2) => {
+v = self.borrowed(&*state, &self.content(p2), (own orelse trap("numbered")));
+}
+Rvalue.dyn_(o, _) => {
+var v2: Vec[Set] = self.operand(&*state, o);
+let rest: Vec[Set] = v2.is_empty() ? Vec[Set].new() : v2.split_off(1);
+v2.extend(((not rest.is_empty()) ? Option.some(all(rest.span())) : Option.none).into_iter());
+v = v2;
+}
+Rvalue.use_(o2) | Rvalue.convert(_, o2) | Rvalue.callable(o2, _) | Rvalue.view_ptr(o2) | Rvalue.view(o2, _) | Rvalue.offset(o2, _) => {
+v = self.operand(&*state, o2);
+}
+Rvalue.new(variant2, parts2) => {
+v = self.together(&*state, to.ty(m), *variant2, parts2.span());
+}
+Rvalue.array(parts3) => {
+v = self.elements(&*state, parts3.span());
+}
+Rvalue.repeat(o3, _) => {
+v = self.operand(&*state, o3);
+}
+_ => {
+v = Vec[Set].new();
+}
+}
+match (r, &*self.c.kind(to.ty(m))) {
+(Rvalue.new(_, parts4), TyKind.closure(k2, _)) => {
+self.capture(state, *k2, parts4.span(), s.pos);
+}
+_ => {
+}
+}
+for x in Mir.reads(r).into_iter() {
+self.leave(state, x);
+}
+self.assign(state, to, v, s.pos);
+match live {
+Option.some(live3) => {
+self.access(&*state, &live3[1], to, LoansAccess.write, s.pos, at2);
+}
+_ => {
+}
+}
+}
+MirStmtKind.watch(l, _) => {
+let own2: usize = *(self.made.get(&at2) orelse trap("no such key"));
+let _ = state.insert(*l, Vec[Set].from([Set.one(own2)]));
+}
+MirStmtKind.end(l2) => {
+let _ = state.remove(l2);
+}
+_ => {
+
+}
+}
+}
+
+pub fn leave(&self, state: &mut LoansState, o: &Operand) effects [alloc, trap] {
+match o {
+Operand.move(p) => {
+let (key2, skip) = self.key(p);
+if p.steps.len() == skip {
+let _ = state.remove(&key2);
+}
+}
+_ => {
+}
+}
+}
+
+pub fn together(&self, state: &LoansState, t: Ty, variant2: u32, parts2: Span[(u32, Operand)]) effects [alloc, trap] -> SetValue {
+let c = self.c;
+var out: Vec[Set] = Vec[Set].filled(c.count(t), Set.default());
+for (k2, o) in parts2 {
+let v: Vec[Set] = self.operand(state, o);
+if v.iter().all(fn (x: &Set) -> bool {
+return x.is_empty();
+}) {
+continue;
+}
+let ty2: Ty = c.after(t, variant2, &Proj.field(*k2));
+if c.count(ty2) == 0 {
+out.resize(out.len().max(1), Set.default());
+let _ = out[0].add(&all(v.span()));
+continue;
+}
+self.lift(t, [(Proj.variant(variant2), t), (Proj.field(*k2), ty2)].span(), fit(v, c.count(ty2)).span(), &mut out);
+}
+return out;
+}
+
+pub fn elements(&self, state: &LoansState, parts2: Span[Operand]) effects [alloc, trap] -> SetValue {
+var out: Vec[Set] = Vec[Set].new();
+for x in parts2.iter() {
+{
+let _ = set_join(&mut out, self.operand(state, x).span());
+}
+}
+return out;
+}
+
+pub fn lift(&self, t: Ty, steps: Span[(Proj, Ty)], v: Span[Set], whole: &mut SetValue) effects [alloc, trap] {
+for (set, spots) in v.iter().zip(self.follow(t, steps).write.iter()) {
+for k2 in spots.iter() {
+match whole.get_mut(k2) {
+Option.some(x) => {
+let _ = x.add(set);
+}
+_ => {
+}
+}
+}
+}
+}
+
+pub fn term(&mut self, state: &mut LoansState, b: Bb, live: Option[&Set]) effects [alloc, trap] -> Vec[(Bb, LoansState)] {
+let m = self.c.mir;
+let block = &m.blocks[usize.from(b)];
+match live {
+Option.some(live2) => {
+self.accesses_at_end(&*state, live2, b);
+}
+_ => {
+}
+}
+match &block.term {
+Term.drop(p, _) => {
+self.leave(state, &Operand.move(p.clone()));
+}
+_ => {
+}
+}
+var call2: &Box[Call];
+match &block.term {
+Term.call(call3) => {
+call2 = call3;
+}
+_ => {
+return block.term.successors().into_iter().map(fn [&state] (s: u32) -> (u32, BTreeMap[u32, Vec[Set]]) {
+return (s, state.clone());
+}).collect[Vec[(u32, BTreeMap[u32, Vec[Set]])]]();
+}
+}
+let result: Vec[Set] = self.call(state, &**call2, block.pos);
+for x in call2.args.iter() {
+self.leave(state, x);
+}
+var got: Option[(u32, &MirPlace, Vec[Set])];
+match call2.next {
+Option.some(x2) => {
+got = Option.some((x2, &call2.dest, result));
+}
+Option.none => {
+got = Option.none;
+}
+}
+let ways = got.into_iter().chain(call2.fail_.as_ref().map(fn (p0: &(MirPlace, u32)) -> (u32, &MirPlace, Vec[Set]) {
+let (p2, b2) = p0;
+return (*b2, p2, Vec[Set].new());
+}).into_iter());
+var out: Vec[(u32, BTreeMap[u32, Vec[Set]])] = Vec[(u32, BTreeMap[u32, Vec[Set]])].new();
+for (next, to, value) in ways {
+var after2: BTreeMap[u32, Vec[Set]] = state.clone();
+self.assign(&mut after2, to, value, block.pos);
+if live.is_some() {
+let live3: Set = self.needed[usize.from(next)].clone();
+self.access(&after2, &live3, to, LoansAccess.write, block.pos, (b, block.stmts.len()));
+}
+out.push((next, after2));
+}
+return out;
+}
+
+pub fn assign(&mut self, state: &mut LoansState, to: &MirPlace, v_: SetValue, pos: Pos) effects [alloc, trap] {
+var v: SetValue = v_;
+let c = self.c;
+if not to.steps.iter().any(fn (s: &(Proj, Ty)) -> bool {
+return s.0 is Proj.index(_);
+}) {
+let origins = &self.origins;
+let loans = &self.loans;
+let old: Vec[usize] = (0_usize..self.origins.len()).filter(fn [origins, loans, to, c] (i: &usize) -> bool {
+match origins[*i] {
+Origin.loan(l) => {
+let p = &loans[l].place;
+var holds2: bool = ((p.local == to.local) and (p.steps.len() > to.steps.len())) and (p.steps.span()[0..to.steps.len()] == to.steps.span());
+if holds2 {
+var value: bool;
+{
+var rest = c.steps(p).skip(to.steps.len());
+value = rest.any(fn [c] (p0: (Ty, &Proj)) -> bool {
+let (t, s2) = p0;
+return c.through(t, s2) is Option.some(Through.shared | Through.exclusive);
+});
+}
+holds2 = value;
+}
+return holds2;
+}
+_ => {
+return false;
+}
+}
+}).collect[Vec[usize]]();
+if not old.is_empty() {
+for value2 in state.values_mut().chain([&mut v].into_iter()) {
+for x in value2.iter_mut() {
+for x2 in old.iter() {
+x.remove(*x2);
+}
+}
+}
+}
+}
+let n: usize = c.count(to.ty(c.mir));
+if to.steps.is_empty() {
+let decl = &c.mir.locals[usize.from(to.local)];
+let v2: Vec[Set] = (((n == 0) and decl.name.is_none()) and (to.local != 0)) ? v : fit(v, n);
+if to.local == 0 {
+self.result(&v2, pos);
+}
+if v2.iter().all(fn (x3: &Set) -> bool {
+return x3.is_empty();
+}) {
+let _ = state.remove(&to.local);
+} else {
+let _ = state.insert(to.local, v2);
+}
+return;
+}
+if self.is_static(to, v.span(), pos) {
+return;
+}
+let v3: Vec[Set] = fit(v, n);
+if v3.iter().all(fn (x4: &Set) -> bool {
+return x4.is_empty();
+}) {
+return;
+}
+label loop_ for (at2, how, set) in self.walk(&*state, to).through.iter().rev() {
+match how {
+Through.owned => {
+
+}
+Through.shared | Through.raw => {
+break loop_;
+}
+Through.exclusive => {
+let t2: Ty = c.cx.types.plain(to.steps[*at2].1);
+var whole: Vec[Set] = Vec[Set].filled(c.count(t2), Set.default());
+self.lift(t2, to.steps.span()[((*at2) + 1)..to.steps.len()], v3.span(), &mut whole);
+let pointer: MirPlace = MirPlace(local: to.local, steps: to.steps.span()[0..(*at2)].to_vec());
+self.store(state, &pointer, set, &Item(ty: Option.some(t2), spots: c.spots(t2), value: whole, given: false), true, pos);
+}
+}
+}
+if to.local == 0 {
+let t3: Ty = c.mir.locals[0].ty;
+var whole2: Vec[Set] = Vec[Set].filled(c.count(t3), Set.default());
+self.lift(t3, to.steps.span(), v3.span(), &mut whole2);
+self.result(&whole2, pos);
+}
+let route: Rc[Route] = self.route(to);
+self.change(state, route.key, v3.iter().zip(route.write.iter()).collect[Vec[(&Set, &Set)]]());
+}
+
+pub fn change(&self, state: &mut LoansState, key2: Key, new: Vec[(&Set, &Set)]) effects [alloc, trap] {
+let n: usize = self.c.count(self.key_type(key2));
+if n == 0 {
+return;
+}
+let v = state.entry(key2).or_default();
+*v = fit(core.mem.replace(v, Vec[Set].new()), n);
+for (set, spots) in new.into_iter() {
+for x in spots.iter() {
+{
+let _ = v[x].add(set);
+}
+}
+}
+}
+
+pub fn store(&mut self, state: &mut LoansState, pointer: &MirPlace, into: &Set, item: &Item, known2: bool, pos: Pos) effects [alloc, trap] {
+label loop_ for e in into.iter().collect[Vec[usize]]() {
+match self.origins[e].clone() {
+Origin.loan(l) if (not self.loans[l].exclusive) => {
+
+}
+Origin.loan(l2) => {
+let place2: MirPlace = self.loans[l2].place.clone();
+let leads = fn [item, &self, l2] (x: &usize) -> bool {
+return item.given and self.leads_to(*x, l2, &mut Vec[usize].new());
+};
+let value: SetValue = item.value.iter().map(fn [&leads] (s: &Set) -> Set {
+return s.iter().filter(fn [leads] (x2: &usize) -> bool {
+return not leads(x2);
+}).collect[Set]();
+}).collect[Vec[Set]]();
+if self.is_static(&place2, value.span(), pos) {
+continue loop_;
+}
+let t: Ty = self.c.cx.types.plain(place2.ty(self.c.mir));
+let route: Rc[Route] = self.route(&place2);
+let pairs: Vec[(usize, usize)] = self.pairs(item, t);
+let spots: Rc[Vec[Spot]] = self.c.spots(t);
+let new: Vec[(Set, usize)] = pairs.iter().map(fn [&spots, &value, &self, &place2, known2] (p0: &(usize, usize)) -> (Set, usize) {
+let (from, to) = p0;
+let open: Option[Ty] = spots.get(*to).filter(fn (s2: & &Spot) -> bool {
+return s2.kind == SpotsKind.open;
+}).map(fn (s3: &Spot) -> Ty {
+return s3.ty;
+});
+return (value[*from].iter().filter(fn [&self, open, place2, known2] (x3: &usize) -> bool {
+return not self.is_shut_for(open, *x3, place2.local.wrapping_sub(1), known2);
+}).collect[Set](), *to);
+}).collect[Vec[(Set, usize)]]();
+var list2: Vec[(&Set, &Set)] = Vec.new();
+for x4 in new.iter() {
+let (set, to2) = x4;
+var result: Option[(&Set, &Set)];
+label once2 loop {
+result = Option.some((set, (route.write.get(*to2) orelse { result = Option.none; break once2; })));
+break;
+}
+match result {
+Option.some(x5) => {
+list2.push(x5);
+}
+Option.none => {
+}
+}
+}
+self.change(state, route.key, list2);
+}
+Origin.param(i, k2, _) => {
+self.allowed(i, usize.from(k2), pointer, item, known2, pos);
+}
+Origin.capture(i2, k3, _) => {
+self.captured(i2, usize.from(k3), pointer, item, known2, pos);
+}
+}
+}
+}
+
+pub fn is_static(&mut self, place2: &MirPlace, value: Span[Set], pos: Pos) effects [alloc, trap] -> bool {
+let c = self.c;
+let decl = &c.mir.locals[usize.from(place2.local)];
+let within = fn [&self, place2, decl, c] () -> bool {
+let r: Rc[Route] = self.route(place2);
+var seen2: bool = decl.name.is_some();
+for (_, how, spots) in &r.through {
+match how {
+Through.raw => {
+return false;
+}
+Through.owned => {
+
+}
+Through.shared | Through.exclusive if spots.as_ref().is_some_and(fn (x: &Set) -> bool {
+return x.is_empty();
+}) => {
+return seen2;
+}
+Through.shared | Through.exclusive => {
+seen2 = true;
+}
+}
+}
+return (seen2 and (c.count(place2.ty(c.mir)) > 0)) and r.read.iter().all(fn (x2: &Set) -> bool {
+return x2.is_empty();
+});
+};
+if (not decl.lasts) and (not within()) {
+return false;
+}
+let x3: usize = all(value).iter().next() orelse {
+return true;
+};
+if self.speaks and self.reported.insert((usize.MAX, pos)) {
+let what: String = match &self.origins[x3] {
+Origin.loan(l) => String.format(f"a borrow of {c.quoted(&self.loans[*l].place)}, made at {c.at(self.loans[*l].pos)}"),
+Origin.param(i, spot, _) => String.format(f"something that borrows from `{self.source_name(*i, *spot).0}`"),
+Origin.capture(_, _, _) => String.from("something that this closure has captured"),
+};
+let hint = "what is stored behind a `static` value has to be `static` as well, because the value may be used for as long as the program runs";
+c.report("MEM-24", pos, String.format(f"this stores {what}, in {c.quoted(place2)}, which belongs to a `static` value"), Option.some(String.from(hint)));
+}
+return true;
+}
+
+pub fn leads_to(&self, x: usize, l: usize, seen2: &mut Vec[usize]) effects [alloc, trap] -> bool {
+var k2: usize;
+match self.origins[x] {
+Origin.loan(k3) => {
+k2 = k3;
+}
+_ => {
+return false;
+}
+}
+if k2 == l {
+return true;
+}
+if seen2.contains(&k2) or (not self.loans[k2].exclusive) {
+return false;
+}
+seen2.push(k2);
+return self.loans[k2].via.iter().any(fn [self, l, &mut seen2] (x2: usize) -> bool {
+return self.leads_to(x2, l, seen2);
+});
+}
+
+pub fn pairs(&self, item: &Item, t: Ty) effects [alloc, trap] -> Vec[(usize, usize)] {
+let spots: Rc[Vec[Spot]] = self.c.spots(t);
+return (item.ty == Option.some(t)) ? (0_usize..spots.len()).map(fn (k2: usize) -> (usize, usize) {
+return (k2, k2);
+}).collect[Vec[(usize, usize)]]() : self.spots().spread(item.spots.span(), spots.span(), item.ty.is_some(), fn (unused0: usize) -> bool {
+return true;
+});
+}
+
+pub fn leads(&self, s: &Spot, known2: bool) effects [alloc, trap] -> bool {
+return self.c.leads(s) or (((s.kind == SpotsKind.open) and (not s.fixed)) and (((not known2) and (not self.only_called(s.ty))) or (not self.c.known.made.of(s.ty).is_empty())));
+}
+
+pub fn only_called(&self, t: Ty) effects [alloc, trap] -> bool {
+let cx = self.c.cx;
+let bounds2 = fn [t, cx] (p: &Pred) -> Option[bool] {
+return match p {
+Pred.call(x, _, _) => ((*x) == t) ? Option.some(true) : Option.none,
+Pred.trait_(r) => (r.args[0] == Arg.ty(t)) ? Option.some(cx.def(r.def).members.is_empty() or cx.is_lang(r.def, "Clone")) : Option.none,
+Pred.ref_(_) | Pred.equal(_, _, _) => Option.none,
+};
+};
+let env = &self.c.known.env;
+return env.iter().any(fn [t] (p2: &Pred) -> bool {
+var fits2: bool = false;
+match p2 {
+Pred.call(x2, _, _) => {
+fits2 = (*x2) == t;
+}
+_ => {
+}
+}
+return fits2;
+}) and env.iter().filter_map(fn [&bounds2] (x3: &Pred) -> Option[bool] {
+return bounds2(x3);
+}).all(fn (b: bool) -> bool {
+return b;
+});
+}
+
+pub fn is_shut_for(&self, t: Option[Ty], x: usize, into: u32, known2: bool) effects [alloc, trap] -> bool {
+let t3: Ty = t.filter(fn [known2, self] (t2: &Ty) -> bool {
+return ((not known2) and self.only_called(*t2)) and self.c.known.made.of(*t2).is_empty();
+}) orelse {
+return false;
+};
+let others = fn [self, t3] (of: Ty, itself: bool) -> bool {
+return self.c.spots(of).iter().filter(fn [t3] (s: & &Spot) -> bool {
+return (s.kind == SpotsKind.open) and (s.ty == t3);
+}).count() > (itself ? 1 : 0);
+};
+match self.origins[x] {
+Origin.loan(_) => {
+return true;
+}
+Origin.param(i, _, _) => {
+let own: u32 = (self.c.known.closure.is_some() ? 1 : 0);
+return (i >= own) and (not others(self.c.known.params[usize.from(i - own)], i == into));
+}
+Origin.capture(from, _, _) => {
+return not others(self.key_type(u32.truncate(self.c.mir.locals.len()) + from), from == into);
+}
+}
+}
+
+pub fn allowed(&mut self, param: u32, spot: usize, pointer: &MirPlace, item: &Item, known2: bool, pos: Pos) effects [alloc, trap] {
+let c = self.c;
+let own: u32 = (c.known.closure.is_some() ? 1 : 0);
+var wrong2: Vec[usize] = Vec[usize].new();
+if param < own {
+wrong2.extend(all(item.value.span()).iter().filter(fn [&self, pointer] (x: &usize) -> bool {
+return (not (self.origins[*x] is Origin.capture(_, _, _))) and (not self.lasts(*x, pointer));
+}));
+} else {
+let i: usize = usize.from(param - own);
+let spots: Rc[Vec[Spot]] = c.spots(c.known.params[i]);
+if not self.leads(&spots[spot], known2) {
+return;
+}
+let open: bool = spots[spot].kind == SpotsKind.open;
+let inner: Option[Ty] = c.referent(spots[spot].ty).filter(fn [&spots, spot] (unused0: &Ty) -> bool {
+return spots[spot].kind == SpotsKind.exclusive;
+}).map(fn [c] (t: Ty) -> Ty {
+return c.cx.types.plain(t);
+});
+var pairs: Vec[(usize, usize)];
+if inner.is_some() and (inner == item.ty) {
+pairs = (0_usize..item.spots.len()).map(fn [spot] (k2: usize) -> (usize, usize) {
+return (k2, (spot + 1) + k2);
+}).collect[Vec[(usize, usize)]]();
+} else {
+let may2 = fn [open, spot, &spots] (k3: usize) -> bool {
+return open ? (k3 == spot) : (spots[k3].behind or ((k3 == spot) and (spots[k3].kind != SpotsKind.exclusive)));
+};
+pairs = self.spots().spread(item.spots.span(), spots.span(), item.ty.is_some() and (not open), fn [&may2] (x2: usize) -> bool {
+return may2(x2);
+});
+}
+let around2: Vec[usize] = OwnChecker.around(spots.span(), spot);
+let leads = fn [item, spot, &around2, &spots] (k4: usize) -> bool {
+return (item.given and ((k4 == spot) or around2.contains(&k4))) and (spots[k4].kind == SpotsKind.exclusive);
+};
+let origins = &self.origins;
+let itself = fn [origins, param, &leads] (x3: &usize) -> bool {
+var fits2: bool = false;
+match origins[*x3] {
+Origin.param(i2, k5, _) => {
+fits2 = (i2 == param) and leads(usize.from(k5));
+}
+_ => {
+}
+}
+return fits2;
+};
+for (from, to) in pairs {
+let into: Option[Ty] = (spots[to].kind == SpotsKind.open) ? Option.some(spots[to].ty) : Option.none;
+for x5 in item.value[from].iter().filter(fn [&wrong2, &itself, &self, into, param, known2] (x4: &usize) -> bool {
+return ((not wrong2.contains(x4)) and (not itself(x4))) and (not self.is_shut_for(into, *x4, param, known2));
+}).collect[Vec[usize]]() {
+var fine: bool;
+match &self.origins[x5] {
+Origin.loan(_) => {
+fine = self.lasts(x5, pointer);
+}
+Origin.param(_, _, _) => {
+let mixed2 = &self.mixed;
+fine = self.contracts.iter().all(fn [mixed2, open, i, to, x5] (k6: &Contract) -> bool {
+let s = open ? (&k6.through[i][to]) : (&k6.params[i][to]);
+return s.has(x5) or s.has(mixed2[x5]);
+});
+}
+Origin.capture(_, _, _) => {
+fine = false;
+}
+}
+if not fine {
+wrong2.push(x5);
+}
+}
+}
+}
+for x6 in wrong2.into_iter() {
+self.refuse_store(pointer, x6, pos);
+}
+}
+
+pub fn lasts(&self, x: usize, pointer: &MirPlace) effects [alloc, trap] -> bool {
+var l: usize;
+match self.origins[x] {
+Origin.loan(l2) => {
+l = l2;
+}
+_ => {
+return false;
+}
+}
+return (not self.within(l, pointer)) and (not self.c.is_owned(&self.loans[l].place));
+}
+
+pub fn within(&self, l: usize, pointer: &MirPlace) effects [alloc, trap] -> bool {
+let place2 = &self.loans[l].place;
+return ((place2.local == pointer.local) and (place2.steps.len() > pointer.steps.len())) and (place2.steps.span()[0..pointer.steps.len()] == pointer.steps.span());
+}
+
+pub fn captured(&mut self, into: u32, spot: usize, pointer: &MirPlace, item: &Item, known2: bool, pos: Pos) effects [alloc, trap] {
+let c = self.c;
+let t: Ty = self.key_type(u32.truncate(c.mir.locals.len()) + into);
+if not self.leads(&c.spots(t)[spot], known2) {
+return;
+}
+let spots: Rc[Vec[Spot]] = c.spots(t);
+let open: bool = spots[spot].kind == SpotsKind.open;
+let inner: Option[Ty] = c.referent(spots[spot].ty).filter(fn [&spots, spot] (unused0: &Ty) -> bool {
+return spots[spot].kind == SpotsKind.exclusive;
+}).map(fn [c] (t2: Ty) -> Ty {
+return c.cx.types.plain(t2);
+});
+let origins = &self.origins;
+let stays = fn [origins, into, inner, item, spot, open, &spots] (x: usize) -> bool {
+var from: u32;
+var k2: u32;
+match origins[x] {
+Origin.capture(from2, k3, _) => {
+from = from2;
+k2 = k3;
+}
+_ => {
+return false;
+}
+}
+return (from == into) and ((inner.is_some() and (inner == item.ty)) ? item.value.iter().enumerate().all(fn [x, spot, k2] (p0: (usize, &Set)) -> bool {
+let (i, s) = p0;
+return (not s.has(x)) or (((spot + 1) + i) == usize.from(k2));
+}) : ((open and (usize.from(k2) == spot)) or ((item.given and (usize.from(k2) == spot)) and (spots[spot].kind == SpotsKind.exclusive))));
+};
+for x3 in all(item.value.span()).iter().filter(fn [&stays, &self, inner, into, known2] (x2: &usize) -> bool {
+return (not stays(*x2)) and (not self.is_shut_for(inner, *x2, into, known2));
+}).collect[Vec[usize]]() {
+match self.origins[x3] {
+Origin.capture(from3, k4, _) => {
+self.stores.push((into, from3, k4));
+}
+_ if self.lasts(x3, pointer) => {
+
+}
+_ => {
+self.refuse_store(pointer, x3, pos);
+}
+}
+}
+}
+
+pub fn source_name(&self, i: u32, spot: u32) effects [alloc, trap] -> (String, static str) {
+let c = self.c;
+let own: u32 = (c.known.closure.is_some() ? 1 : 0);
+let borrow: bool = (i >= own) and c.referent(c.known.params[usize.from(i - own)]).is_some();
+return (String.from(c.local_name(i + 1) orelse "a parameter"), ((spot > 0) and borrow) ? "*" : "");
+}
+
+pub fn refuse_store(&mut self, pointer: &MirPlace, x: usize, pos: Pos) effects [alloc, trap] {
+let c = self.c;
+if (not self.speaks) or (not self.reported.insert((usize.MAX, pos))) {
+return;
+}
+let into: String = c.quoted(pointer);
+match &self.origins[x] {
+Origin.loan(l) => {
+if self.within(*l, pointer) {
+let (place2, at2): (String, String) = (c.quoted(&self.loans[*l].place), c.at(self.loans[*l].pos));
+let hint = "nothing can keep a borrow of itself: keep an index or a copy instead";
+c.report("MEM-24", pos, String.format(f"this stores a borrow of {place2}, made at {at2}, in what {into} refers to, which would then borrow from itself"), Option.some(String.from(hint)));
+return;
+}
+}
+_ => {
+}
+}
+var value: (String, Option[String]);
+match &self.origins[x] {
+Origin.loan(l2) => {
+let place3 = &self.loans[*l2].place;
+value = (String.format(f"a borrow of {c.quoted(place3)}, made at {c.at(self.loans[*l2].pos)}"), Option.none);
+}
+Origin.param(i, spot, _) => {
+let (name2, star) = self.source_name(*i, *spot);
+let target2: String = c.local_name(pointer.local).map(fn (x2: str) -> String {
+return String.format(f"the parameter `{x2}`");
+}) orelse String.from("the parameter that it goes into");
+let hint2: String = c.known.closure.is_some() ? String.from("a closure can store what it has captured, and a function can name what it stores in a clause") : String.format(f"add the clause `in {star}{name2}` to {target2}, so that callers know");
+value = (String.format(f"something that borrows from `{name2}`"), Option.some(hint2));
+}
+Origin.capture(_, _, _) => {
+value = (String.from("something that this closure has captured"), Option.none);
+}
+}
+let (what, hint3) = value;
+c.report("MEM-24", pos, String.format(f"this stores {what}, behind {into}, and the signature does not say so"), hint3);
+}
+
+pub fn capture(&mut self, state: &mut LoansState, k2: u32, parts2: Span[(u32, Operand)], pos: Pos) effects [alloc, trap] {
+let c = self.c;
+for (into, from, spot) in self.flows.get(usize.from(k2)).cloned().unwrap_or_default() {
+var to: &Operand;
+var source: &Operand;
+match (part_6(into, parts2), part_6(from, parts2)) {
+(Option.some(to2), Option.some(source2)) => {
+to = to2;
+source = source2;
+}
+_ => {
+continue;
+}
+}
+var p: &MirPlace;
+match to {
+Operand.copy(p2) | Operand.move(p2) => {
+p = p2;
+}
+_ => {
+continue;
+}
+}
+let new: Set = self.operand(&*state, source).get(usize.from(spot)).map(fn [&self] (s: &Set) -> Set {
+return self.spots().mix(s);
+}).unwrap_or_default();
+let spots: Rc[Vec[Spot]] = c.spots(self.type_of(to));
+let target2: Vec[Set] = fit(self.operand(&*state, to), spots.len());
+let field: Vec[Set] = Vec[Set].filled(spots.len(), new);
+let field2: Rc[Vec[Spot]] = spots.clone();
+let item: Item = Item(ty: Option.none, spots: field2, value: field, given: false);
+var list2: Vec[(&Spot, Set)] = Vec.new();
+for x in spots.iter().zip(target2.iter()) {
+let x2 = &x;
+if self.leads(x2.0, false) {
+list2.push((x.0, x.1.clone()));
+}
+}
+for (_, set) in list2 {
+self.store(state, p, &set, &item, false, pos);
+}
+}
+}
+
+pub fn call(&mut self, state: &mut LoansState, call2: &Call, pos: Pos) effects [alloc, trap] -> SetValue {
+let c = self.c;
+let types: Vec[Ty] = call2.args.iter().map(fn [&self] (a: &Operand) -> Ty {
+return self.type_of(a);
+}).collect[Vec[Ty]]();
+let values: Vec[SetValue] = call2.args.iter().zip(types.iter()).map(fn [&self, &state, c] (p0: (&Operand, &Ty)) -> Vec[Set] {
+let (a2, t) = p0;
+return fit(self.operand(&*state, a2), c.count(*t));
+}).collect[Vec[Vec[Set]]]();
+let out: Outcome = self.spots().call(call2, types.span(), values.span(), c.count(call2.dest.ty(c.mir)));
+for (i, stored) in out.stored.into_iter().enumerate() {
+var ways: Vec[(usize, bool)];
+var value: Vec[Set];
+var p: &MirPlace;
+match (stored, &call2.args[i]) {
+(Option.some(Stored(ways: ways2, value: value2, ..)), Operand.copy(p2) | Operand.move(p2)) => {
+ways = ways2;
+value = value2;
+p = p2;
+}
+_ => {
+continue;
+}
+}
+let spots: Rc[Vec[Spot]] = c.spots(types[i]);
+for (w2, hidden) in ways.into_iter().filter(fn [&spots] (p02: &(usize, bool)) -> bool {
+let (w, _) = p02;
+return (*w) < spots.len();
+}) {
+let inner: Option[Ty] = c.referent(spots[w2].ty).filter(fn [&spots, w2] (unused0: &Ty) -> bool {
+return spots[w2].kind == SpotsKind.exclusive;
+}).map(fn [c] (t2: Ty) -> Ty {
+return c.cx.types.plain(t2);
+});
+let item: Item = match inner {
+Option.some(t3) => Item(ty: (not is_object(c.cx, t3)) ? Option.some(t3) : Option.none, spots: c.spots(t3), value: fit((support.part_from(value.span(), (w2 + 1)) orelse [].span()).to_vec(), c.count(t3)), given: true),
+Option.none => Item(ty: Option.none, spots: spots.clone(), value: value.clone(), given: true),
+};
+if not item.value.iter().all(fn (x: &Set) -> bool {
+return x.is_empty();
+}) {
+self.store(state, p, &values[i][w2], &item, not hidden, pos);
+}
+}
+}
+return out.result;
+}
+
+pub fn result(&mut self, v: &SetValue, pos: Pos) effects [alloc, trap] {
+if not self.speaks {
+return;
+}
+let c = self.c;
+let own: u32 = (c.known.closure.is_some() ? 1 : 0);
+let clause: Option[Vec[(u32, bool)]] = c.known.clauses.ret.clone();
+var list2: Vec[(usize, usize)] = Vec.new();
+for x in v.iter().enumerate() {
+let (k2, s) = x;
+for x3 in s.iter().map(fn [k2] (x2: usize) -> (usize, usize) {
+return (k2, x2);
+}) {
+list2.push(x3);
+}
+}
+label loop_ for (part, x4) in list2 {
+var value: (u32, u32);
+match self.origins[x4] {
+Origin.loan(_) => {
+continue loop_;
+}
+Origin.param(i, _, _) if (i < own) => {
+if self.reported.insert((usize.MAX, pos)) {
+c.report("MEM-25", pos, String.from("the result of a closure cannot borrow from what the closure holds"), Option.some(String.from("return a copy, or take what is borrowed as a parameter and name it: `in x`")));
+}
+continue loop_;
+}
+Origin.capture(_, _, _) => {
+if self.reported.insert((usize.MAX, pos)) {
+c.report("MEM-25", pos, String.from("the result of a closure cannot borrow from what the closure has captured"), Option.some(String.from("take it as a parameter and name it: `in x`")));
+}
+continue loop_;
+}
+Origin.param(i2, spot, _) => {
+value = (i2, spot);
+}
+}
+let (i3, spot2) = value;
+let named2: bool = clause.as_ref().is_some_and(fn [own, i3, spot2] (l: &Vec[(u32, bool)]) -> bool {
+return l.iter().any(fn [own, i3, spot2] (p0: &(u32, bool)) -> bool {
+let (n, behind) = p0;
+return (((*n) + own) == i3) and ((not (*behind)) or (spot2 > 0));
+});
+});
+var found: Option[&Contract] = Option.none;
+label once loop {
+for x5 in self.contracts.iter() {
+let k3 = &x5;
+let mixed2 = &self.mixed;
+if not k3.result.get(part).is_some_and(fn [mixed2, x4] (s2: &Set) -> bool {
+return s2.has(x4) or s2.has(mixed2[x4]);
+}) {
+found = Option.some(x5);
+break once;
+}
+}
+break;
+}
+let broken = found;
+if (named2 and broken.is_none()) or (not self.reported.insert((usize.MAX, pos))) {
+continue;
+}
+let (name2, star) = self.source_name(i3, spot2);
+if named2 {
+let value2: (String, static str) = match broken.and_then(fn (k4: &Contract) -> Option[DefId] {
+return k4.of;
+}) {
+Option.some(m) => (String.format(f"this moves what one part of `{name2}` borrows to another part of the result, and whoever calls `{c.cx.def(m).name}` through the trait relies on its place"), "keep each borrow in the part where it was"),
+Option.none => (String.format(f"a value of a type parameter in this result comes from `{name2}` in a way that the signature does not show"), "take the function that makes such values as a parameter with a bound, as in `F: Fn(T) -> T`"),
+};
+let (message, hint) = value2;
+c.report("MEM-19", pos, message, Option.some(String.from(hint)));
+continue;
+}
+var says: String;
+match &clause {
+Option.none => {
+says = String.from("the signature does not say so");
+}
+Option.some(l2) => {
+let names2: Vec[String] = l2.iter().map(fn [c, own] (p02: &(u32, bool)) -> String {
+let (n2, behind2) = p02;
+return String.format(f"{(*behind2) ? "*" : ""}{c.local_name(((*n2) + own) + 1) orelse "_"}");
+}).collect[Vec[String]]();
+var list3: String;
+match names2.span() {
+list4 if list4.len() == 1 => {
+let one = &list4[0];
+list3 = one.clone();
+}
+_ => {
+list3 = String.format(f"[{names2.join(", ")}]");
+}
+}
+says = String.format(f"the signature says `in {list3}`");
+}
+}
+let hint2: String = clause.as_ref().is_some_and(fn [c, own, &name2] (l4: &Vec[(u32, bool)]) -> bool {
+return l4.iter().any(fn [c, own, name2] (p04: &(u32, bool)) -> bool {
+let (n4, behind4) = p04;
+return (c.local_name(((*n4) + own) + 1) == Option.some(name2.as_str())) and (*behind4);
+});
+}) ? String.format(f"`in *{name2}` covers what `{name2}` refers to borrows itself; a new borrow of what it refers to is `in {name2}`") : String.format(f"name it: `in {star}{name2}`, with everything else in brackets");
+c.report("MEM-19", pos, String.format(f"this returns something that borrows from `{name2}`, and {says}"), Option.some(hint2));
+}
+}
+
+pub fn accesses(&mut self, state: &LoansState, needs: Span[Set], s: &MirStmt, at2: (Bb, usize)) effects [alloc, trap] {
+let pos: Pos = s.pos;
+let live = &needs[0];
+match &s.kind {
+MirStmtKind.assign(to, r) => {
+var after2: Set = needs[1].clone();
+if to.steps.is_empty() {
+after2.remove(usize.from(to.local));
+} else {
+self.mentions(&s.kind, &mut fn [&self, to, &mut after2] (l: u32, used: bool) {
+if used and (l == self.key(to).0) {
+after2.insert(usize.from(l));
+}
+});
+}
+self.reads(state, after2, Mir.reads(r).span(), pos, at2);
+match r {
+Rvalue.ref_(true, p) => {
+self.access(state, live, p, LoansAccess.borrow_exclusive, pos, at2);
+}
+Rvalue.reborrow(p2) => {
+self.access(state, live, &self.content(p2), LoansAccess.borrow_exclusive, pos, at2);
+}
+Rvalue.ref_(false, p3) | Rvalue.address(p3) => {
+self.access(state, live, p3, LoansAccess.borrow, pos, at2);
+}
+Rvalue.variant(p4) => {
+self.access(state, live, p4, LoansAccess.read, pos, at2);
+}
+_ => {
+
+}
+}
+}
+MirStmtKind.end(l2) => {
+self.access(state, live, &MirPlace.of(*l2), LoansAccess.end, pos, at2);
+}
+other => {
+for x in other.operands().into_iter() {
+self.read(state, live, x, pos, at2);
+}
+}
+}
+}
+
+pub fn accesses_at_end(&mut self, state: &LoansState, live: &Set, b: Bb) effects [alloc, trap] {
+let block = &self.c.mir.blocks[usize.from(b)];
+let (pos, at2): (Pos, (u32, usize)) = (block.pos, (b, block.stmts.len()));
+match &block.term {
+Term.switch(o, _, _) | Term.trap_(Trap.message(o)) => {
+self.read(state, live, o, pos, at2);
+}
+Term.call(c) => {
+var callee: Option[&Operand];
+match &c.callee {
+MirCallee.pointer(o2, _) | MirCallee.callable(o2, _) => {
+callee = Option.some(o2);
+}
+_ => {
+callee = Option.none;
+}
+}
+var list2: Vec[&Operand] = Vec.new();
+for x in c.args.iter().chain(callee.into_iter()) {
+list2.push(x);
+}
+let list3: Vec[&Operand] = list2;
+var after2: Set = Set.default();
+for x2 in block.term.successors().iter() {
+{
+let _ = after2.add(&self.needed[usize.from(*x2)]);
+}
+}
+for to in core.iter.once(&c.dest).chain(c.fail_.as_ref().map(fn (f: &(MirPlace, u32)) -> &MirPlace {
+return &f.0;
+}).into_iter()) {
+if to.steps.is_empty() {
+after2.remove(usize.from(to.local));
+} else if live.has(usize.from(self.key(to).0)) {
+after2.insert(usize.from(self.key(to).0));
+}
+}
+self.reads(state, after2, list3.span(), pos, at2);
+}
+Term.drop(p, _) => {
+self.access(state, live, p, LoansAccess.drop, pos, at2);
+}
+_ => {
+
+}
+}
+}
+
+pub fn reads(&mut self, state: &LoansState, after2: Set, list2: Span[&Operand], pos: Pos, at2: (Bb, usize)) effects [alloc, trap] {
+var taken2: Vec[(Key, Set)] = Vec[(u32, Set)].new();
+for (i, o) in list2.iter().enumerate() {
+var live: Set = after2.clone();
+for o2 in list2[i..list2.len()] {
+self.mentions(&MirStmtKind.assert_(o2.clone(), Trap.assert_), &mut fn [&mut live] (l: u32, unused1: bool) {
+live.insert(usize.from(l));
+});
+}
+match o {
+Operand.copy(p) | Operand.move(p) => {
+let how: LoansAccess = (o is Operand.move(_)) ? LoansAccess.move : LoansAccess.read;
+self.access_with(state, &live, taken2.span(), p, how, pos, at2);
+taken2.push((self.key(p).0, all(self.operand(state, *o).span())));
+}
+_ => {
+}
+}
+}
+}
+
+pub fn read(&mut self, state: &LoansState, live: &Set, o: &Operand, pos: Pos, at2: (Bb, usize)) effects [alloc, trap] {
+match o {
+Operand.copy(p) => {
+self.access(state, live, p, LoansAccess.read, pos, at2);
+}
+Operand.move(p2) => {
+self.access(state, live, p2, LoansAccess.move, pos, at2);
+}
+Operand.const_(_, _) => {
+
+}
+}
+}
+
+pub fn access(&mut self, state: &LoansState, live: &Set, p: &MirPlace, how: LoansAccess, pos: Pos, at2: (Bb, usize)) effects [alloc, trap] {
+self.access_with(state, live, [].span(), p, how, pos, at2);
+}
+
+pub fn is_behind_shared(&self, p: &MirPlace) effects [alloc, trap] -> bool {
+return (1_usize..=p.steps.len()).any(fn [self, p] (n: usize) -> bool {
+let from: Rc[TyKind] = self.c.cx.types.kind(self.c.cx.types.plain(p.ty_before(self.c.mir, n)));
+let step2 = &p.steps[p.steps.len() - n].0;
+return (step2, &*from) is (Proj.deref, TyKind.ref_(_)) | (Proj.index(_), TyKind.span(_));
+});
+}
+
+pub fn access_with(&mut self, state: &LoansState, live: &Set, taken2: Span[(Key, Set)], p: &MirPlace, how: LoansAccess, pos: Pos, at2: (Bb, usize)) effects [alloc, trap] {
+let c = self.c;
+if (how is LoansAccess.borrow_exclusive | LoansAccess.write) and self.is_behind_shared(p) {
+c.report("MEM-10", pos, String.from("this is behind a shared borrow, so it cannot be changed or borrowed exclusively"), Option.none);
+return;
+}
+let changes: bool = not (how is LoansAccess.read | LoansAccess.borrow);
+var held: BTreeMap[usize, Vec[Key]] = BTreeMap[usize, Vec[u32]].new();
+let values = state.iter().filter(fn [live] (p0: &(&u32, &Vec[Set])) -> bool {
+let (l, _) = p0;
+return live.has(usize.from(*(*l)));
+}).map(fn (p02: (&u32, &Vec[Set])) -> (u32, Set) {
+let (l2, v) = p02;
+return (*l2, all(v.span()));
+});
+for (l3, v2) in values.chain(taken2.iter().cloned()) {
+for x in v2.iter() {
+match self.origins[x] {
+Origin.loan(i) => {
+held.entry(i).or_default().push(l3);
+}
+_ => {
+}
+}
+}
+}
+for (i2, holders) in held {
+let loan = &self.loans[i2];
+if (not (changes or loan.exclusive)) or (not self.conflict(&loan.place, p, how)) {
+continue;
+}
+let once = fn [c] (s: &(Proj, Ty)) -> bool {
+var fits2: bool = false;
+match s.0 {
+Proj.index(l4) => {
+fits2 = c.mir.counters.contains(&l4);
+}
+_ => {
+}
+}
+return fits2;
+};
+if (loan.at == at2) and loan.place.steps.iter().any(fn [&once] (x2: &(Proj, Ty)) -> bool {
+return once(x2);
+}) {
+continue;
+}
+self.refuse(i2, p, how, pos, at2, holders.span());
+}
+}
+
+pub fn conflict(&self, loan: &MirPlace, p: &MirPlace, how: LoansAccess) effects [alloc, trap] -> bool {
+if loan.local != p.local {
+return false;
+}
+let c = self.c;
+for (k2, (a, b)) in loan.steps.iter().zip(p.steps.iter()).enumerate() {
+match (&a.0, &b.0) {
+(Proj.field(x), Proj.field(y)) if (x != y) => {
+let before: Ty = loan.ty_before(c.mir, loan.steps.len() - k2);
+var fits2: bool = false;
+match &*c.kind(before) {
+TyKind.adt(d, _) => {
+fits2 = c.cx.def(*d).kind == DefKind.union_;
+}
+_ => {
+}
+}
+return fits2;
+}
+(Proj.variant(x2), Proj.variant(y2)) if (x2 != y2) => {
+return false;
+}
+_ => {
+
+}
+}
+}
+if loan.steps.len() <= p.steps.len() {
+return true;
+}
+for (t, s) in c.steps(loan).skip(p.steps.len()) {
+match c.through(t, s) {
+Option.some(Through.shared | Through.raw) => {
+return false;
+}
+Option.some(Through.exclusive) if (how is LoansAccess.write | LoansAccess.drop | LoansAccess.end) => {
+return false;
+}
+Option.some(Through.owned) if (how is LoansAccess.write | LoansAccess.end) => {
+return false;
+}
+_ => {
+
+}
+}
+}
+return true;
+}
+
+pub fn refuse(&mut self, loan: usize, p: &MirPlace, how: LoansAccess, pos: Pos, at2: (Bb, usize), holders: Span[Key]) effects [alloc, trap] {
+let c = self.c;
+let m = c.mir;
+let l = &self.loans[loan];
+var holds3: bool = how == LoansAccess.end;
+if not holds3 {
+var holds2: bool = how == LoansAccess.drop;
+if holds2 {
+var value: bool;
+{
+var next: &u32;
+match &m.blocks[usize.from(at2.0)].term {
+Term.drop(_, next2) => {
+next = next2;
+}
+_ => {
+trap("internal error: entered unreachable code: {}");
+}
+}
+var fits2: bool = false;
+match m.blocks[usize.from(*next)].stmts.first() {
+Option.some(MirStmt(kind: MirStmtKind.end(x), ..)) => {
+fits2 = (*x) == p.local;
+}
+_ => {
+}
+}
+value = fits2;
+}
+holds2 = value;
+}
+holds3 = holds2;
+}
+let ends2: bool = holds3;
+let kind2: Pos = ends2 ? Pos(module: pos.module, start: u32.MAX, end: p.local) : pos;
+if not self.reported.insert((loan, kind2)) {
+return;
+}
+let (place2, lent2, made): (String, String, String) = (c.quoted(p), c.quoted(&l.place), c.at(l.pos));
+let later: Option[Pos] = self.later(at2, holders);
+let again: String = match later {
+Option.some(x2) if (x2.start != pos.start) => String.format(f", and that borrow is used again at {c.at(x2)}"),
+Option.some(_) => String.from(", and that borrow is used again in the next round of the loop"),
+Option.none => String.new(),
+};
+if ends2 {
+let name2 = c.local_name(p.local);
+if holders.contains(&0) {
+let what: String = name2.is_some() ? String.format(f"{place2}, which ends when the function returns") : String.from("a value that ends with this statement");
+c.report("MEM-19", name2.is_some() ? pos : l.pos, String.format(f"this returns a borrow of {what}"), Option.some(String.from("return a value that owns its data, or borrow from a parameter")));
+return;
+}
+if name2.is_none() {
+let value2: String = c.source(m.locals[usize.from(p.local)].pos).map(fn (s: str) -> String {
+return String.format(f"the value of `{s}`");
+}) orelse String.from("a value");
+c.report("MEM-1", l.pos, String.format(f"this borrows from {value2}, which ends with the statement{again}"), Option.some(String.from("give the value a name first: `let v: .. = ..;`, and borrow from that")));
+return;
+}
+c.report("MEM-11", l.pos, String.format(f"{place2} ends at {c.at(pos)} while it is still borrowed here{again}"), Option.some(String.from("declare it outside the block, so that it lives as long as the borrow")));
+return;
+}
+if l.watch {
+c.report("MEM-12", pos, String.format(f"a guard must not change {lent2}, which the `match` is looking at"), Option.none);
+return;
+}
+let verb: static str = match how {
+LoansAccess.read => "read",
+LoansAccess.borrow => "borrowed",
+LoansAccess.borrow_exclusive => "borrowed exclusively",
+LoansAccess.write => "assigned",
+LoansAccess.move => "moved",
+LoansAccess.drop | LoansAccess.end => "replaced",
+};
+let own: String = (place2.as_str() == lent2.as_str()) ? String.from("it") : lent2;
+let lent_how = l.exclusive ? "borrowed exclusively" : "borrowed";
+let hint: static str = match (l.exclusive, how) {
+(true, LoansAccess.read | LoansAccess.borrow) => "read what is needed before the exclusive borrow is made, or after its last use",
+(false, LoansAccess.borrow_exclusive) => "finish with the borrow first, or copy or clone out of it what is needed later",
+_ => "do this after the last use of the borrow",
+};
+let code = l.exclusive ? "MEM-13" : "MEM-12";
+c.report(code, pos, String.format(f"{place2} cannot be {verb} here: {own} is {lent_how} at {made}{again}"), Option.some(String.from(hint)));
+}
+
+pub fn later(&self, from: (Bb, usize), holders: Span[Key]) effects [alloc, trap] -> Option[Pos] {
+let m = self.c.mir;
+var seen2: HashSet[u32] = HashSet[u32].new();
+var work: VecDeque[(u32, usize)] = VecDeque[(u32, usize)].from([(from.0, from.1 + 1_usize)]);
+loop {
+match work.pop_front() {
+Option.some((b, start2)) => {
+let block = &m.blocks[usize.from(b)];
+for i in start2..=block.stmts.len() {
+var found: bool = false;
+var look2 = fn [&mut found, holders] (l: Key, used: bool) {
+let also: bool = used and holders.contains(&l);
+*found = (*found) or also;
+};
+var pos: Pos;
+if i == block.stmts.len() {
+self.mentions_at_end(b, &mut look2);
+pos = block.pos;
+} else {
+self.mentions(&block.stmts[i].kind, &mut look2);
+pos = block.stmts[i].pos;
+}
+if found {
+return Option.some(pos);
+}
+}
+if (start2 <= block.stmts.len()) or (start2 == (from.1 + 1)) {
+for s in block.term.successors() {
+if seen2.insert(s) {
+work.push_back((s, 0_usize));
+}
+}
+}
+}
+_ => {
+break;
+}
+}
+}
+return Option.none;
+}
+
+}
+
+impl Moves {
+pub fn stmt(&mut self, state: &State, s: &MirStmt) effects [alloc, trap] {
+let pos: Pos = s.pos;
+match &s.kind {
+MirStmtKind.assign(to, r) => {
+let _ = self.operands(state, Mir.reads(r).into_iter().collect[Vec[&Operand]](), pos);
+match r {
+Rvalue.ref_(_, p) | Rvalue.reborrow(p) | Rvalue.address(p) | Rvalue.variant(p) => {
+self.ready(state, p, pos);
+}
+_ => {
+}
+}
+self.target(state, to, pos);
+}
+MirStmtKind.open(p2, variant2) => {
+self.opened(state, p2, *variant2, pos);
+}
+other => {
+for x in other.operands().into_iter() {
+self.operand(state, x, pos);
+}
+}
+}
+}
+
+pub fn term(&mut self, state: &State, b: &MirBlock) effects [alloc, trap] {
+match &b.term {
+Term.switch(o, _, _) | Term.trap_(Trap.message(o)) => {
+self.operand(state, o, b.pos);
+}
+Term.call(c) => {
+match &c.callee {
+MirCallee.pointer(o2, _) | MirCallee.callable(o2, _) => {
+self.operand(state, o2, b.pos);
+}
+_ => {
+}
+}
+let state2: State = self.operands(state, c.args.iter().collect[Vec[&Operand]](), b.pos);
+self.target(&state2, &c.dest, b.pos);
+self.waiting(&state2, &c.callee, b.pos);
+}
+Term.drop(p, _) => {
+self.dropped(state, p, b);
+}
+_ => {
+
+}
+}
+}
+
+pub fn operands(&mut self, state: &State, list2: Vec[&Operand], pos: Pos) effects [alloc, trap] -> State {
+let before = state;
+var state2: State = state.clone();
+for o in list2.into_iter() {
+match o {
+Operand.copy(p) | Operand.move(p) => {
+if self.missing(before, p).is_none() {
+match self.missing(&state2, p) {
+Option.some(i) => {
+if self.reported.insert(i) {
+let place2: MirPlace = self.paths.list[i].place.clone();
+self.c.report("MEM-5", pos, String.format(f"{self.c.quoted(&place2)} is moved by this, and then used by it again"), self.keeping(&place2));
+}
+continue;
+}
+_ => {
+}
+}
+}
+}
+_ => {
+}
+}
+self.operand(&state2, o, pos);
+match o {
+Operand.move(p2) => {
+match self.paths.find(p2) {
+Option.some(i2) => {
+state2.set(&self.paths, i2, false);
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+}
+return state2;
+}
+
+pub fn operand(&mut self, state: &State, o: &Operand, pos: Pos) effects [alloc, trap] {
+match o {
+Operand.copy(p) => {
+self.ready(state, p, pos);
+}
+Operand.move(p2) => {
+self.ready(state, p2, pos);
+self.movable(p2, pos);
+}
+Operand.const_(_, _) => {
+
+}
+}
+}
+
+pub fn missing(&self, state: &State, p: &MirPlace) effects [alloc, trap] -> Option[usize] {
+var last: Option[(usize, usize)] = Option.none;
+for k2 in 0_usize..=p.steps.len() {
+let part: MirPlace = MirPlace(local: p.local, steps: p.steps.span()[0..k2].to_vec());
+let i: usize = self.paths.find(&part) orelse {
+break;
+};
+if state.empty[i] {
+return Option.some(i);
+}
+last = Option.some((k2, i));
+}
+let (k3, i2): (usize, usize) = (last orelse return Option.none);
+let whole: bool = (k3 == p.steps.len()) or (p.steps[k3].0 is Proj.deref | Proj.index(_));
+return whole ? self.paths.below(i2).into_iter().find(fn [state] (j: &usize) -> bool {
+return state.empty[*j];
+}) : Option.none;
+}
+
+pub fn ready(&mut self, state: &State, p: &MirPlace, pos: Pos) effects [alloc, trap] {
+let i: usize = self.missing(state, p) orelse {
+return;
+};
+if not self.reported.insert(i) {
+return;
+}
+let c = self.c;
+let place2: MirPlace = self.paths.list[i].place.clone();
+let (name2, used): (String, String) = (c.quoted(&place2), c.quoted(p));
+let paths = &self.paths;
+let related: Vec[usize] = self.paths.below(i).into_iter().chain((0_usize..self.paths.list.len()).filter(fn [paths, i] (j: &usize) -> bool {
+return paths.below(*j).contains(&i);
+})).collect[Vec[usize]]();
+let moves = self.moved.iter().filter(fn [&related] (p0: & &(usize, Pos)) -> bool {
+let (j2, _) = p0;
+return related.contains(j2);
+}).map(fn (x: &(usize, Pos)) -> Pos {
+return x.1;
+});
+var found: Vec[Pos] = Vec.new();
+var others: Vec[Pos] = Vec.new();
+for x2 in moves {
+let x3 = &x2;
+if x3.start < pos.start {
+found.push(x2);
+} else {
+others.push(x2);
+}
+}
+let (before, after_): (Vec[Pos], Vec[Pos]) = (found, others);
+var after2: Vec[Pos] = after_;
+if before.is_empty() and (not self.outlives_round(p.local, pos)) {
+after2.clear();
+}
+let sometimes = state.full[i] ? " on some of the ways here" : "";
+let whole: String = ((name2.as_str() == used.as_str()) or state.empty[self.paths.find(&MirPlace.of(p.local)) orelse i]) ? String.new() : String.format(f", so {used} is not whole");
+let value: (String, Option[String]) = match (before.last(), after2.first()) {
+(Option.some(at2), _) => (String.format(f"{name2} has been moved{sometimes}, at {c.at(*at2)}{whole}"), self.keeping(&place2)),
+(Option.none, Option.some(at3)) if (at3.start == pos.start) => (String.format(f"{name2} is moved here in every round of the loop, and holds nothing after the first"), self.keeping(&place2)),
+(Option.none, Option.some(at4)) => (String.format(f"{name2} has been moved in an earlier round of the loop, at {c.at(*at4)}{whole}"), self.keeping(&place2)),
+(Option.none, Option.none) => (String.format(f"{name2} has no value yet{sometimes}"), Option.some(String.from("give it a value on every way to this place, or when it is declared"))),
+};
+let (message, hint) = value;
+c.report("MEM-5", pos, message, hint);
+}
+
+pub fn outlives_round(&self, local: MirLocal, pos: Pos) effects [alloc, trap] -> bool {
+let m = self.c.mir;
+let reached = fn [m] (from: Vec[Bb]) -> Vec[bool] {
+var seen2: Vec[bool] = Vec[bool].filled(m.blocks.len(), false);
+var open: Vec[u32] = from;
+loop {
+match open.pop() {
+Option.some(b) => {
+if not core.mem.replace(&mut seen2[usize.from(b)], true) {
+open.extend(m.blocks[usize.from(b)].term.successors());
+}
+}
+_ => {
+break;
+}
+}
+}
+return seen2;
+};
+let next = fn [&reached, m] (b2: Bb) -> Vec[bool] {
+return reached(m.blocks[usize.from(b2)].term.successors());
+};
+let all2: Range[u32] = 0_u32..u32.truncate(m.blocks.len());
+let in_text = fn [m, pos] (b3: &Bb) -> bool {
+return (m.blocks[usize.from(*b3)].pos == pos) or m.blocks[usize.from(*b3)].stmts.iter().any(fn [pos] (s: &MirStmt) -> bool {
+return s.pos == pos;
+});
+};
+var here2: u32;
+var after3: Vec[bool];
+match all2.clone().filter(fn [&in_text] (x: &u32) -> bool {
+return in_text(x);
+}).map(fn [&next] (b4: u32) -> (u32, Vec[bool]) {
+return (b4, next(b4));
+}).find(fn (p0: &(u32, Vec[bool])) -> bool {
+let (b5, after2) = p0;
+return after2[usize.from(*b5)];
+}) {
+Option.some((here3, after4)) => {
+here2 = here3;
+after3 = after4;
+}
+_ => {
+return false;
+}
+}
+let round2: Vec[Bb] = all2.filter(fn [&after3, &next, here2] (b6: &u32) -> bool {
+return after3[usize.from(*b6)] and next(*b6)[usize.from(here2)];
+}).collect[Vec[u32]]();
+var list2: Vec[&MirStmt] = Vec.new();
+for x2 in round2.iter() {
+for x3 in &m.blocks[usize.from(*x2)].stmts {
+list2.push(x3);
+}
+}
+let first: Option[u32] = list2.into_iter().map(fn (s2: &MirStmt) -> u32 {
+return s2.pos.start;
+}).filter(fn (x4: &u32) -> bool {
+return (*x4) > 0;
+}).min();
+return first.is_some_and(fn [m, local] (x5: u32) -> bool {
+return m.locals[usize.from(local)].pos.start < x5;
+});
+}
+
+pub fn keeping(&self, p: &MirPlace) effects [alloc, trap] -> Option[String] {
+let name2: String = self.c.place_name(p);
+if name2.contains('`') or name2.starts_with("a temporary") {
+return Option.none;
+}
+return Option.some(String.format(f"lend it with `&{name2}` where it only has to be looked at, or give away a clone"));
+}
+
+pub fn target(&mut self, state: &State, to: &MirPlace, pos: Pos) effects [alloc, trap] {
+for k2 in 0_usize..to.steps.len() {
+let part: MirPlace = MirPlace(local: to.local, steps: to.steps.span()[0..k2].to_vec());
+let i: usize = self.paths.find(&part) orelse {
+return;
+};
+let pointer: bool = to.steps[k2].0 is Proj.deref | Proj.index(_);
+if state.empty[i] or pointer {
+self.ready(state, &part, pos);
+return;
+}
+}
+}
+
+pub fn movable(&mut self, p: &MirPlace, pos: Pos) effects [alloc, trap] {
+let c = self.c;
+let ty2: Ty = p.ty(c.mir);
+let name2: String = c.quoted(p);
+label loop_ for (before, step2) in c.steps(p) {
+var value: (static str, static str);
+match (c.through(before, step2), step2) {
+(Option.some(Through.raw), _) if c.library() => {
+return;
+}
+(Option.some(Through.raw), _) => {
+value = ("a static", "a static keeps its value; clone it, or borrow it");
+}
+(Option.some(Through.owned), _) => {
+value = ("a `Box`", "`let value = box.into_inner();` gives the whole value and frees the box, and then its parts can be moved");
+}
+(Option.some(_), Proj.index(_)) => {
+value = ("a view", "`core.mem.replace` puts another value in its place; or borrow or clone it");
+}
+(Option.some(_), _) => {
+value = ("what a borrow refers to", "`core.mem.replace` puts another value in its place, `take()` of an `Option` leaves `none`; or borrow or clone it");
+}
+(Option.none, Proj.index(_)) => {
+value = ("an array", "`core.mem.replace` puts another value in its place; or borrow or clone it");
+}
+(Option.none, Proj.field(_)) if c.implements_drop(before).is_some() => {
+let owner: String = c.cx.show(before);
+c.report("MEM-3", pos, String.format(f"{name2} cannot be moved out of a `{owner}`, because `{owner}` implements `Drop` and needs all its parts"), Option.some(String.from("`core.mem.replace` puts another value in its place")));
+return;
+}
+_ => {
+continue loop_;
+}
+}
+let (what, hint) = value;
+c.report("MEM-3", pos, String.format(f"{name2} is a `{c.cx.show(ty2)}`, which would be moved out of {what}"), Option.some(String.from(hint)));
+let written = c.cx.modules[c.module].text.get(usize.from(pos.start)..usize.from(pos.end)).and_then(fn (t: str) -> Option[str] {
+return t.strip_prefix('*');
+});
+let whole = written.filter(fn (t2: &str) -> bool {
+return t2.chars().all(fn (c2: char) -> bool {
+return c2.is_ascii_alphanumeric() or (c2 == '_');
+});
+});
+match (c.through(before, step2), whole, c.cx.problems.borrow_mut().last_mut()) {
+(Option.some(Through.owned), Option.some(b), Option.some(p2)) => {
+let replace2: Vec[Replacement] = Vec[Replacement].from([Replacement(start: usize.from(pos.start), end: usize.from(pos.end), text: String.format(f"{b}.into_inner()"))]);
+p2.diagnostic.fixes.push(Fix(title: String.format(f"write `{b}.into_inner()`"), grade: Grade.auto, replace: replace2));
+return;
+}
+_ => {
+}
+}
+let clones: bool = c.cx.lang("Clone").is_some_and(fn [c, ty2] (def: DefId) -> bool {
+return c.cx.prove(&TraitRef(def: def, args: Vec[Arg].from([Arg.ty(c.cx.types.plain(ty2))])), c.known.env.span()).is_some();
+});
+let written2 = c.cx.modules[c.module].text.get(usize.from(pos.start)..usize.from(pos.end));
+let place2 = fn (t3: str) -> bool {
+return t3.chars().all(fn (c3: char) -> bool {
+return c3.is_ascii_alphanumeric() or "_.[]*".contains(c3);
+}) and t3.ends_with(fn (c4: char) -> bool {
+return c4 != '.';
+});
+};
+match written2.filter(fn [clones, c, &place2] (t4: &str) -> bool {
+return (clones and (not c.library())) and place2(*t4);
+}) {
+Option.some(text2) => {
+match c.cx.problems.borrow_mut().last_mut() {
+Option.some(p3) => {
+let new: String = text2.starts_with('*') ? String.format(f"({text2}).clone()") : String.format(f"{text2}.clone()");
+let replace3: Vec[Replacement] = Vec[Replacement].from([Replacement(start: usize.from(pos.start), end: usize.from(pos.end), text: new.clone())]);
+p3.diagnostic.fixes.push(Fix(title: String.format(f"write `{new}`"), grade: Grade.auto, replace: replace3));
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+return;
+}
+}
+
+pub fn waiting(&mut self, state: &State, callee: &MirCallee, pos: Pos) effects [alloc, trap] {
+let c = self.c;
+let suspends2: bool = match callee {
+MirCallee.direct(i) => suspends(c.cx, i),
+MirCallee.foreign(_) => false,
+MirCallee.virtual(_, f) | MirCallee.pointer(_, f) | MirCallee.callable(_, f) | MirCallee.abstract(_, f) => (f.effects_.known & SUSPEND) != 0,
+};
+if (not suspends2) or c.library() {
+return;
+}
+for l in 0_usize..c.mir.locals.len() {
+let place2: MirPlace = MirPlace.of(u32.truncate(l));
+let held = &self.held;
+let i3: usize = self.paths.find(&place2).filter(fn [held, state] (i2: &usize) -> bool {
+return state.full[*i2] and (not held.contains(i2));
+}) orelse {
+continue;
+};
+var t: Ty;
+var reason: String;
+match c.cx.must_end(c.mir.locals[l].ty) {
+Option.some((t2, reason2)) => {
+t = t2;
+reason = reason2;
+}
+_ => {
+continue;
+}
+}
+let _ = self.held.insert(i3);
+let shown2: String = c.cx.show(t);
+var value: (String, String);
+match c.local_name(u32.truncate(l)) {
+Option.some(name2) => {
+let has2 = (t == c.cx.types.plain(c.mir.locals[l].ty)) ? "is" : "holds";
+value = (String.format(f"`{name2}` {has2} a `{shown2}`, which is still there while the task waits here: {reason}"), String.format(f"end it before, with `let _ = {name2};`, or give it a block of its own"));
+}
+Option.none => {
+value = (String.format(f"a `{shown2}` without a name is still there while the task waits here, because it lasts until the end of the statement: {reason}"), String.from("take what is needed out of it in a statement of its own, before this one"));
+}
+}
+let (what, hint) = value;
+c.report("CON-26", pos, what, Option.some(hint));
+}
+}
+
+pub fn parts(&self, t: Ty) effects [alloc, trap] -> Vec[(Option[u32], Vec[Ty])] {
+let cx = self.c.cx;
+match &*self.c.kind(t) {
+TyKind.tuple(e) => {
+return Vec[(Option[u32], Vec[Ty])].from([(Option.none, e.clone())]);
+}
+TyKind.closure(c, args) => {
+return Vec[(Option[u32], Vec[Ty])].from([(Option.none, cx.closures.borrow()[usize.from(*c)].captures.iter().map(fn [cx, args] (t2: &Ty) -> Ty {
+return cx.types.subst(*t2, args.span());
+}).collect[Vec[Ty]]())]);
+}
+TyKind.adt(d, args2) => {
+let is_enum: bool = cx.def(*d).kind == DefKind.enum_;
+return (0_u32..u32.truncate(cx.variants(*d).len())).map(fn [is_enum, cx, d, args2] (v: u32) -> (Option[u32], Vec[Ty]) {
+return (is_enum ? Option.some(v) : Option.none, cx.fields(*d, v, args2.span()).into_iter().map(fn (f: Field) -> Ty {
+return f.ty;
+}).collect[Vec[Ty]]());
+}).collect[Vec[(Option[u32], Vec[Ty])]]();
+}
+_ => {
+return Vec[(Option[u32], Vec[Ty])].new();
+}
+}
+}
+
+pub fn part(&self, p: &MirPlace, variant2: Option[u32], k2: usize, ty2: Ty) effects [alloc, trap] -> MirPlace {
+let base: MirPlace = match variant2 {
+Option.some(v) => p.then(Proj.variant(v), p.ty(self.c.mir)),
+Option.none => p.clone(),
+};
+return base.then(Proj.field(u32.truncate(k2)), self.c.cx.types.plain(ty2));
+}
+
+pub fn owes(&self, state: &State, p: &MirPlace) effects [alloc, trap] -> Option[MirPlace] {
+match self.paths.find(p) {
+Option.some(i) => {
+if not state.full[i] {
+return Option.none;
+}
+}
+_ => {
+}
+}
+let t: Ty = p.ty(self.c.mir);
+if not self.c.is_linear(t) {
+return Option.none;
+}
+var fits2: bool = false;
+match &*self.c.kind(t) {
+TyKind.adt(d, _) => {
+fits2 = self.c.cx.is_linear_type(*d);
+}
+_ => {
+}
+}
+let declared2: bool = fits2;
+let parts2: Vec[(Option[u32], Vec[Ty])] = self.parts(t);
+if (declared2 or parts2.is_empty()) or self.paths.find(p).is_none() {
+return Option.some(p.clone());
+}
+return parts2.iter().find_map(fn [self, p, state] (p0: &(Option[u32], Vec[Ty])) -> Option[MirPlace] {
+let (v, types) = p0;
+return types.iter().enumerate().find_map(fn [self, p, v, state] (p02: (usize, &Ty)) -> Option[MirPlace] {
+let (k2, t2) = p02;
+let part: MirPlace = self.part(p, *v, k2, *t2);
+return (not self.c.is_linear(*t2)) ? Option.none : (self.paths.find(&part).is_some() ? self.owes(state, &part) : Option.some(p.clone()));
+});
+});
+}
+
+pub fn dropped(&mut self, state: &State, p: &MirPlace, b: &MirBlock) effects [alloc, trap] {
+let left: MirPlace = self.owes(state, p) orelse {
+return;
+};
+let c = self.c;
+let key2: usize = (self.paths.find(&left) orelse usize.MAX) + ((b.leaving ? 1 : 0) * self.paths.list.len());
+if not self.reported.insert(self.paths.list.len() + key2.min(usize.MAX / 2)) {
+return;
+}
+let (name2, shown2): (String, String) = (c.quoted(&left), c.cx.show(left.ty(c.mir)));
+let made: Pos = c.mir.locals[usize.from(left.local)].pos;
+var fits2: bool = false;
+match &b.term {
+Term.drop(_, next) => {
+var fits3: bool = false;
+match c.mir.blocks[usize.from(*next)].stmts.first() {
+Option.some(MirStmt(kind: MirStmtKind.end(l), ..)) => {
+fits3 = (*l) == p.local;
+}
+_ => {
+}
+}
+fits2 = fits3;
+}
+_ => {
+}
+}
+let ends2: bool = fits2;
+let whole = c.local_name(left.local).filter(fn [&left] (unused0: &str) -> bool {
+return left.steps.is_empty();
+});
+let calls2: Vec[String] = whole.map(fn [c, &left] (name3: str) -> Vec[String] {
+return c.cx.consumers(left.ty(c.mir), name3);
+}).unwrap_or_default();
+var hint: String;
+let seen2 = calls2.span();
+label once loop {
+match seen2 {
+list2 if list2.len() >= 1 => {
+let first = &list2[0];
+let rest = list2[1..list2.len() - 0];
+if rest.len() < 3 {
+{
+let every: String = (b.leaving and (not first.starts_with("try "))) ? String.format(f"; `defer {{ {first}; }}` does it on every way out") : String.new();
+hint = String.format(f"consume it with `{calls2.join("` or `")}`{every}");
+}
+break once;
+}
+}
+_ => {
+}
+}
+match seen2 {
+_ => {
+hint = String.from("move it into a function that takes it, return it, or take it apart with a pattern");
+}
+}
+break;
+}
+let hint2: Option[String] = Option.some(hint);
+if not ends2 {
+let message: String = String.format(f"this would lose the value in {name2}, and a `{shown2}` is linear: it has to be consumed");
+c.report("TYP-31", b.pos, message, hint2);
+} else if b.leaving {
+c.report("TYP-32", b.pos, String.format(f"{name2} has not been consumed when this leaves its scope, and a `{shown2}` is linear"), hint2);
+} else if c.local_name(left.local).is_some() {
+c.report("TYP-31", made, String.format(f"{name2} is not consumed before its scope ends at {c.at(b.pos)}, and a `{shown2}` is linear"), hint2);
+} else {
+c.report("TYP-31", made, String.format(f"nothing consumes this `{shown2}`, which is linear"), hint2);
+}
+}
+
+pub fn opened(&mut self, state: &State, p: &MirPlace, variant2: u32, pos: Pos) effects [alloc, trap] {
+let c = self.c;
+let types: Option[(Option[u32], Vec[Ty])] = self.parts(p.ty(c.mir)).into_iter().find(fn [variant2] (x: &(Option[u32], Vec[Ty])) -> bool {
+return x.0.is_none_or(fn [variant2] (v: u32) -> bool {
+return v == variant2;
+});
+});
+var v2: Option[u32];
+var types2: Vec[Ty];
+match types {
+Option.some((v3, types3)) => {
+v2 = v3;
+types2 = types3;
+}
+_ => {
+return;
+}
+}
+for (k2, t) in types2.iter().enumerate().filter(fn [c] (x2: &(usize, &Ty)) -> bool {
+return c.is_linear(*x2.1);
+}) {
+let part: MirPlace = self.part(p, v2, k2, *t);
+if self.paths.find(&part).is_none() or self.owes(state, &part).is_some() {
+c.report("TYP-31", pos, String.format(f"this pattern leaves {c.quoted(&part)}, which is linear and has to be consumed"), Option.some(String.from("give it a name in the pattern, and consume that")));
+}
+}
+}
+
+}
+
+impl Set {
+pub fn one(i: usize) effects [alloc, trap] -> Set {
+var s: Set = Set.default();
+s.insert(i);
+return s;
+}
+
+pub fn insert(&mut self, i: usize) effects [alloc, trap] {
+if self.n0.len() <= (i / 64) {
+self.n0.resize((i / 64) + 1, 0);
+}
+self.n0[i / 64] |= 1 << (i % 64);
+}
+
+pub fn remove(&mut self, i: usize) effects [alloc, trap] {
+match self.n0.get_mut(i / 64) {
+Option.some(w) => {
+*w &= ~(1 << (i % 64));
+}
+_ => {
+}
+}
+}
+
+pub fn has(&self, i: usize) effects [alloc, trap] -> bool {
+return self.n0.get(i / 64).is_some_and(fn [i] (w: &u64) -> bool {
+return (((*w) >> (i % 64)) & 1) == 1;
+});
+}
+
+pub fn add(&mut self, other: &Set) effects [alloc, trap] -> bool {
+if self.n0.len() < other.n0.len() {
+self.n0.resize(other.n0.len(), 0);
+}
+var changed: bool = false;
+for (a, b) in self.n0.iter_mut().zip(other.n0.iter()) {
+let also: bool = ((*b) & (~(*a))) != 0;
+changed = changed or also;
+*a |= *b;
+}
+return changed;
+}
+
+pub fn is_empty(&self) effects [alloc, trap] -> bool {
+return self.n0.iter().all(fn (w: &u64) -> bool {
+return (*w) == 0;
+});
+}
+
+pub fn iter(&self) effects [alloc, trap] -> IntoIter[usize] {
+var list2: Vec[usize] = Vec.new();
+for x in self.n0.iter().enumerate() {
+let (i, w) = x;
+for x2 in (0_usize..64).filter(fn [w] (b: &usize) -> bool {
+return (((*w) >> (*b)) & 1) == 1;
+}).map(fn [i] (b2: usize) -> usize {
+return (i * 64) + b2;
+}) {
+list2.push(x2);
+}
+}
+return list2.into_iter();
+}
+
+}
+
+impl SpotsKind {
+pub fn shown(self) -> static str {
+return match self {
+SpotsKind.shared => "Shared",
+SpotsKind.exclusive => "Exclusive",
+SpotsKind.own => "Own",
+SpotsKind.open => "Open",
+};
+}
+
+}
+
+impl Spot {
+pub fn same(&self, other: &Spot) effects [alloc, trap] -> bool {
+return (self.kind == other.kind) and (self.ty == other.ty);
+}
+
+}
+
+impl From {
+pub fn of(s: &Spot) effects [alloc, trap] -> From {
+return (s.kind == SpotsKind.open) ? From.open(s.ty) : From.known;
+}
+
+}
+
+impl Made {
+pub fn of(&self, t: Ty) effects [alloc, trap] -> Span[From] in self {
+var found: Option[&(Ty, Vec[From])] = Option.none;
+label once loop {
+for x in self.from.iter() {
+let x2 = &x;
+if x2.0 == t {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+return found.map(fn (x3: &(Ty, Vec[From])) -> Span[From] {
+return x3.1.span();
+}) orelse [].span();
+}
+
+pub fn touches(&self, t: Ty) effects [alloc, trap] -> bool {
+return self.touched.contains(&t);
+}
+
+}
+

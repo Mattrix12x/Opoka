@@ -1,0 +1,393 @@
+//! What other programs seldom use, so that each form of the language is in a test: see
+//! `compiler/crates/opoka-query/tests/features.rs`.
+
+@cfg(none(os("windows")))
+@cfg(pointer_width(64))
+internal use core.cmp.Ordering;
+@cfg(any(os("linux"), os("none")))
+use core.iter.Iterator;
+use core.mem;
+use core.num.Number as Num;
+use core.range.Range;
+
+// Linear values, and an array whose length is worked out.
+linear struct Key {
+    n: u32,
+}
+
+linear enum Held {
+    one(Key),
+    two(Key, Key),
+    none,
+}
+
+ref linear struct Lent {
+    of: &mut u32,
+}
+
+ref linear enum Either {
+    lent(Lent),
+    nothing,
+}
+
+fn give(n: u32) effects [] -> Key {
+    return Key(n: n);
+}
+
+fn back(k: Key) effects [] -> u32 {
+    let Key(n) = k;
+    return n;
+}
+
+fn sum(h: Held) -> u32 {
+    match h {
+        Held.one(k) => {
+            return back(k);
+        }
+        Held.two(a, b) => {
+            return back(a) + back(b);
+        }
+        Held.none => {
+            return 0;
+        }
+    }
+}
+
+fn end(e: Either) {
+    match e {
+        Either.lent(l) => {
+            let Lent(of) = l;
+            *of += 1;
+        }
+        Either.nothing => {
+        }
+    }
+}
+
+@test
+fn linear_values_are_used_once() {
+    assert(sum(Held.one(give(3))) == 3);
+    assert(sum(Held.two(give(4), give(5))) == 9);
+    assert(sum(Held.none) == 0);
+    var n: u32 = 7;
+    end(Either.lent(Lent(of: &mut n)));
+    end(Either.nothing);
+    assert(n == 8);
+}
+
+const WIDTH: usize = 3;
+
+struct Grid {
+    cells: [u8; {WIDTH + 1}],
+}
+
+struct Ring[T, const N: usize] {
+    items: [T; N],
+}
+
+ref enum Few[const N: usize, I: Iterator, I.Item: Copy] {
+    next(I.Item),
+    some([u8; N]),
+    none,
+}
+
+fn cells(g: &Grid) -> usize {
+    return g.cells.len();
+}
+
+@test
+fn lengths_are_worked_out() {
+    let g = Grid(cells: [1; 4]);
+    assert(cells(&g) == 4);
+    let r: Ring[u16, {WIDTH * WIDTH}] = Ring(items: [2; 9]);
+    assert(r.items.len() == 9);
+    let f: Few[2, Range[u8]] = Few.some([1, 2]);
+    match f {
+        Few.some(x) => {
+            assert(x[1] == 2);
+        }
+        _ => {
+            assert(false);
+        }
+    }
+    let e: [u32; 0] = [];
+    assert(e.len() == 0);
+}
+
+// Traits with parameters of all kinds, and what belongs to them.
+@cfg(pointer_width(64))
+@cfg(none(os("windows")))
+internal trait Step[T, const BY: usize] {
+    @cfg(pointer_width(64))
+    @cfg(none(os("windows")))
+    type Next: PartialEq + Format;
+
+    const LEAST: usize;
+
+    fn step(&self, x: T) -> Self.Next;
+}
+
+trait Run[effect E] {
+    fn run(&self) effects [E] -> u32;
+}
+
+trait Pairs[ref I: Iterator, I.Item: PartialEq + Format] {
+    fn starts_with(&self, i: I, x: &I.Item) -> bool;
+}
+
+struct By {
+    @cfg(pointer_width(64))
+    @cfg(none(os("windows")))
+    n: u32,
+}
+
+@cfg(pointer_width(64))
+@cfg(none(os("windows")))
+impl Step[u32, 4] for By {
+    type Next = u64;
+
+    const LEAST: usize = 2;
+
+    fn step(&self, x: u32) -> u64 {
+        return u64.from(x) + u64.from(self.n);
+    }
+}
+
+impl[effect E] Run[E] for By {
+    fn run(&self) effects [E] -> u32 {
+        return self.n;
+    }
+}
+
+impl Pairs[Range[u8]] for By {
+    fn starts_with(&self, i: Range[u8], x: &u8) -> bool {
+        var rest: Range[u8] = i;
+        return rest.next() == Option.some(*x);
+    }
+}
+
+fn least[S: Step[u32, 4], S.Next: Copy + PartialEq](s: &S) -> usize {
+    assert(s.step(1) == s.step(1));
+    return S.LEAST;
+}
+
+@test
+fn traits_have_parameters() {
+    let b = By(n: 5);
+    assert(b.step(1) == 6);
+    assert(least(&b) == 2);
+    assert(b.run() == 5);
+    assert(b.starts_with(3_u8..9, &3));
+}
+
+// One trait for a type with several arguments: a call says which is meant.
+trait Take[T] {
+    const SIZE: usize;
+
+    fn take(&self, x: T) -> T;
+}
+
+impl Take[u8] for By {
+    const SIZE: usize = 1;
+
+    fn take(&self, x: u8) -> u8 {
+        return x + 1;
+    }
+}
+
+impl Take[u32] for By {
+    const SIZE: usize = 4;
+
+    fn take(&self, x: u32) -> u32 {
+        return x + 4;
+    }
+}
+
+trait Nth[const N: usize] {
+    fn num(&self) -> usize;
+}
+
+impl[const N: usize] Nth[N] for By {
+    fn num(&self) -> usize {
+        return N;
+    }
+}
+
+fn by_object(x: &dyn Nth[3]) -> usize {
+    return x.num();
+}
+
+fn by_type[X: Nth[4] + Take[u32]](x: &X) -> usize {
+    return x.num() + usize.truncate(x.take(1));
+}
+
+@test
+fn calls_choose_an_implementation() {
+    let b = By(n: 1);
+    assert(b.take(3_u32) == 7);
+    assert(b.take(3_u8) == 4);
+    let x: u8 = b.take(5);
+    assert(x == 6);
+    assert(by_object(&b) == 3);
+    assert(by_type(&b) == 9);
+}
+
+// Names for types with parameters, unions with parameters, and labels.
+@cfg(pointer_width(64))
+@cfg(none(os("windows")))
+internal type Table[K, const N: usize] = [Option[(K, u32)]; N];
+
+type Same[I: Iterator, I.Item: Copy] = Option[I.Item];
+
+@cfg(pointer_width(64))
+@cfg(none(os("windows")))
+internal union Raw[T: Copy, const N: usize] {
+    all: [T; N],
+    one: T,
+}
+
+ref enum Which[ref I: Iterator, I.Item: PartialEq + Copy, const N: usize, effect E] {
+    several([I.Item; N]),
+    item(I.Item),
+    @cfg(pointer_width(64))
+    @cfg(none(os("windows")))
+    call(&fn() effects [E] -> u32),
+}
+
+ref struct Last[ref I: Iterator, I.Item: PartialEq + Copy] {
+    of: Option[I.Item],
+}
+
+fn value_of[effect E](w: &Which[Range[u8], 1, E]) effects [E] -> u32 {
+    match w {
+        Which.call(f) => {
+            return (*f)();
+        }
+        _ => {
+            return 0;
+        }
+    }
+}
+
+fn seven() effects [] -> u32 {
+    return 7;
+}
+
+@test
+fn names_with_parameters() {
+    var t: Table[u8, 2] = [Option.none; 2];
+    t[1] = Option.some((3, 4));
+    match t[1] {
+        Option.some((k, n)) => {
+            assert(k == 3 and n == 4);
+        }
+        Option.none => {
+            assert(false);
+        }
+    }
+    let s: Same[Range[u8]] = Option.some(1);
+    assert(s == Option.some(1));
+    let r: Raw[u16, 2] = Raw(all: [5, 6]);
+    var one: u16 = 0;
+    unsafe("all of its bytes were written") {
+        one = r.one;
+    }
+    assert(one == 5);
+    let l: Last[Range[u8]] = Last(of: Option.some(3));
+    assert(l.of == Option.some(3));
+    assert(value_of(&Which.call(&seven)) == 7);
+    assert(value_of(&Which.several([1])) == 0);
+}
+
+@test
+fn loops_have_names() {
+    var n: u32 = 0;
+    label outer loop {
+        label inner while true {
+            n += 1;
+            if n == 3 {
+                continue outer;
+            }
+            if n > 5 {
+                break outer;
+            }
+            let some: Option[u32] = n == 4 ? Option.none : Option.some(n);
+            let x: u32 = some orelse continue inner;
+            n = (x * 2) >> 1;
+            let y: u32 = n == 5 ? Option.none : Option.some(n) orelse break outer;
+            assert(y == n);
+        }
+    }
+    assert(n == 5);
+    var bits: u32 = 0x80;
+    bits >>= 3;
+    assert(bits == 0x10);
+}
+
+// Objects of several traits, functions without parameters, and closures that capture nothing by hand.
+trait Named {
+    fn name(&self) -> u32;
+}
+
+impl Named for By {
+    fn name(&self) -> u32 {
+        return self.n;
+    }
+}
+
+fn call(f: fn() effects [] -> u32) effects [] -> u32 {
+    return f();
+}
+
+fn both(x: &dyn Named + Send) -> u32 {
+    return x.name();
+}
+
+@test
+fn functions_are_values() {
+    assert(call(seven) == 7);
+    let f = fn () effects [] -> u32 {
+        return 8;
+    };
+    assert(f() == 8);
+    assert(both(&By(n: 9)) == 9);
+}
+
+// Empty things.
+@cfg(pointer_width(64))
+@cfg(none(os("windows")))
+const NOTHING: Option[Nobody] = Option.none;
+
+enum Nobody {
+}
+
+union Hollow {
+}
+
+struct Unit {
+}
+
+@cfg(pointer_width(64))
+@cfg(none(os("windows")))
+extern "c" {
+}
+
+fn no_way(x: Nobody) -> u32 {
+    match x {
+    }
+}
+
+@test
+fn what_is_empty_works() {
+    match NOTHING {
+        Option.some(x) => {
+            let _ = no_way(x);
+        }
+        Option.none => {
+        }
+    }
+    assert(mem.size_of[Hollow]() == 0);
+    assert(mem.size_of[Unit]() == 0);
+    let Unit() = Unit();
+    let () = ();
+}

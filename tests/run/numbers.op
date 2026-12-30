@@ -1,0 +1,73 @@
+//! Integers of every width, conversions and floats.
+
+use alloc.string.String;
+
+fn show[effect E](out: &mut String, args: core.fmt.Args[E]) effects [alloc, trap, E] {
+    out.clear();
+    out.write(args);
+}
+
+@test
+fn integers() {
+    let a: i8 = -128;
+    assert(a.wrapping_sub(1) == 127);
+    assert(a.checked_sub(1).is_none());
+    assert(a.checked_neg().is_none());
+    assert(a.saturating_sub(1) == -128);
+    assert(a.overflowing_sub(1) == (127, true));
+    assert(a.unsigned_abs() == 128);
+    let b: u7 = 127;
+    assert(b.checked_add(1).is_none() and b.wrapping_add(1) == 0);
+    assert(b.count_ones() == 7 and b.leading_zeros() == 0);
+    let c: u9 = 5;
+    assert(c.leading_zeros() == 6 and c.rotate_left(8) == 258);
+    assert((-7).div_floor(2) == -4 and (-7).rem_floor(2) == 1);
+    assert(-7 / 2 == -3 and -7 % 2 == -1);
+    assert(3_u64.pow(5) == 243 and 2_i8.checked_pow(7).is_none());
+    assert(2_u8.wrapping_pow(9) == 0);
+    assert(((1_u128 << 100) >> 98) == 4);
+    let big: i128 = 170141183460469231731687303715884105727;
+    assert(big.checked_add(1).is_none());
+    assert(big == i128.MAX and i128.MIN == -big - 1);
+    assert(~0_u16 == 65535 and (6 & 3) == 2 and (6 | 3) == 7 and (6 ^ 3) == 5);
+    assert(5.min(3) == 3 and 5.max(3) == 5);
+    assert(1_i32.wrapping_shl(33) == 2);
+}
+
+@test
+fn conversions() {
+    assert(u8.try_from(300_i32).is_none() and u8.try_from(200_i32) == Option.some(200));
+    assert(i8.try_from(200_u8).is_none());
+    assert(u8.truncate(0x1ff_u32) == 255);
+    assert(i8.saturate(-1000) == -128 and u8.saturate(-5) == 0 and u8.saturate(700) == 255);
+    assert(u32.from('A') == 65 and char.try_from(0xd800_u32).is_none());
+    assert(char.try_from(0x1f600_u32) == Option.some('\u{1f600}'));
+    assert(i32.from(true) == 1);
+    assert(f64.from(7_i32) == 7.0 and f32.round_from(0.1) != 0.0);
+    assert(i32.try_truncate(-3.9) == Option.some(-3));
+    assert(u8.try_truncate(256.0).is_none() and u8.try_truncate(-0.5) == Option.some(0));
+    assert(i64.saturate(1.0e300) == i64.MAX and i32.saturate(f64.NAN) == 0);
+    assert(u8.try_truncate(f64.NAN).is_none());
+}
+
+@test
+fn floats() effects [alloc, trap] {
+    assert(0.1 + 0.2 != 0.3 and 7.5 % 2.0 == 1.5);
+    assert(f64.NAN != f64.NAN and not (f64.NAN < 1.0));
+    assert(2.0.sqrt() * 2.0.sqrt() > 1.99 and (-2.5).abs() == 2.5);
+    assert(
+        2.5.floor() == 2.0 and 2.5.ceil() == 3.0 and 2.5.round() == 3.0 and (-2.5).trunc() == -2.0,
+    );
+    var s: String = String.new();
+    show(&mut s, f"{0.1} {1.0} {100.0} {1.0e300} {0.5}");
+    assert(s.as_str() == "0.1 1.0 100.0 1.0e300 0.5");
+    let (x, y, z) = (2.0 / 3.0, 5.0e-324, 1.7976931348623157e308);
+    show(&mut s, f"{x} {y} {z}");
+    assert(s.as_str() == "0.6666666666666666 5.0e-324 1.7976931348623157e308");
+    show(&mut s, f"{x:.3} {2.5:.0} {3.5:.0} {1234.5678:.1} {0.05:.1}");
+    assert(s.as_str() == "0.667 2 4 1234.6 0.1");
+    let third: f32 = 1.0 / 3.0;
+    let minus: f64 = -0.0;
+    show(&mut s, f"{third} {minus} {f64.INFINITY} {f64.NAN}");
+    assert(s.as_str() == "0.33333334 -0.0 inf NaN");
+}

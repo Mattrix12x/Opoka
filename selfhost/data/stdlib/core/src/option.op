@@ -1,0 +1,220 @@
+//! `Option`: a value that may be absent (TYP-21).
+
+use core.mem.replace;
+
+/// Either a value or nothing. `orelse` unwraps it.
+@derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Format)
+pub enum Option[ref linear T] {
+    none,
+    some(T),
+}
+
+impl[ref linear T] Option[T] {
+    pub fn is_some(&self) effects [] -> bool {
+        match self {
+            Option.some(_) => {
+                return true;
+            }
+            Option.none => {
+                return false;
+            }
+        }
+    }
+
+    pub fn is_none(&self) effects [] -> bool {
+        return not self.is_some();
+    }
+
+    /// A borrow of the value inside.
+    pub fn as_ref(&self) effects [] -> Option[&T] in self {
+        match self {
+            Option.some(v) => {
+                return Option.some(v);
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+
+    /// An exclusive borrow of the value inside.
+    pub fn as_mut(&mut self) effects [] -> Option[&mut T] in self {
+        match self {
+            Option.some(v) => {
+                return Option.some(v);
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+
+    /// Moves the value out and leaves `none` in its place.
+    pub fn take(&mut self) effects [] -> Option[T] in *self {
+        return replace(self, Option.none);
+    }
+
+    /// The result of `f` for the value inside, if there is one.
+    pub fn map[ref linear U, F: FnOnce(T) effects [E] -> U, effect E](
+        self,
+        f: F,
+    ) effects [E] -> Option[U] in [self, f] {
+        match self {
+            Option.some(v) => {
+                return Option.some(f(v));
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+}
+
+impl[ref T] Option[T] {
+    /// The option that `f` makes of the value inside.
+    pub fn and_then[ref U, F: FnOnce(T) effects [E] -> Option[U], effect E](
+        self,
+        f: F,
+    ) effects [E] -> Option[U] in [self, f] {
+        match self {
+            Option.some(v) => {
+                return f(v);
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+
+    /// The value inside if `f` holds for it.
+    pub fn filter[F: FnOnce(&T) effects [E] -> bool, effect E](
+        self,
+        f: F,
+    ) effects [E] -> Option[T] in self {
+        match self {
+            Option.some(v) => {
+                return f(&v) ? Option.some(v) : Option.none;
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+
+    /// Whether there is a value and `f` holds for it.
+    pub fn is_some_and[F: FnOnce(T) effects [E] -> bool, effect E](self, f: F) effects [E] -> bool {
+        match self {
+            Option.some(v) => {
+                return f(v);
+            }
+            Option.none => {
+                return false;
+            }
+        }
+    }
+
+    /// Whether there is no value or `f` holds for it.
+    pub fn is_none_or[F: FnOnce(T) effects [E] -> bool, effect E](self, f: F) effects [E] -> bool {
+        match self {
+            Option.some(v) => {
+                return f(v);
+            }
+            Option.none => {
+                return true;
+            }
+        }
+    }
+
+    /// Puts a value in, and gives what was there.
+    pub fn replace(&mut self in value, value: T) effects [] -> Option[T] in *self {
+        return replace(self, Option.some(value));
+    }
+
+    /// The value inside. If there is none, `f` makes one first.
+    pub fn get_or_insert_with[F: FnOnce() effects [E] -> T, effect E](
+        &mut self in f,
+        f: F,
+    ) effects [trap, E] -> &mut T in self {
+        if self.is_none() {
+            *self = Option.some(f());
+        }
+        return self.as_mut() orelse trap("it has just got a value");
+    }
+    /// The value inside, or `default`.
+    pub fn unwrap_or(self, default: T) effects [] -> T in [self, default] {
+        return self orelse default;
+    }
+}
+
+impl[ref T: Copy] Option[&T] {
+    /// A copy of the value that is borrowed.
+    pub fn copied(self) effects [] -> Option[T] in self {
+        match self {
+            Option.some(v) => {
+                return Option.some(*v);
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+}
+
+impl[ref T: Clone] Option[&T] {
+    /// A clone of the value that is borrowed.
+    pub fn cloned(self) effects [alloc, trap] -> Option[T] in self {
+        match self {
+            Option.some(v) => {
+                return Option.some(v.clone());
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+}
+
+/// The value of an `Option`, if there is one, for a loop.
+pub struct IntoIter[ref T] {
+    value: Option[T],
+}
+
+impl[ref T] Iterator for IntoIter[T] {
+    type Item = T;
+
+    fn next(&mut self) effects [] -> Option[T] in *self {
+        return self.value.take();
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.value.is_some() ? 1 : 0;
+    }
+}
+
+impl[ref T] IntoIterator for Option[T] {
+    type Iter = IntoIter[T];
+
+    fn into_iter(self) effects [] -> IntoIter[T] in self {
+        return IntoIter(value: self);
+    }
+}
+
+impl[ref T: Default] Option[T] {
+    /// The value, or the default of its type.
+    pub fn unwrap_or_default(self) effects [alloc, trap] -> T in self {
+        match self {
+            Option.some(x) => {
+                return x;
+            }
+            Option.none => {
+                return T.default();
+            }
+        }
+    }
+}
+
+impl[ref linear T] Default for Option[T] {
+    fn default() effects [] -> Option[T] {
+        return Option.none;
+    }
+}

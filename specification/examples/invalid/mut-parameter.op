@@ -1,0 +1,4 @@
+// expect: hint: a parameter is not reassigned
+fn countdown(mut n: u32) {
+    n -= 1;
+}

@@ -1,0 +1,65 @@
+/// What `evaluate` gives, as text.
+fn hidden_outcome(text: str) effects [alloc, trap] -> alloc.string.String {
+    let ten: i64 = 10;
+    let value: i64 = evaluate(text, &fn [&ten] (name: str) effects [] -> Option[i64] {
+        return name == "x" ? Option.some(*ten) : (name == "big" ? Option.some(
+            9223372036854775807,
+        ) : Option.none);
+    }) catch e {
+        match e {
+            EvalError.unexpected(at) => {
+                return alloc.string.String.format(f"unexpected {at}");
+            }
+            EvalError.ends_too_soon => {
+                return alloc.string.String.from("ends");
+            }
+            EvalError.unknown(at) => {
+                return alloc.string.String.format(f"unknown {at}");
+            }
+            EvalError.overflow => {
+                return alloc.string.String.from("overflow");
+            }
+            EvalError.divides_by_zero => {
+                return alloc.string.String.from("zero");
+            }
+        }
+    };
+    return alloc.string.String.format(f"{value}");
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    let cases: [(static str, static str); 24] = [
+        ("7", "7"),
+        ("2 + 3 * 4", "14"),
+        ("  2*3+4  ", "10"),
+        ("10 - 3 - 2", "5"),
+        ("100 / 7 / 2", "7"),
+        ("-7 / 2", "-3"),
+        ("-(2 - 5) * x", "30"),
+        ("--3", "3"),
+        ("2 - -x", "12"),
+        ("((x))", "10"),
+        ("big", "9223372036854775807"),
+        ("big + 1", "overflow"),
+        ("-big - 2", "overflow"),
+        ("99999999999999999999", "overflow"),
+        ("big * 2", "overflow"),
+        ("1 / (2 - 2)", "zero"),
+        ("", "ends"),
+        ("   ", "ends"),
+        ("(1", "ends"),
+        ("1 +", "ends"),
+        ("2 $ 3", "unexpected 2"),
+        ("1 2", "unexpected 2"),
+        ("(1 + 2))", "unexpected 7"),
+        ("1 + zz", "unknown 4"),
+    ];
+    for c in cases.span() {
+        let (text, expected) = *c;
+        let got: alloc.string.String = hidden_outcome(text);
+        if got.as_str() != expected {
+            trap("a wrong result");
+        }
+    }
+}

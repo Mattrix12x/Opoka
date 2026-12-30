@@ -1,0 +1,5 @@
+// expect: invisible or bidirectional control character U+202E
+fn is_admin(role: str) -> bool {
+    // Check the role ‮ } if (role == "admin") {
+    return role == "admin";
+}

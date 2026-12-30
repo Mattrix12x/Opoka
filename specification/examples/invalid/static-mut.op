@@ -1,0 +1,2 @@
+// expect: hint: a mutable static is declared with `static var`
+static mut COUNT: u32 = 0;

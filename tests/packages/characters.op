@@ -1,0 +1,39 @@
+//! The package `unicode`. `tests/tools/characters.py` compares it with other programs.
+
+use unicode;
+use unicode.normal;
+
+@test
+fn classes_and_letters() effects [alloc, trap] {
+    assert(
+        unicode.is_alphabetic('ż') and unicode.is_alphabetic('中') and not unicode.is_alphabetic(
+            '1',
+        ),
+    );
+    assert(unicode.is_numeric('٣') and unicode.is_uppercase('Ż') and unicode.is_lowercase('ß'));
+    assert(unicode.to_uppercase("straße żółw ŉ").as_str() == "STRASSE ŻÓŁW ʼN");
+    assert(unicode.to_lowercase("ΟΔΥΣΣΕΥΣ İ").as_str() == "οδυσσευς i̇");
+    assert(unicode.fold("Straße") == unicode.fold("STRASSE"));
+}
+
+@test
+fn characters_as_people_see_them() effects [alloc, trap] {
+    let seen: Vec[str] = unicode.graphemes("e\u{301}🇵🇱👩‍👩‍👧\r\nx").collect();
+    assert(seen == Vec.from(["e\u{301}", "🇵🇱", "👩‍👩‍👧", "\r\n", "x"]));
+    assert(unicode.width("中文 e\u{301}") == 6);
+}
+
+@test
+fn normal_forms() effects [alloc, trap] {
+    assert(normal.nfc("z\u{307}").as_str() == "ż" and normal.nfd("ż").as_str() == "z\u{307}");
+    assert(
+        normal.nfkc("ﬁ①").as_str() == "fi1" and normal.nfkd(
+            "각",
+        ).as_str() == "\u{1100}\u{1161}\u{11a8}",
+    );
+    assert(
+        normal.nfc("\u{1100}\u{1161}\u{11a8}").as_str() == "각" and normal.nfd(
+            "a\u{301}\u{323}",
+        ).as_str() == "a\u{323}\u{301}",
+    );
+}

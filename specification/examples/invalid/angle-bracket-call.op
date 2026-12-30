@@ -1,0 +1,5 @@
+// expect: hint: explicit type arguments are written in brackets
+fn pick() -> i32 {
+    let x: i32 = max<i32>(5, 3);
+    return x;
+}

@@ -1,0 +1,76 @@
+//! Uses a library in Rust, which calls a function of this file.
+
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.io;
+
+@layout(c)
+@derive(Copy, Clone, Format)
+struct Stats {
+    count: u32,
+    mean: f64,
+    largest: i64,
+}
+
+@layout(c)
+@derive(Copy, Clone, PartialEq, Format)
+enum Kind {
+    even,
+    odd,
+}
+
+struct Tally {
+    _private: [u8; 0],
+}
+
+type Each = extern "c" fn(Ptr[u8], usize, u32, PtrMut[c.Void]) effects [alloc, trap];
+
+extern "c" {
+    fn sums_stats(values: Ptr[i64], count: usize) effects [] -> Stats;
+
+    fn sums_of_squares(n: i64) effects [] -> i64;
+
+    fn sums_kind(n: i64) effects [] -> Kind;
+
+    fn tally_new() effects [alloc] -> PtrMut[Tally];
+
+    fn tally_add(tally: PtrMut[Tally], word: Ptr[u8]) effects [alloc];
+
+    fn tally_each(tally: Ptr[Tally], each: Each, data: PtrMut[c.Void]) effects [alloc, trap];
+
+    fn tally_free(tally: PtrMut[Tally]) effects [];
+}
+
+@export("op_square")
+pub extern "c" fn square(x: i64) effects [] -> i64 {
+    return x.wrapping_mul(x);
+}
+
+extern "c" fn collect(
+    word: Ptr[u8],
+    length: usize,
+    count: u32,
+    data: PtrMut[c.Void],
+) effects [alloc, trap] {
+    unsafe("Rust gives a `str` for the time of the call, and `data` is the string in `main`") {
+        let text: str = str.from_utf8_unchecked(Span.from_raw(word, length));
+        data.cast[String]().to_mut().write(f"{text}={count} ");
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    let values: [i64; 4] = [3, -7, 12, 4];
+    var words: String = String.new();
+    unsafe("the declarations are those of sums.rs, and the tally is freed once") {
+        io.println(f"{sums_stats(values.span().ptr(), values.len())} {sums_of_squares(10)}");
+        io.println(f"{sums_kind(4)} {sums_kind(5)}");
+        let tally: PtrMut[Tally] = tally_new();
+        tally_add(tally, c"pear".ptr());
+        tally_add(tally, c"apple".ptr());
+        tally_add(tally, c"pear".ptr());
+        tally_each(tally.as_ptr(), collect, PtrMut.from(&mut words).cast[c.Void]());
+        tally_free(tally);
+    }
+    io.println(f"{words}");
+}

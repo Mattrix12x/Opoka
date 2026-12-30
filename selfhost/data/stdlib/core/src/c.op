@@ -1,0 +1,141 @@
+//! What programs in C have: the names of its types of numbers, and strings that end with a zero. C leaves the sizes
+//! of these numbers to the machine, so a declaration that says `Int` or `Long` is right on every one.
+
+use core.ptr.Ptr;
+
+/// `char`, which has a sign on some machines. Strings are bound as `Ptr[u8]`, whatever this is.
+@cfg(arch("x86_64"))
+pub type Char = i8;
+
+@cfg(arch("aarch64"))
+pub type Char = u8;
+
+/// `signed char`.
+pub type SChar = i8;
+
+/// `unsigned char`.
+pub type UChar = u8;
+
+/// `short`.
+pub type Short = i16;
+
+/// `unsigned short`.
+pub type UShort = u16;
+
+/// `int`.
+pub type Int = i32;
+
+/// `unsigned int`.
+pub type UInt = u32;
+
+/// `long`, which is as large as a pointer except on Windows.
+@cfg(none(os("windows")))
+pub type Long = i64;
+
+@cfg(os("windows"))
+pub type Long = i32;
+
+/// `unsigned long`.
+@cfg(none(os("windows")))
+pub type ULong = u64;
+
+@cfg(os("windows"))
+pub type ULong = u32;
+
+/// `long long`.
+pub type LongLong = i64;
+
+/// `unsigned long long`.
+pub type ULongLong = u64;
+
+/// `wchar_t`.
+@cfg(all(none(os("windows")), arch("x86_64")))
+pub type WChar = i32;
+
+@cfg(all(none(os("windows")), arch("aarch64")))
+pub type WChar = u32;
+
+@cfg(os("windows"))
+pub type WChar = u16;
+
+/// `void` behind a pointer: `Ptr[Void]` is `const void *`, and `PtrMut[Void]` is `void *`.
+pub type Void = ();
+
+/// Pointers to functions of C: every type `extern "c" fn(..)`, and no other (FFI-10).
+pub trait Function: Copy {
+}
+
+/// The function at an address, such as one that `dlsym` gives, and nothing if the address is null. That a function of
+/// this type is there belongs to the justification of each call.
+pub fn function_at[F: Function](address: Ptr[Void]) effects [] -> Option[F] {
+    unsafe("an `Option` of a function of C is its address, or null") {
+        return Ptr.from(&address).cast[Option[F]]().read();
+    }
+}
+
+/// The address of a function, for what takes every pointer as `void *`.
+pub fn address_of[F: Function](function: F) effects [] -> Ptr[Void] {
+    unsafe("a function of C is its address") {
+        return Ptr.from(&function).cast[Ptr[Void]]().read();
+    }
+}
+
+/// A string as C has it: bytes up to a zero, which stands only at the end. `c"text"` is one.
+@derive(Copy, Clone, PartialEq, Eq)
+pub ref struct CStr {
+    /// With the zero.
+    all: Span[u8],
+}
+
+impl CStr {
+    /// The bytes as a string of C, if they end with a zero and have no other.
+    pub fn from_bytes(bytes: Span[u8]) effects [] -> Option[CStr] in bytes {
+        var length: usize = 0;
+        for b in bytes {
+            length = length.wrapping_add(1);
+            if *b == 0 {
+                return length == bytes.len() ? Option.some(CStr(all: bytes)) : Option.none;
+            }
+        }
+        return Option.none;
+    }
+
+    /// The string that a pointer from C leads to. This looks for its end.
+    pub unsafe fn from_ptr(start: Ptr[u8]) effects [] -> static CStr
+        safety "a zero follows `start`, and the bytes up to it can be read and do not change as long as the result is used"
+    {
+        var length: usize = 0;
+        unsafe("the caller promises that every byte up to the zero can be read") {
+            while start.add(length).read() != 0 {
+                length = length.wrapping_add(1);
+            }
+            return CStr(all: Span.from_raw(start, length.wrapping_add(1)));
+        }
+    }
+
+    /// The pointer that C takes.
+    pub fn ptr(self) effects [] -> Ptr[u8] {
+        return self.all.ptr();
+    }
+
+    /// The number of bytes, without the zero.
+    pub fn len(self) effects [] -> usize {
+        return self.all.len().wrapping_sub(1);
+    }
+
+    pub fn is_empty(self) effects [] -> bool {
+        return self.all.len() < 2;
+    }
+
+    /// The bytes without the zero.
+    pub fn as_bytes(self) effects [] -> Span[u8] in self {
+        unsafe("the zero is always there, so this is inside") {
+            return Span.from_raw(self.all.ptr(), self.len());
+        }
+    }
+
+    /// The text, if it is UTF-8.
+    pub fn to_str(self) effects [] -> Option[str] in self {
+        return str.from_utf8(self.as_bytes());
+    }
+}

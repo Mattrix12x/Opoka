@@ -1,0 +1,111 @@
+//! Lengths of time.
+
+use core.fmt.Formatter;
+
+/// A length of time, in whole nanoseconds: at most 584 years.
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)
+pub struct Duration {
+    nanos: u64,
+}
+
+impl Duration {
+    pub fn from_secs(count: u64) -> Duration {
+        return Duration(nanos: count * 1_000_000_000);
+    }
+
+    pub fn from_millis(count: u64) -> Duration {
+        return Duration(nanos: count * 1_000_000);
+    }
+
+    pub fn from_micros(count: u64) -> Duration {
+        return Duration(nanos: count * 1000);
+    }
+
+    pub fn from_nanos(count: u64) effects [] -> Duration {
+        return Duration(nanos: count);
+    }
+
+    /// The whole seconds in it. The next three round down too.
+    pub fn as_secs(self) effects [] -> u64 {
+        return self.nanos / 1_000_000_000;
+    }
+
+    pub fn as_millis(self) effects [] -> u64 {
+        return self.nanos / 1_000_000;
+    }
+
+    pub fn as_micros(self) effects [] -> u64 {
+        return self.nanos / 1000;
+    }
+
+    pub fn as_nanos(self) effects [] -> u64 {
+        return self.nanos;
+    }
+
+    /// What is left beyond the whole seconds.
+    pub fn subsec_nanos(self) effects [] -> u32 {
+        return u32.truncate(self.nanos % 1_000_000_000);
+    }
+
+    /// The sum of two durations.
+    pub fn plus(self, other: Duration) -> Duration {
+        return Duration(nanos: self.nanos + other.nanos);
+    }
+
+    pub fn as_secs_f64(self) effects [] -> f64 {
+        return f64.round_from(self.nanos) / 1_000_000_000.0;
+    }
+
+    pub fn is_zero(self) effects [] -> bool {
+        return self.nanos == 0;
+    }
+
+    /// The sum, or the longest duration if it is longer than that.
+    pub fn saturating_add(self, other: Duration) effects [] -> Duration {
+        return Duration(nanos: self.nanos.saturating_add(other.nanos));
+    }
+
+    /// The difference, or nothing if `other` is longer.
+    pub fn saturating_sub(self, other: Duration) effects [] -> Duration {
+        return Duration(nanos: self.nanos.saturating_sub(other.nanos));
+    }
+
+    /// The same length several times.
+    pub fn times(self, count: u64) -> Duration {
+        return Duration(nanos: self.nanos * count);
+    }
+}
+
+/// `1.5s`, `20ms`, `3.25us` or `7ns`: in the largest unit of which there is at least one.
+impl Format for Duration {
+    fn format(&self, out: &mut Formatter) {
+        var one: u64 = 1_000_000_000;
+        var unit: str = "s";
+        while self.nanos < one and one > 1 {
+            one /= 1000;
+            match one {
+                1_000_000 => {
+                    unit = "ms";
+                }
+                1000 => {
+                    unit = "us";
+                }
+                _ => {
+                    unit = "ns";
+                }
+            }
+        }
+        out.write(f"{self.nanos / one}");
+        var rest: u64 = self.nanos % one;
+        if rest > 0 {
+            out.write_str(".");
+            while rest > 0 {
+                // The digits after the point, from the first one.
+                one /= 10;
+                out.write(f"{rest / one}");
+                rest %= one;
+            }
+        }
+        out.write_str(unit);
+    }
+}

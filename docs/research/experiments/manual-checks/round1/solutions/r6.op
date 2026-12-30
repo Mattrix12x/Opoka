@@ -1,0 +1,9 @@
+/// The first word of a text whose words are divided by spaces, or "".
+fn first_word(text: str) -> str in text {
+    for w in text.split(' ') {
+        if not w.is_empty() {
+            return w;
+        }
+    }
+    return "";
+}

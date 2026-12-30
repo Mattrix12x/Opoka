@@ -1,0 +1,5 @@
+// expect: hint: there is no `let .. else`
+fn first(o: Option[u8]) -> u8 {
+    let Option.some(x) = o else { return 0; };
+    return x;
+}

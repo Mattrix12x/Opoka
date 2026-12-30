@@ -1,0 +1,106 @@
+//! Paths as texts with `/` between their parts. Nothing here asks the system.
+
+/// `base` with `part` behind it. If `part` starts at the root, it is the result.
+pub fn join(base: str, part: str) effects [alloc, trap] -> String {
+    var out: String = String.new();
+    if not is_absolute(part) {
+        out.push_str(base);
+        if not base.is_empty() and not base.ends_with('/') {
+            out.push('/');
+        }
+    }
+    out.push_str(part);
+    return out;
+}
+
+/// Whether a path starts at the root.
+pub fn is_absolute(path: str) -> bool {
+    return path.starts_with('/');
+}
+
+/// A path without `/` and `/.` at its end, but for the root.
+fn trimmed(path: str) -> str in path {
+    var p: str = path;
+    while (p.len() > 1 and p.ends_with('/')) or p.ends_with("/.") {
+        p = p[0..p.len() - 1];
+    }
+    return p;
+}
+
+/// The last part of a path, or `none` if that is `..` or if there is none.
+pub fn file_name(path: str) -> Option[str] in path {
+    let p: str = trimmed(path);
+    let (_, name) = p.rsplit_once('/') orelse ("", p);
+    return name.is_empty() or name == ".." or name == "." ? Option.none : Option.some(name);
+}
+
+/// The path without its last part, or `none` for the root and for nothing.
+pub fn parent(path: str) -> Option[str] in path {
+    let p: str = trimmed(path);
+    if p.is_empty() or p == "/" {
+        return Option.none;
+    }
+    let i: usize = p.rfind('/') orelse return Option.some(p[0..0]);
+    return Option.some(i == 0 ? p[0..1] : trimmed(p[0..i]));
+}
+
+/// The last part of a path without what comes after its last `.`, unless it starts with that one.
+pub fn file_stem(path: str) -> Option[str] in path {
+    let name: str = file_name(path) orelse return Option.none;
+    let i: usize = name.rfind('.') orelse return Option.some(name);
+    return Option.some(i == 0 ? name : name[0..i]);
+}
+
+/// What comes after the last `.` of the last part of a path, unless it starts with that one.
+pub fn extension(path: str) -> Option[str] in path {
+    let name: str = file_name(path) orelse return Option.none;
+    let i: usize = name.rfind('.') orelse return Option.none;
+    return i == 0 ? Option.none : Option.some(name[i + 1..name.len()]);
+}
+
+/// The path with another extension, or with none if it is empty.
+pub fn with_extension(path: str, extension: str) effects [alloc, trap] -> String {
+    let stem: str = file_stem(path) orelse return String.from(path);
+    var out: String = join(parent(path) orelse "", stem);
+    if not extension.is_empty() {
+        out.push('.');
+        out.push_str(extension);
+    }
+    return out;
+}
+
+/// The parts of a path, without those that are empty or `.`. A path from the root has `/` as its first part.
+pub fn components(path: str) effects [alloc, trap] -> Vec[str] in path {
+    var out: Vec[str] = Vec.new();
+    if is_absolute(path) {
+        out.push(path[0..1]);
+    }
+    for part in path.split('/') {
+        if not part.is_empty() and part != "." {
+            out.push(part);
+        }
+    }
+    return out;
+}
+
+/// The path without `.`, and without `..` where a part before it can be left out. It may lead elsewhere if that part is
+/// a link.
+pub fn normalize(path: str) effects [alloc, trap] -> String {
+    var parts: Vec[str] = Vec.new();
+    for part in components(path) {
+        let last: str = parts.last().copied() orelse "";
+        if part != ".." or last == ".." or last.is_empty() {
+            parts.push(part);
+        } else if last != "/" {
+            parts.pop();
+        }
+    }
+    if parts.is_empty() {
+        return String.from(".");
+    }
+    var out: String = String.new();
+    for part in parts {
+        out = join(out.as_str(), part);
+    }
+    return out;
+}

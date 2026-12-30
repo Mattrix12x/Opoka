@@ -1,0 +1,4 @@
+// expect: hint: `not` as an operand of a comparison needs parentheses
+fn differ(a: bool, b: bool) -> bool {
+    return a == not b;
+}

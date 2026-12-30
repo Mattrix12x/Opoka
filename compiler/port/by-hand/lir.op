@@ -1,0 +1,4 @@
+//# list
+fn list(items: Vec[String]) effects [alloc, trap] -> String {
+    return items.join(", ");
+}

@@ -1,0 +1,112 @@
+//! The functions that programs without an operating system get from the library, against the operations
+//! that they stand for.
+
+use core.support;
+
+/// Numbers that look random, and the same in each run.
+struct Random {
+    state: u64,
+}
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let x: u64 = (self.state ^ (self.state >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        return x ^ (x >> 32);
+    }
+
+    /// Numbers of every size, and often near the ends of what a type holds.
+    fn wide(&mut self) -> u128 {
+        let bits: u128 = (u128.from(self.next()) << 64) | u128.from(self.next());
+        let less: u128 = u128.from(self.next() % 128);
+        let n: u128 = bits >> less;
+        return match self.next() % 8 {
+            0 => ~n,
+            1 => 1_u128 << less,
+            2 => (1_u128 << less).wrapping_sub(1),
+            _ => n,
+        };
+    }
+
+    /// Floats of every size, with whole numbers and halves among them.
+    fn float(&mut self) -> f64 {
+        let bits: u64 = self.next();
+        return match bits % 6 {
+            0 => f64.from_bits(self.next()),
+            1 => f64.round_from(i64.truncate(self.next()) >> i64.truncate(self.next() % 64)) / 2.0,
+            2 => -f64.round_from(self.next() % 100) * 0.5,
+            3 => f64.from_bits(
+                (self.next() & 0x800f_ffff_ffff_ffff) | ((1023 + self.next() % 130) << 52),
+            ),
+            4 => f64.from_bits(self.next() & 0x800f_ffff_ffff_ffff),
+            _ => f64.round_from(self.next() % 9007199254740993),
+        };
+    }
+}
+
+/// Two floats are the same if they have the same bits, or are both no number.
+fn same(a: f64, b: f64) effects [] -> bool {
+    return a.to_bits() == b.to_bits() or (a != a and b != b);
+}
+
+@test
+fn division_is_exact() {
+    var r: Random = Random(state: 1);
+    for _ in 0..3000 {
+        let a: u128 = r.wide();
+        let b: u128 = r.wide();
+        if b == 0 {
+            continue;
+        }
+        let (q, rest) = support.divide(a, b);
+        assert(q == a / b and rest == a % b);
+        let c: i128 = i128.truncate(a);
+        let d: i128 = i128.truncate(b);
+        let (s, left) = support.divide_signed(c, d);
+        assert(s == (c.checked_div(d) orelse i128.MIN));
+        assert(d == -1 or left == c % d);
+    }
+    let (q, rest) = support.divide(u128.MAX, 3);
+    assert(q == 113427455640312821154458202477256070485 and rest == 0);
+}
+
+@test
+fn numbers_become_the_nearest_floats() {
+    var r: Random = Random(state: 2);
+    for _ in 0..3000 {
+        let n: u128 = r.wide();
+        assert(support.f64_of(n).to_bits() == f64.round_from(n).to_bits());
+        assert(support.f32_of(n).to_bits() == f32.round_from(n).to_bits());
+    }
+    // Exactly between two floats, the even one.
+    assert(support.f64_of(9007199254740993) == 9007199254740992.0);
+    assert(support.f64_of(9007199254740995) == 9007199254740996.0);
+    assert(support.f32_of(u128.MAX).to_bits() == f32.round_from(u128.MAX).to_bits());
+}
+
+@test
+fn floats_become_whole_numbers() {
+    var r: Random = Random(state: 3);
+    for _ in 0..3000 {
+        let x: f64 = r.float();
+        if x == x and x >= 0.0 {
+            assert(support.whole_part(x) == u128.saturate(x));
+        }
+        assert(same(support.without_fraction(x), x.trunc()));
+        assert(same(support.rounded_down(x), x.floor()));
+        assert(same(support.rounded_up(x), x.ceil()));
+        // Halves go to the even number.
+        let half: bool = (x - x.trunc()).abs() == 0.5;
+        assert(same(support.rounded(x), half ? 2.0 * (x / 2.0).round() : x.round()));
+    }
+}
+
+@test
+fn remainders_are_exact() {
+    var r: Random = Random(state: 4);
+    for _ in 0..3000 {
+        let x: f64 = r.float();
+        let y: f64 = r.float();
+        assert(same(support.remainder(x, y), x % y));
+    }
+}

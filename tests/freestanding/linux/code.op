@@ -1,0 +1,109 @@
+//! Part of a module of the Linux kernel.
+
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.trap.TrapReport;
+
+extern "c" {
+    @link_name("op_print")
+    fn c_print(text: Ptr[u8], length: usize) effects [io];
+    @link_name("op_alloc")
+    fn c_alloc(size: usize) effects [alloc] -> PtrMut[u8];
+    @link_name("op_free")
+    fn c_free(p: PtrMut[u8]) effects [];
+    @link_name("op_trap")
+    fn c_trap(text: Ptr[u8], length: usize) effects [io] -> never;
+}
+
+fn print(text: str) effects [io] {
+    unsafe("the kernel copies the text") {
+        c_print(text.as_bytes().ptr(), text.len());
+    }
+}
+
+/// The memory of the kernel.
+struct Kernel {
+    blocks: Atomic[usize],
+}
+
+@global_allocator
+static HEAP: Kernel = Kernel(blocks: Atomic.new(0));
+
+unsafe("`kmalloc` gives each block to one caller, aligned to 8 bytes or to its size if that is a power of two") impl Allocator for Kernel {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        var size: usize = layout.size;
+        if layout.align > 8 {
+            size = layout.align;
+            while size < layout.size {
+                size = size.wrapping_mul(2);
+            }
+        }
+        var p: PtrMut[u8] = PtrMut.null();
+        unsafe("this runs where the kernel may sleep") {
+            p = c_alloc(size);
+        }
+        if p.is_null() {
+            fail AllocError();
+        }
+        let _ = self.blocks.fetch_add_wrapping(1, Ordering.relaxed);
+        return p;
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        let _ = self.blocks.fetch_sub_wrapping(1, Ordering.relaxed);
+        unsafe("it came from `allocate`") {
+            c_free(ptr);
+        }
+    }
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    print(report.place);
+    unsafe("the kernel stops this thread") {
+        c_trap(report.what.as_bytes().ptr(), report.what.len());
+    }
+}
+
+/// Some work: a list that grows, sorting, wide numbers and texts.
+fn report(n: u32) effects [alloc, trap] -> String {
+    var list: Vec[u64] = Vec.new();
+    var x: u64 = 88172645463325252;
+    for _ in 0..n {
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        list.push(x % 1000);
+    }
+    list.span_mut().sort();
+    var product: u128 = 1;
+    for y in list.span() {
+        product = product.wrapping_mul(u128.from(*y) + 1);
+    }
+    return String.format(
+        f"{n} numbers from {list[0]} to {list[list.len() - 1]}, product {product} mod 1000003 = {product % 1000003}",
+    );
+}
+
+@export("op_init")
+pub extern "c" fn init(n: u32) effects [alloc, io, trap] -> i32 {
+    print(report(n).as_str());
+    let left: usize = HEAP.blocks.load(Ordering.relaxed);
+    print(String.format(f"blocks that are left: {left}").as_str());
+    return 0;
+}
+
+@export("op_break")
+pub extern "c" fn break_it(n: u32) effects [io, trap] {
+    let list: [u32; 4] = [1, 2, 3, 4];
+    if list[usize.from(n)] == 0 {
+        print("this is not reached");
+    }
+}

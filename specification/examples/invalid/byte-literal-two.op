@@ -1,0 +1,4 @@
+// expect: a byte literal holds one printable ASCII character or an escape
+fn is_end(b: u8) -> bool {
+    return b == b'\r\n';
+}

@@ -1,0 +1,8 @@
+//! Another one with some of the same parts.
+
+use parts;
+
+@export("second_count")
+pub extern "c" fn count() effects [io] -> u64 {
+    return parts.count();
+}

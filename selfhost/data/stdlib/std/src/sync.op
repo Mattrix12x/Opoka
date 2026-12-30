@@ -1,0 +1,775 @@
+//! Locks, and other ways for threads to wait for each other. All of them wait without using the processor.
+
+use alloc.arc.Arc;
+use alloc.deque.VecDeque;
+use core.cell.Interior;
+use core.fmt.Formatter;
+use core.hint.spin_loop;
+use core.ops.Deref;
+use core.ops.DerefMut;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.time.Duration;
+use std.sys;
+
+/// Nobody has it.
+const FREE: u32 = 0;
+
+/// Somebody has it.
+const TAKEN: u32 = 1;
+
+/// Somebody has it, and others may wait for it.
+const AWAITED: u32 = 2;
+
+/// How often a thread looks before it waits: what it waits for is often a matter of a moment.
+const LOOKS: u32 = 100;
+
+/// How many threads to wake if all of them are meant.
+const ALL: i32 = 0x7fff_ffff;
+
+/// A value that one thread uses at a time:
+///
+///     let total: Mutex[u64] = Mutex.new(0);
+///     *total.lock() += 1;
+///
+/// `lock` waits until the value is free, and gives a guard, through which the value is used. It is free again when the
+/// guard ends. A thread that locks a mutex twice waits for itself forever.
+pub struct Mutex[T] {
+    state: Atomic[u32],
+    value: Interior[T],
+}
+
+unsafe("only the one guard that there is at a time leads to the value") impl[
+    T: Send,
+] Sync for Mutex[T] {
+}
+
+impl[T] Mutex[T] {
+    pub fn new(value: T) effects [] -> Mutex[T] {
+        return Mutex(state: Atomic.new(FREE), value: Interior.new(value));
+    }
+
+    /// Waits until nobody else uses the value, and then gives access to it.
+    pub fn lock(&self) effects [block] -> MutexGuard[T] in self {
+        self.take();
+        return self.guard();
+    }
+
+    /// Access to the value if nobody uses it now. This does not wait.
+    pub fn try_lock(&self) effects [] -> Option[MutexGuard[T]] in self {
+        let _ = self.state.compare_exchange(
+            FREE,
+            TAKEN,
+            Ordering.acquire,
+            Ordering.relaxed,
+        ) catch _ => return Option.none;
+        return Option.some(self.guard());
+    }
+
+    /// The value, for whoever has the mutex exclusively, so that there is nothing to wait for.
+    pub fn get_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the mutex is borrowed exclusively, so there is no guard") {
+            return self.value.get().to_mut();
+        }
+    }
+
+    pub fn into_inner(self) effects [] -> T {
+        let Mutex(value, ..) = self;
+        return value.into_inner();
+    }
+
+    fn guard(&self) effects [] -> MutexGuard[T] in self {
+        return MutexGuard(lock: self, value: self.value.get());
+    }
+
+    fn take(&self) effects [block] {
+        var looks: u32 = 0;
+        loop {
+            let _ = self.state.compare_exchange(
+                FREE,
+                TAKEN,
+                Ordering.acquire,
+                Ordering.relaxed,
+            ) catch seen {
+                looks = looks.wrapping_add(1);
+                if seen == AWAITED or looks == LOOKS {
+                    break;
+                }
+                spin_loop();
+                continue;
+            };
+            return;
+        }
+        // Whoever has waited cannot know whether others still do, so it says that they may.
+        while self.state.swap(AWAITED, Ordering.acquire) != FREE {
+            sys.wait(&self.state, AWAITED);
+        }
+    }
+
+    fn give_back(&self) effects [] {
+        let place: Ptr[Atomic[u32]] = Ptr.from(&self.state);
+        if self.state.swap(FREE, Ordering.release) == AWAITED {
+            sys.wake(place, 1);
+        }
+    }
+}
+
+impl[T: Default] Default for Mutex[T] {
+    fn default() effects [alloc, trap] -> Mutex[T] {
+        return Mutex.new(T.default());
+    }
+}
+
+/// Access to the value of a `Mutex`: `*guard` is that value. Nobody else has access until the guard ends.
+@must_not_suspend("a task that wants the lock would hold up this thread for ever")
+pub ref struct MutexGuard[T] {
+    lock: &Mutex[T],
+    /// The value, by which this is no `Sync` type of its own: that takes more than for the mutex.
+    value: PtrMut[T],
+}
+
+unsafe("the lock can be given back by another thread than the one that has taken it") impl[
+    T: Send,
+] Send for MutexGuard[T] {
+}
+
+unsafe("a shared guard gives shared borrows of the value") impl[T: Sync] Sync for MutexGuard[T] {
+}
+
+impl[T] Deref for MutexGuard[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        unsafe("the guard has the lock") {
+            return self.value.as_ref();
+        }
+    }
+}
+
+impl[T] DerefMut for MutexGuard[T] {
+    fn target_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the guard has the lock, and is borrowed exclusively") {
+            return self.value.as_mut();
+        }
+    }
+}
+
+impl[T] Drop for MutexGuard[T] {
+    fn drop(&mut self) effects [] {
+        self.lock.give_back();
+    }
+}
+
+impl[T: Format] Format for MutexGuard[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+/// Lets threads wait until something about the value of a `Mutex` is true:
+///
+///     var jobs: MutexGuard[VecDeque[Job]] = queue.lock();
+///     while jobs.is_empty() {
+///         jobs = filled.wait(jobs);
+///     }
+///
+/// Whoever changes the value notifies them. A wait can also end for no reason, so it stands in a loop.
+pub struct Condvar {
+    /// Counts the notifications.
+    count: Atomic[u32],
+}
+
+impl Condvar {
+    pub fn new() effects [] -> Condvar {
+        return Condvar(count: Atomic.new(0));
+    }
+
+    /// Gives the lock back, waits for a notification, and takes the lock again.
+    pub fn wait[T](&self, guard: MutexGuard[T]) effects [block] -> MutexGuard[T] in guard {
+        let seen: u32 = self.count.load(Ordering.relaxed);
+        return self.wait_since(guard, seen);
+    }
+
+    /// The same, but if there has been a notification since the count was `seen`, the wait does not even begin. If
+    /// something can change without the lock, the count has to be read before looking at that.
+    fn wait_since[T](
+        &self,
+        guard: MutexGuard[T],
+        seen: u32,
+    ) effects [block] -> MutexGuard[T] in guard {
+        guard.lock.give_back();
+        sys.wait(&self.count, seen);
+        guard.lock.take();
+        return guard;
+    }
+
+    /// Waits as long as `condition` is true for the value.
+    pub fn wait_while[T, F: FnMut(&mut T) effects [E] -> bool, effect E](
+        &self,
+        guard: MutexGuard[T],
+        condition: F,
+    ) effects [block, E] -> MutexGuard[T] in guard {
+        var held: MutexGuard[T] = guard;
+        var test: F = condition;
+        while test(&mut *held) {
+            held = self.wait(held);
+        }
+        return held;
+    }
+
+    /// The same, for at most so long. The second result is `false` if the time was over first.
+    pub fn wait_while_for[T, F: FnMut(&mut T) effects [E] -> bool, effect E](
+        &self,
+        guard: MutexGuard[T],
+        time: Duration,
+        condition: F,
+    ) effects [block, io, E] -> (MutexGuard[T], bool) in guard {
+        let end: Duration = sys.now().saturating_add(time);
+        var held: MutexGuard[T] = guard;
+        var test: F = condition;
+        while test(&mut *held) {
+            let left: Duration = end.saturating_sub(sys.now());
+            if left.is_zero() {
+                return (held, false);
+            }
+            let seen: u32 = self.count.load(Ordering.relaxed);
+            held.lock.give_back();
+            sys.wait_for(&self.count, seen, left);
+            held.lock.take();
+        }
+        return (held, true);
+    }
+
+    /// Wakes one of the threads that wait, if there is one.
+    pub fn notify_one(&self) effects [] {
+        let _ = self.count.fetch_add_wrapping(1, Ordering.release);
+        sys.wake(Ptr.from(&self.count), 1);
+    }
+
+    /// Wakes all threads that wait.
+    pub fn notify_all(&self) effects [] {
+        let _ = self.count.fetch_add_wrapping(1, Ordering.release);
+        sys.wake(Ptr.from(&self.count), ALL);
+    }
+}
+
+impl Default for Condvar {
+    fn default() effects [] -> Condvar {
+        return Condvar.new();
+    }
+}
+
+/// A value that several threads read at once, or that one changes. For short uses, a `Mutex` is faster.
+///
+/// A thread that reads and wants to read once more can wait forever: a thread that wants to write may be in between.
+pub struct RwLock[T] {
+    /// How many read the value, or `WRITTEN`, and `CROWD` if threads may wait.
+    state: Atomic[u32],
+    /// Counts how often the threads that wait have been woken.
+    turns: Atomic[u32],
+    value: Interior[T],
+}
+
+const WRITTEN: u32 = 0x7fff_ffff;
+
+/// So many readers that one more would look like a writer.
+const FULL: u32 = 0x7fff_fffe;
+
+const CROWD: u32 = 0x8000_0000;
+
+unsafe("readers only get shared borrows, and a writer is alone") impl[
+    T: Send + Sync,
+] Sync for RwLock[T] {
+}
+
+impl[T] RwLock[T] {
+    pub fn new(value: T) effects [] -> RwLock[T] {
+        return RwLock(state: Atomic.new(0), turns: Atomic.new(0), value: Interior.new(value));
+    }
+
+    /// Waits until nobody changes the value or waits for that, and then gives shared access.
+    pub fn read(&self) effects [block] -> ReadGuard[T] in self {
+        var looks: u32 = 0;
+        loop {
+            let seen: u32 = self.state.load(Ordering.relaxed);
+            if seen < FULL {
+                let _ = self.state.compare_exchange_weak(
+                    seen,
+                    seen.wrapping_add(1),
+                    Ordering.acquire,
+                    Ordering.relaxed,
+                ) catch _ => continue;
+                return ReadGuard(lock: self, value: self.value.get());
+            }
+            self.rest(seen, &mut looks);
+        }
+    }
+
+    /// Waits until nobody else uses the value, and then gives access for changing it.
+    pub fn write(&self) effects [block] -> WriteGuard[T] in self {
+        var looks: u32 = 0;
+        loop {
+            let seen: u32 = self.state.load(Ordering.relaxed);
+            if (seen & ~CROWD) == 0 {
+                let _ = self.state.compare_exchange_weak(
+                    seen,
+                    seen | WRITTEN,
+                    Ordering.acquire,
+                    Ordering.relaxed,
+                ) catch _ => continue;
+                return WriteGuard(lock: self, value: self.value.get());
+            }
+            self.rest(seen, &mut looks);
+        }
+    }
+
+    /// The value, for whoever has the lock exclusively, so that there is nothing to wait for.
+    pub fn get_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the lock is borrowed exclusively, so there is no guard") {
+            return self.value.get().to_mut();
+        }
+    }
+
+    pub fn into_inner(self) effects [] -> T {
+        let RwLock(value, ..) = self;
+        return value.into_inner();
+    }
+
+    /// Lets some time pass because the state is still `seen`, which does not do.
+    fn rest(&self, seen: u32, looks: &mut u32) effects [block] {
+        if *looks < LOOKS and (seen & CROWD) == 0 {
+            *looks = looks.wrapping_add(1);
+            spin_loop();
+            return;
+        }
+        // If this finds the turn that comes after the state below, it also finds the state after it.
+        let turn: u32 = self.turns.load(Ordering.acquire);
+        if (seen & CROWD) == 0 {
+            let _ = self.state.compare_exchange(
+                seen,
+                seen | CROWD,
+                Ordering.relaxed,
+                Ordering.relaxed,
+            ) catch _ => return;
+        } else if self.state.load(Ordering.relaxed) != seen {
+            return;
+        }
+        sys.wait(&self.turns, turn);
+    }
+
+    /// Nobody uses the value now, and threads may wait. If somebody has taken it in the meantime, waking the others is
+    /// up to them.
+    fn next_turn(&self) effects [] {
+        let turns: Ptr[Atomic[u32]] = Ptr.from(&self.turns);
+        let _ = self.state.compare_exchange(
+            CROWD,
+            0,
+            Ordering.relaxed,
+            Ordering.relaxed,
+        ) catch _ => return;
+        let _ = self.turns.fetch_add_wrapping(1, Ordering.release);
+        sys.wake(turns, ALL);
+    }
+}
+
+impl[T: Default] Default for RwLock[T] {
+    fn default() effects [alloc, trap] -> RwLock[T] {
+        return RwLock.new(T.default());
+    }
+}
+
+/// Shared access to the value of a `RwLock`.
+@must_not_suspend("a task that wants the lock would hold up this thread for ever")
+pub ref struct ReadGuard[T] {
+    lock: &RwLock[T],
+    value: PtrMut[T],
+}
+
+unsafe("a guard can end on another thread, and gives shared borrows of the value") impl[
+    T: Send + Sync,
+] Send for ReadGuard[T] {
+}
+
+unsafe("a shared guard gives shared borrows of the value") impl[T: Send + Sync] Sync for ReadGuard[
+    T,
+] {
+}
+
+impl[T] Deref for ReadGuard[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        unsafe("nobody changes the value as long as there is a guard for reading") {
+            return self.value.as_ref();
+        }
+    }
+}
+
+impl[T] Drop for ReadGuard[T] {
+    fn drop(&mut self) effects [] {
+        let lock: &RwLock[T] = self.lock;
+        if lock.state.fetch_sub_wrapping(1, Ordering.release) == (CROWD | 1) {
+            lock.next_turn();
+        }
+    }
+}
+
+impl[T: Format] Format for ReadGuard[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+/// Exclusive access to the value of a `RwLock`.
+@must_not_suspend("a task that wants the lock would hold up this thread for ever")
+pub ref struct WriteGuard[T] {
+    lock: &RwLock[T],
+    value: PtrMut[T],
+}
+
+unsafe("the lock can be given back by another thread than the one that has taken it") impl[
+    T: Send + Sync,
+] Send for WriteGuard[T] {
+}
+
+unsafe("a shared guard gives shared borrows of the value") impl[T: Send + Sync] Sync for WriteGuard[
+    T,
+] {
+}
+
+impl[T] Deref for WriteGuard[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        unsafe("the guard has the lock") {
+            return self.value.as_ref();
+        }
+    }
+}
+
+impl[T] DerefMut for WriteGuard[T] {
+    fn target_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the guard has the lock, and is borrowed exclusively") {
+            return self.value.as_mut();
+        }
+    }
+}
+
+impl[T] Drop for WriteGuard[T] {
+    fn drop(&mut self) effects [] {
+        let lock: &RwLock[T] = self.lock;
+        if (lock.state.fetch_and(CROWD, Ordering.release) & CROWD) != 0 {
+            lock.next_turn();
+        }
+    }
+}
+
+impl[T: Format] Format for WriteGuard[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+/// A value that is made once, when it is first needed, such as in a static:
+///
+///     static TABLE: OnceLock[Table] = OnceLock.new();
+///
+///     let table: &Table = TABLE.get_or_init(fn () effects [alloc, trap] -> Table {
+///         return Table.build();
+///     });
+pub struct OnceLock[T] {
+    state: Atomic[u32],
+    value: Interior[Option[T]],
+}
+
+/// The value is there, and stays as it is.
+const READY: u32 = 3;
+
+unsafe("the value is written once, before anybody can borrow it") impl[
+    T: Send + Sync,
+] Sync for OnceLock[T] {
+}
+
+impl[T] OnceLock[T] {
+    pub fn new() effects [] -> OnceLock[T] {
+        return OnceLock(state: Atomic.new(FREE), value: Interior.new(Option.none));
+    }
+
+    /// The value, if it has been made.
+    pub fn get(&self) effects [] -> Option[&T] in self {
+        if self.state.load(Ordering.acquire) != READY {
+            return Option.none;
+        }
+        unsafe("the value is there, and nobody changes it any more") {
+            return self.value.get().to_ref().as_ref();
+        }
+    }
+
+    /// The value, which `f` makes if nobody has made it. If another thread is making it, this waits. `f` must not ask
+    /// for the same value: it would wait for itself.
+    pub fn get_or_init[F: FnOnce() effects [E] -> T, effect E](
+        &self,
+        f: F,
+    ) effects [block, trap, E] -> &T in self {
+        if self.begins() {
+            self.finish(f());
+        }
+        return self.get() orelse trap("a value that is made once has got lost");
+    }
+
+    /// Stores the value, or fails with it if there is one already.
+    pub fn set(&self, value: T) fails T effects [block] {
+        if not self.begins() {
+            fail value;
+        }
+        self.finish(value);
+    }
+
+    pub fn into_inner(self) effects [] -> Option[T] {
+        let OnceLock(value, ..) = self;
+        return value.into_inner();
+    }
+
+    /// Whether this thread is the one that makes the value. If not, the value is there when this returns.
+    fn begins(&self) effects [block] -> bool {
+        loop {
+            // Whoever uses the value gets it from `get`, which knows that it has been written.
+            match self.state.load(Ordering.relaxed) {
+                READY => {
+                    return false;
+                }
+                FREE => {
+                    let _ = self.state.compare_exchange(
+                        FREE,
+                        TAKEN,
+                        Ordering.relaxed,
+                        Ordering.relaxed,
+                    ) catch _ => continue;
+                    return true;
+                }
+                TAKEN => {
+                    let _ = self.state.compare_exchange(
+                        TAKEN,
+                        AWAITED,
+                        Ordering.relaxed,
+                        Ordering.relaxed,
+                    ) catch _ => continue;
+                }
+                _ => {
+                }
+            }
+            sys.wait(&self.state, AWAITED);
+        }
+    }
+
+    fn finish(&self, value: T) effects [] {
+        unsafe("only this thread uses the place, and there is no value yet that this could lose") {
+            self.value.get().write(Option.some(value));
+        }
+        let place: Ptr[Atomic[u32]] = Ptr.from(&self.state);
+        if self.state.swap(READY, Ordering.release) == AWAITED {
+            sys.wake(place, ALL);
+        }
+    }
+}
+
+impl[T] Default for OnceLock[T] {
+    fn default() effects [] -> OnceLock[T] {
+        return OnceLock.new();
+    }
+}
+
+/// Lets a number of threads go on together: each waits until all of them have come.
+pub struct Barrier {
+    parties: usize,
+    /// How many have come, and how often all of them had.
+    here: Mutex[(usize, u64)],
+    all: Condvar,
+}
+
+impl Barrier {
+    pub fn new(parties: usize) effects [] -> Barrier {
+        return Barrier(parties: parties, here: Mutex.new((0, 0)), all: Condvar.new());
+    }
+
+    /// Waits for the others. For one of them, the result is `true`.
+    pub fn wait(&self) effects [block] -> bool {
+        var here: MutexGuard[(usize, u64)] = self.here.lock();
+        here.0 = here.0.wrapping_add(1);
+        if here.0 >= self.parties {
+            here.0 = 0;
+            here.1 = here.1.wrapping_add(1);
+            self.all.notify_all();
+            return true;
+        }
+        let round: u64 = here.1;
+        while here.1 == round {
+            here = self.all.wait(here);
+        }
+        return false;
+    }
+}
+
+/// A queue between threads, as the two ends that put values in and take them out. A send waits while `capacity` values
+/// are in it; with `usize.MAX`, it never waits. With a capacity of 0, it waits until a receiver has taken the value.
+///
+///     let (sender, receiver) = channel[Job](16);
+///
+/// Both ends can be cloned, for several threads that send or receive. Each value goes to one receiver.
+pub fn channel[T](capacity: usize) effects [alloc, trap] -> (Sender[T], Receiver[T]) {
+    let shared: Arc[Channel[T]] = Arc.new(
+        Channel(
+            capacity: capacity,
+            queue: Mutex.new(Queue(values: VecDeque.new(), sent: 0, taken: 0)),
+            senders: Atomic.new(1),
+            receivers: Atomic.new(1),
+            filled: Condvar.new(),
+            emptied: Condvar.new(),
+        ),
+    );
+    return (Sender(channel: shared.clone()), Receiver(channel: shared));
+}
+
+struct Channel[T] {
+    capacity: usize,
+    queue: Mutex[Queue[T]],
+    /// How many ends there are. A destructor cannot wait for a lock, so these change without it.
+    senders: Atomic[usize],
+    receivers: Atomic[usize],
+    /// For receivers: there is a value, or no sender any more.
+    filled: Condvar,
+    /// For senders: there is space, or somebody has taken a value, or there is no receiver any more.
+    emptied: Condvar,
+}
+
+struct Queue[T] {
+    values: VecDeque[T],
+    /// How many values have ever been put in, and how many have been taken out.
+    sent: u64,
+    taken: u64,
+}
+
+/// The end of a channel that puts values in.
+pub struct Sender[T] {
+    channel: Arc[Channel[T]],
+}
+
+impl[T] Sender[T] {
+    /// Puts a value in, and waits for space if there is none. The result is `false` if every receiver is gone, so that
+    /// nobody could take the value. It is destroyed then.
+    pub fn send(&self, value: T) effects [alloc, block, trap] -> bool {
+        let c: &Channel[T] = &*self.channel;
+        var queue: MutexGuard[Queue[T]] = c.queue.lock();
+        loop {
+            let seen: u32 = c.emptied.count.load(Ordering.acquire);
+            if c.receivers.load(Ordering.acquire) == 0 {
+                return false;
+            }
+            if queue.values.len() < c.capacity.max(1) {
+                break;
+            }
+            queue = c.emptied.wait_since(queue, seen);
+        }
+        queue.values.push_back(value);
+        queue.sent += 1;
+        let mine: u64 = queue.sent;
+        c.filled.notify_one();
+        if c.capacity > 0 {
+            return true;
+        }
+        loop {
+            let seen: u32 = c.emptied.count.load(Ordering.acquire);
+            if queue.taken >= mine {
+                return true;
+            }
+            if c.receivers.load(Ordering.acquire) == 0 {
+                // Nobody has taken it, so it is still the only value in there. It ends after the lock.
+                let left: Option[T] = queue.values.pop_back();
+                let _ = queue;
+                return left.is_none();
+            }
+            queue = c.emptied.wait_since(queue, seen);
+        }
+    }
+}
+
+impl[T] Clone for Sender[T] {
+    /// Another sender for the same channel.
+    fn clone(&self) effects [] -> Sender[T] {
+        let _ = self.channel.senders.fetch_add_wrapping(1, Ordering.relaxed);
+        return Sender(channel: self.channel.clone());
+    }
+}
+
+impl[T] Drop for Sender[T] {
+    fn drop(&mut self) effects [] {
+        if self.channel.senders.fetch_sub_wrapping(1, Ordering.release) == 1 {
+            self.channel.filled.notify_all();
+        }
+    }
+}
+
+/// The end of a channel that takes values out.
+pub struct Receiver[T] {
+    channel: Arc[Channel[T]],
+}
+
+impl[T] Receiver[T] {
+    /// Takes the oldest value out, and waits for one if there is none. The result is `none` if every sender is gone and
+    /// nothing is left, so this goes over all that is sent:
+    ///
+    ///     loop {
+    ///         let job: Job = receiver.receive() orelse break;
+    ///     }
+    pub fn receive(&self) effects [block, trap] -> Option[T] {
+        let c: &Channel[T] = &*self.channel;
+        var queue: MutexGuard[Queue[T]] = c.queue.lock();
+        loop {
+            let seen: u32 = c.filled.count.load(Ordering.acquire);
+            let value: Option[T] = c.pop(&mut queue);
+            if value.is_some() or c.senders.load(Ordering.acquire) == 0 {
+                return value;
+            }
+            queue = c.filled.wait_since(queue, seen);
+        }
+    }
+
+    /// Takes the oldest value out if there is one now. This does not wait for a sender.
+    pub fn try_receive(&self) effects [block, trap] -> Option[T] {
+        let c: &Channel[T] = &*self.channel;
+        var queue: MutexGuard[Queue[T]] = c.queue.lock();
+        return c.pop(&mut queue);
+    }
+}
+
+impl[T] Channel[T] {
+    fn pop(&self, queue: &mut MutexGuard[Queue[T]]) -> Option[T] {
+        let value: T = queue.values.pop_front() orelse return Option.none;
+        queue.taken += 1;
+        // Without a capacity, the one that has sent this value waits, and maybe others with it.
+        if self.capacity == 0 {
+            self.emptied.notify_all();
+        } else {
+            self.emptied.notify_one();
+        }
+        return Option.some(value);
+    }
+}
+
+impl[T] Clone for Receiver[T] {
+    /// Another receiver for the same channel.
+    fn clone(&self) effects [] -> Receiver[T] {
+        let _ = self.channel.receivers.fetch_add_wrapping(1, Ordering.relaxed);
+        return Receiver(channel: self.channel.clone());
+    }
+}
+
+impl[T] Drop for Receiver[T] {
+    fn drop(&mut self) effects [] {
+        if self.channel.receivers.fetch_sub_wrapping(1, Ordering.release) == 1 {
+            self.channel.emptied.notify_all();
+        }
+    }
+}

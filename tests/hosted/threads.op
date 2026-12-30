@@ -1,0 +1,273 @@
+//! Threads that borrow, that give results, and that go on alone. In the interpreter, each test runs in many orders.
+
+use alloc.arc.Arc;
+use alloc.arc.Weak;
+use alloc.vec.Vec;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.time.Duration;
+use std.thread;
+use std.thread.JoinHandle;
+use std.thread.Scope;
+
+fn double_all(values: SpanMut[u32]) effects [alloc, block, trap] {
+    let (left, right) = values.split_at_mut(values.len() / 2);
+    var s: Scope = Scope.new();
+    s.spawn(fn [left] () {
+        for v in left {
+            *v *= 2;
+        }
+    });
+    s.spawn(fn [right] () {
+        for v in right {
+            *v *= 2;
+        }
+    });
+    s.wait();
+}
+
+@test
+fn two_halves_at_once() effects [alloc, block, trap] {
+    var a: [u32; 5] = [1, 2, 3, 4, 5];
+    double_all(a.span_mut());
+    assert(a == [2, 4, 6, 8, 10]);
+}
+
+fn sum(values: Span[u64], parts: usize) effects [alloc, block, trap] -> u64 {
+    var s: Scope = Scope.new();
+    var handles: Vec[JoinHandle[u64]] = Vec.new();
+    let each: usize = values.len() / parts + 1;
+    var from: usize = 0;
+    while from < values.len() {
+        let end: usize = (from + each).min(values.len());
+        let part: Span[u64] = values[from..end];
+        handles.push(
+            s.spawn_with_result(fn [part] () -> u64 {
+                var total: u64 = 0;
+                for v in part {
+                    total += *v;
+                }
+                return total;
+            }),
+        );
+        from = end;
+    }
+    var total: u64 = 0;
+    for h in handles {
+        total += h.join();
+    }
+    s.wait();
+    return total;
+}
+
+@test
+fn results_come_together() effects [alloc, block, trap] {
+    var v: Vec[u64] = Vec.new();
+    for i in 0_u64..30 {
+        v.push(i);
+    }
+    assert(sum(v.span(), 3) == 435);
+}
+
+/// A scope that ends without a thread, and one in a function that can fail.
+fn count(limit: u32) fails u32 effects [alloc, block, trap] -> u32 {
+    let empty: Scope = Scope.new();
+    empty.wait();
+    var done: u32 = 0;
+    {
+        var s: Scope = Scope.new();
+        defer {
+            s.wait();
+        }
+        s.spawn(fn [&mut done] () {
+            *done += 1;
+        });
+        if limit == 0 {
+            fail 5;
+        }
+    }
+    return done;
+}
+
+@test
+fn a_scope_waits_on_every_way_out() effects [alloc, block, trap] {
+    assert((count(1) catch _ => 0) == 1);
+    assert((count(0) catch e => e) == 5);
+}
+
+/// The scope waits until what a thread has taken with it is gone, too.
+@test
+fn what_a_thread_has_taken_ends_with_it() effects [alloc, block, trap] {
+    let ends: Atomic[u32] = Atomic.new(0);
+    var s: Scope = Scope.new();
+    for i in 0_u32..2 {
+        let bell: Bell = Bell(ends: &ends);
+        s.spawn(fn [bell] () {
+            assert(bell.ends.load(Ordering.relaxed) < 2);
+        });
+    }
+    s.wait();
+    assert(ends.load(Ordering.relaxed) == 2);
+}
+
+ref struct Bell {
+    ends: &Atomic[u32],
+}
+
+impl Drop for Bell {
+    fn drop(&mut self) effects [] {
+        let _ = self.ends.fetch_add_wrapping(1, Ordering.relaxed);
+    }
+}
+
+@test
+fn a_thread_goes_on_alone() effects [alloc, block, io, trap] {
+    let n: Arc[Atomic[u32]] = Arc.new(Atomic.new(0));
+    let (a, b) = (n.clone(), n.clone());
+    let h: JoinHandle[u32] = thread.spawn(fn [a] () -> u32 {
+        a.store(1, Ordering.relaxed);
+        return 5;
+    });
+    while not h.is_finished() {
+        thread.sleep(Duration.from_millis(1));
+    }
+    // Whoever knows that the thread has finished knows what it has done.
+    assert(n.load(Ordering.relaxed) == 1);
+    assert(h.join() == 5);
+    let _ = thread.spawn(fn [b] () {
+        b.store(2, Ordering.relaxed);
+    });
+    while n.load(Ordering.relaxed) != 2 {
+        thread.yield_now();
+    }
+}
+
+/// Nobody takes these results, so they have to end by themselves: before or after the handle.
+@test
+fn results_that_nobody_takes() effects [alloc, block, trap] {
+    let ends: Arc[Atomic[u32]] = Arc.new(Atomic.new(0));
+    for _ in 0..2 {
+        let mine: Arc[Atomic[u32]] = ends.clone();
+        let h: JoinHandle[Tracked] = thread.spawn(fn [mine] () -> Tracked {
+            return Tracked(ends: mine);
+        });
+        thread.yield_now();
+        let _ = h;
+    }
+    while ends.load(Ordering.relaxed) != 2 {
+        thread.yield_now();
+    }
+}
+
+struct Tracked {
+    ends: Arc[Atomic[u32]],
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) effects [] {
+        let _ = self.ends.fetch_add_wrapping(1, Ordering.relaxed);
+    }
+}
+
+/// Threads that start threads.
+fn tree(depth: u32) effects [alloc, block, trap] -> u32 {
+    if depth == 0 {
+        return 1;
+    }
+    var s: Scope = Scope.new();
+    let left: JoinHandle[u32] = s.spawn_with_result(
+        fn [depth] () effects [alloc, block, trap] -> u32 {
+            return tree(depth - 1);
+        },
+    );
+    let right: u32 = tree(depth - 1);
+    let all: u32 = left.join() + right;
+    s.wait();
+    return all;
+}
+
+@test
+fn threads_start_threads() effects [alloc, block, trap] {
+    assert(tree(3) == 8);
+}
+
+@test
+fn time_passes() effects [block, io, trap] {
+    let n: usize = thread.available_parallelism();
+    assert(n > 0);
+    thread.sleep(Duration.from_millis(2));
+}
+
+/// A value that looks whether it is used after its end.
+struct Living {
+    there: Atomic[bool],
+    number: u32,
+}
+
+impl Drop for Living {
+    fn drop(&mut self) effects [] {
+        self.number = 0;
+        self.there.store(false, Ordering.relaxed);
+    }
+}
+
+@test
+fn a_weak_link_finds_the_value_or_nothing() effects [alloc, block, trap] {
+    let a: Arc[Living] = Arc.new(Living(there: Atomic.new(true), number: 7));
+    var s: Scope = Scope.new();
+    for _ in 0..2 {
+        let w: Weak[Living] = Arc.downgrade(&a);
+        s.spawn(fn [w] () {
+            let copy: Weak[Living] = w.clone();
+            let _ = w;
+            match copy.upgrade() {
+                Option.some(b) => {
+                    assert(b.number == 7 and b.there.load(Ordering.relaxed));
+                }
+                Option.none => {
+                }
+            }
+        });
+    }
+    s.spawn(fn [a] () {
+        assert(a.number == 7);
+    });
+    s.wait();
+}
+
+@test
+fn who_changes_a_shared_value_is_alone() effects [alloc, block, trap] {
+    var a: Arc[u32] = Arc.new(1);
+    let w: Weak[u32] = Arc.downgrade(&a);
+    let b: Arc[u32] = a.clone();
+    var s: Scope = Scope.new();
+    s.spawn(fn [w] () {
+        match w.upgrade() {
+            Option.some(c) => {
+                assert(*c == 1);
+            }
+            Option.none => {
+            }
+        }
+    });
+    s.spawn(fn [b] () {
+        let known: Weak[u32] = Arc.downgrade(&b);
+        assert(*b == 1);
+        let _ = b;
+        assert(known.strong_count() < 4);
+    });
+    for _ in 0..3 {
+        match Arc.get_mut(&mut a) {
+            Option.some(n) => {
+                *n = 1;
+            }
+            Option.none => {
+                thread.yield_now();
+            }
+        }
+    }
+    s.wait();
+    let last: &mut u32 = Arc.get_mut(&mut a) orelse trap("all others have ended");
+    *last += 1;
+    assert(*a == 2);
+}

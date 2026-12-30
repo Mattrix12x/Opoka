@@ -1,0 +1,22 @@
+[package]
+name = "opoka-lint"
+description = "What is allowed and most likely not meant: lints, and an analysis of the values that variables can have"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-diag.workspace = true
+opoka-mir.workspace = true
+opoka-syntax.workspace = true
+opoka-tree.workspace = true
+opoka-types.workspace = true
+
+[dev-dependencies]
+opoka-query.workspace = true
+opoka-target.workspace = true
+
+[lints]
+workspace = true

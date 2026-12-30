@@ -1,0 +1,156 @@
+//! The normal forms of Unicode 17. The same text can be written in several ways: `é` as one character, or as `e` and an
+//! accent. Texts that look the same are equal only in the same form.
+
+use unicode.tables_nf;
+
+/// The shortest form, in which most text already is: `é` is one character. Take this for comparing and storing.
+pub fn nfc(text: str) effects [alloc, trap] -> String {
+    return composed(apart(text, false));
+}
+
+/// The form in which each accent is a character of its own.
+pub fn nfd(text: str) effects [alloc, trap] -> String {
+    return joined(apart(text, false));
+}
+
+/// As `nfc`, and characters that are only another way to show others become those: `ﬁ` becomes `fi` and `²` becomes `2`.
+/// That is for searching, because something is lost.
+pub fn nfkc(text: str) effects [alloc, trap] -> String {
+    return composed(apart(text, true));
+}
+
+/// As `nfd`, with what `nfkc` does.
+pub fn nfkd(text: str) effects [alloc, trap] -> String {
+    return joined(apart(text, true));
+}
+
+/// A number that says in which order accents come. 0 is a character that is no accent.
+fn class_of(x: u32) -> u8 {
+    if x < 0x300 {
+        return 0;
+    }
+    let i: usize = tables_nf.CLASS_STARTS.span().partition_point(fn [x] (start: &u32) -> bool {
+        return *start <= x;
+    });
+    return tables_nf.CLASSES[i - 1];
+}
+
+/// What a character is made of, by a table.
+fn parts(x: u32, keys: Span[u32], at: Span[u16], data: Span[u32]) -> Option[Span[u32]] in data {
+    let i: usize = keys.binary_search(&x).get() catch _ => return Option.none;
+    return Option.some(data[usize.from(at[i])..usize.from(at[i + 1])]);
+}
+
+const HANGUL: u32 = 0xac00;
+
+/// The characters taken apart, with the accents in their order.
+fn apart(text: str, compatible: bool) effects [alloc, trap] -> Vec[(u32, u8)] {
+    var out: Vec[(u32, u8)] = Vec.with_capacity(text.len());
+    // Where the accents begin that have to be sorted
+    var start: usize = 0;
+    for c in text.chars() {
+        let x: u32 = u32.from(c);
+        if x < 0xa0 {
+            out.push((x, 0));
+            continue;
+        }
+        if x >= HANGUL and x < HANGUL + 11172 {
+            let s: u32 = x - HANGUL;
+            out.push((0x1100 + s / 588, 0));
+            out.push((0x1161 + s % 588 / 28, 0));
+            if s % 28 > 0 {
+                out.push((0x11a7 + s % 28, 0));
+            }
+            continue;
+        }
+        var made: Option[Span[u32]] = Option.none;
+        if compatible {
+            made = parts(
+                x,
+                tables_nf.COMPATIBLE.span(),
+                tables_nf.COMPATIBLE_AT.span(),
+                tables_nf.COMPATIBLE_DATA.span(),
+            );
+        }
+        if made.is_none() {
+            made = parts(
+                x,
+                tables_nf.CANONICAL.span(),
+                tables_nf.CANONICAL_AT.span(),
+                tables_nf.CANONICAL_DATA.span(),
+            );
+        }
+        match made {
+            Option.some(all) => {
+                for y in all {
+                    out.push((*y, class_of(*y)));
+                }
+            }
+            Option.none => out.push((x, class_of(x))),
+        }
+    }
+    // Accents change places only with those next to them, up to a character that is none.
+    for i in 0..out.len() {
+        if out[i].1 == 0 {
+            start = i + 1;
+            continue;
+        }
+        var k: usize = i;
+        while k > start and out[k - 1].1 > out[k].1 {
+            out.swap(k - 1, k);
+            k -= 1;
+        }
+    }
+    return out;
+}
+
+fn joined(parts: Vec[(u32, u8)]) effects [alloc, trap] -> String {
+    var out: String = String.with_capacity(parts.len());
+    for (x, _) in parts {
+        out.push(char.try_from(x) orelse '?');
+    }
+    return out;
+}
+
+/// The character that two become, if there is one.
+fn pair(a: u32, b: u32) -> Option[u32] {
+    if a >= 0x1100 and a < 0x1113 and b >= 0x1161 and b < 0x1176 {
+        return Option.some(HANGUL + ((a - 0x1100) * 21 + b - 0x1161) * 28);
+    }
+    if a >= HANGUL and a < HANGUL + 11172 and (a - HANGUL) % 28 == 0 and b > 0x11a7 and b < 0x11c3 {
+        return Option.some(a + b - 0x11a7);
+    }
+    let i: usize = tables_nf.PAIRS.span().partition_point(fn [a, b] (p: &(u32, u32, u32)) -> bool {
+        return p.0 < a or (p.0 == a and p.1 < b);
+    });
+    let (x, y, made) = *(tables_nf.PAIRS.span().get(i) orelse return Option.none);
+    return x == a and y == b ? Option.some(made) : Option.none;
+}
+
+/// Puts characters together again.
+fn composed(parts: Vec[(u32, u8)]) effects [alloc, trap] -> String {
+    var out: Vec[(u32, u8)] = Vec.with_capacity(parts.len());
+    // The last character that is no accent
+    var base: Option[usize] = Option.none;
+    for (x, class) in parts {
+        match base {
+            Option.some(i) => {
+                // Something of the same class, or a character that is none, stands between and keeps them apart.
+                let last: u8 = out[out.len() - 1].1;
+                let free: bool = i == out.len() - 1 or (last < class and last != 0);
+                let made: Option[u32] = free ? pair(out[i].0, x) : Option.none;
+                if made.is_some() {
+                    out[i].0 = made orelse 0;
+                    continue;
+                }
+            }
+            Option.none => {
+            }
+        }
+        if class == 0 {
+            base = Option.some(out.len());
+        }
+        out.push((x, class));
+    }
+    return joined(out);
+}

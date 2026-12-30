@@ -1,0 +1,37 @@
+//! The product of two matrices of 500 x 500 numbers.
+
+use std.io;
+
+fn product(a: Span[f64], b: Span[f64], n: usize) effects [alloc, trap] -> Vec[f64] {
+    var c: Vec[f64] = Vec.new();
+    for _ in 0..n * n {
+        c.push(0.0);
+    }
+    for i in 0..n {
+        for k in 0..n {
+            let x: f64 = a[i * n + k];
+            for j in 0..n {
+                c[i * n + j] += x * b[k * n + j];
+            }
+        }
+    }
+    return c;
+}
+
+fn main() effects [alloc, io, trap] {
+    let n: usize = 500;
+    var a: Vec[f64] = Vec.new();
+    var b: Vec[f64] = Vec.new();
+    for i in 0..n * n {
+        a.push(f64.round_from(i % 7));
+        b.push(f64.round_from(i % 5));
+    }
+    var sum: f64 = 0.0;
+    for _ in 0..4 {
+        let c: Vec[f64] = product(a.span(), b.span(), n);
+        for x in c.span() {
+            sum += *x;
+        }
+    }
+    io.println(f"{sum:.1}");
+}

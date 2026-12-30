@@ -1,0 +1,95 @@
+//! Error handling: typed error channels, propagation, handling and optional values.
+
+use std.log;
+
+pub enum ParseError {
+    empty,
+    bad_digit(position: usize),
+    too_large,
+}
+
+pub enum ConfigError {
+    parse(ParseError),
+    port_zero,
+}
+
+pub struct Config {
+    pub port: u16,
+}
+
+/// Parses a decimal number without allocating. Failures are values in the error channel.
+pub fn parse_u32(text: str) fails ParseError -> u32 {
+    if text.is_empty() {
+        fail ParseError.empty;
+    }
+    var value: u32 = 0;
+    for (i, byte) in text.bytes().enumerate() {
+        if byte < 0x30 or byte > 0x39 {
+            fail ParseError.bad_digit(position: i);
+        }
+        let digit: u32 = u32.from(byte - 0x30);
+        value = value.checked_mul(10) orelse fail ParseError.too_large;
+        value = value.checked_add(digit) orelse fail ParseError.too_large;
+    }
+    return value;
+}
+
+/// Same error type: `try` propagates directly and marks the call as a failure point.
+pub fn parse_pair(a: str, b: str) fails ParseError -> (u32, u32) {
+    let x: u32 = try parse_u32(a);
+    let y: u32 = try parse_u32(b);
+    return (x, y);
+}
+
+/// Different error type: the conversion is written out with `catch`.
+pub fn parse_config(port_text: str) fails ConfigError -> Config {
+    let raw: u32 = parse_u32(port_text) catch e => fail ConfigError.parse(e);
+    let port: u16 = u16.try_from(raw) orelse fail ConfigError.parse(ParseError.too_large);
+    if port == 0 {
+        fail ConfigError.port_zero;
+    }
+    return Config(port: port);
+}
+
+/// Recovering with a value instead of propagating.
+pub fn port_or_default(text: str) -> u16 {
+    let config: Config = parse_config(text) catch _ => Config(port: 8080);
+    return config.port;
+}
+
+/// Turning a failing call into a stored value, then matching on it.
+pub fn describe(text: str) -> static str {
+    let outcome: Result[Config, ConfigError] = Result.catching(
+        fn [text] () fails ConfigError -> Config {
+            return try parse_config(text);
+        },
+    );
+    match outcome {
+        Result.ok(_) => {
+            return "valid";
+        }
+        Result.err(ConfigError.parse(ParseError.empty)) => {
+            return "empty";
+        }
+        Result.err(_) => {
+            return "invalid";
+        }
+    }
+}
+
+/// A handler block may log and then leave; it must not fall through. Logging is I/O.
+pub fn strict_port(text: str) fails ConfigError effects [alloc, block, io, trap] -> u16 {
+    let config: Config = parse_config(text) catch e {
+        log.warn(f"rejected port {text}");
+        fail e;
+    };
+    return config.port;
+}
+
+@test
+fn errors_flow() {
+    let pair: (u32, u32) = parse_pair("12", "30") catch _ => trap("parse failed");
+    assert(pair.0 == 12 and pair.1 == 30);
+    assert(port_or_default("0") == 8080);
+    assert(describe("") == "empty");
+}

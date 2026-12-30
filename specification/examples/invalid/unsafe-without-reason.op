@@ -1,0 +1,6 @@
+// expect: hint: an unsafe block states why it is sound
+fn first_byte(p: Ptr[u8]) -> u8 {
+    unsafe {
+        return p.read();
+    }
+}

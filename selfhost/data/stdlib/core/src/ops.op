@@ -1,0 +1,49 @@
+//! What the operators and the compiler call: destruction, indexing, dereferencing and calls.
+
+use core.range.Range;
+
+/// `drop` runs when an owned value is destroyed (MEM-7).
+pub trait Drop {
+    fn drop(&mut self) effects [];
+}
+
+/// `x[i]` is the place that `at` returns (TYP-38).
+pub trait Index {
+    type ref linear Item;
+
+    fn at(&self, i: usize) -> &Self.Item in self;
+}
+
+/// `x[i]` where it is assigned or borrowed exclusively.
+pub trait IndexMut: Index {
+    fn at_mut(&mut self, i: usize) -> &mut Self.Item in self;
+}
+
+/// `x[a..b]` is the view that `range` returns.
+pub trait IndexRange {
+    type ref View;
+
+    fn range(&self, r: Range[usize]) -> Self.View in self;
+}
+
+/// `*x` is the place that `target` returns (TYP-38).
+pub trait Deref {
+    type ref linear Target;
+
+    fn target(&self) -> &Self.Target in self;
+}
+
+/// `*x` where it is assigned or borrowed exclusively.
+pub trait DerefMut: Deref {
+    fn target_mut(&mut self) -> &mut Self.Target in self;
+}
+
+/// Bounds for values that can be called; they are written with a call signature (TYP-40).
+pub trait Fn {
+}
+
+pub trait FnMut {
+}
+
+pub trait FnOnce {
+}

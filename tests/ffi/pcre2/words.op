@@ -1,0 +1,52 @@
+//! Finds the words with a capital letter, with PCRE2. It is run with `-l pcre2-8`.
+
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use pcre2;
+use pcre2.Pcre2Code;
+use pcre2.Pcre2MatchData;
+use std.io;
+
+fn main() effects [alloc, block, io, trap] {
+    let text: str = "In Warsaw and in Kraków, not in berlin.";
+    var error: c.Int = 0;
+    var at: usize = 0;
+    unsafe("the text and the pattern are there for the whole block, and both objects are freed once") {
+        let pattern: PtrMut[Pcre2Code] = pcre2.pcre2_compile(
+            c"\\p{Lu}(\\w+)".ptr(),
+            pcre2.PCRE2_ZERO_TERMINATED,
+            pcre2.PCRE2_UTF | pcre2.PCRE2_UCP,
+            PtrMut.from(&mut error),
+            PtrMut.from(&mut at),
+            PtrMut.null(),
+        );
+        if pattern.is_null() {
+            io.println(f"error {error} at {at}");
+            return;
+        }
+        let found: PtrMut[Pcre2MatchData] = pcre2.pcre2_match_data_create_from_pattern(
+            pattern.as_ptr(),
+            PtrMut.null(),
+        );
+        var start: usize = 0;
+        while pcre2.pcre2_match(
+            pattern.as_ptr(),
+            text.as_bytes().ptr(),
+            text.len(),
+            start,
+            0,
+            found,
+            PtrMut.null(),
+        ) > 0 {
+            let places: Span[usize] = Span.from_raw(
+                pcre2.pcre2_get_ovector_pointer(found).as_ptr(),
+                4,
+            );
+            io.println(f"{text[places[0]..places[1]]} {text[places[2]..places[3]]}");
+            start = places[1];
+        }
+        pcre2.pcre2_match_data_free(found);
+        pcre2.pcre2_code_free(pattern);
+    }
+}

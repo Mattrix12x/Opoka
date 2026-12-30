@@ -1,0 +1,4 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    assert(describe(alloc.string.String.from("hey")).as_str() == "hey becomes hey!");
+}

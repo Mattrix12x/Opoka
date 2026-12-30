@@ -1,0 +1,28 @@
+fn hidden_joined(line: str) effects [alloc, trap] -> alloc.string.String {
+    var out: alloc.string.String = alloc.string.String.new();
+    for f in fields(line) {
+        out.write(f"<{f}>");
+    }
+    return out;
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    assert(hidden_joined("a,b,c").as_str() == "<a><b><c>");
+    assert(hidden_joined("a,\"b,c\",,d").as_str() == "<a><b,c><><d>");
+    assert(hidden_joined("").as_str() == "<>");
+    assert(hidden_joined("one").as_str() == "<one>");
+    assert(hidden_joined("a,").as_str() == "<a><>");
+    assert(hidden_joined(",").as_str() == "<><>");
+    assert(hidden_joined("\"\",\"x\"").as_str() == "<><x>");
+    assert(hidden_joined("\"a,b\"").as_str() == "<a,b>");
+    assert(hidden_joined("ż,\"ó,ł\",w").as_str() == "<ż><ó,ł><w>");
+    // A field can be used after the next one has been asked for.
+    var it: Fields = fields("first,\"sec,ond\",third");
+    let a: Option[str] = it.next();
+    let b: Option[str] = it.next();
+    assert(a == Option.some("first") and b == Option.some("sec,ond"));
+    assert(
+        it.next() == Option.some("third") and it.next() == Option.none and it.next() == Option.none,
+    );
+}

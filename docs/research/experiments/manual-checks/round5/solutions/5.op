@@ -1,0 +1,187 @@
+use alloc.map.HashMap;
+use alloc.map.HashSet;
+use std.io;
+
+enum Step {
+    upper,
+    backwards,
+    sort,
+    sort_by(usize),
+    unique,
+    with(word: String, has: bool),
+    replace(old: String, new: String),
+    first(usize),
+    last(usize),
+    number,
+    count,
+    save(String),
+    add(String),
+}
+
+fn number(w: str) -> Option[usize] {
+    if not w.chars().all(fn (c: char) -> bool {
+        return c.is_ascii_digit();
+    }) {
+        return Option.none;
+    }
+    let n: usize = w.parse() catch _ => return Option.none;
+    return n >= 1 and n <= 999999 ? Option.some(n) : Option.none;
+}
+
+fn read(s: str, saved: &mut HashSet[String]) effects [alloc, trap] -> Option[Step] {
+    let w: Vec[str] = s.split(' ').collect();
+    for x in w[1..w.len()] {
+        if x.is_empty() {
+            return Option.none;
+        }
+    }
+    if w.len() == 1 {
+        match w[0] {
+            "upper" => {
+                return Option.some(Step.upper);
+            }
+            "backwards" => {
+                return Option.some(Step.backwards);
+            }
+            "sort" => {
+                return Option.some(Step.sort);
+            }
+            "unique" => {
+                return Option.some(Step.unique);
+            }
+            "number" => {
+                return Option.some(Step.number);
+            }
+            "count" => {
+                return Option.some(Step.count);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+    if w.len() == 2 {
+        match w[0] {
+            "sort" => {
+                return Option.some(Step.sort_by(number(w[1]) orelse return Option.none));
+            }
+            "first" => {
+                return Option.some(Step.first(number(w[1]) orelse return Option.none));
+            }
+            "last" => {
+                return Option.some(Step.last(number(w[1]) orelse return Option.none));
+            }
+            "with" | "without" => {
+                return Option.some(Step.with(word: String.from(w[1]), has: w[0] == "with"));
+            }
+            "save" => {
+                saved.insert(String.from(w[1]));
+                return Option.some(Step.save(String.from(w[1])));
+            }
+            "add" => {
+                return saved.contains(w[1]) ? Option.some(
+                    Step.add(String.from(w[1])),
+                ) : Option.none;
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+    if w.len() == 3 and w[0] == "replace" {
+        return Option.some(Step.replace(old: String.from(w[1]), new: String.from(w[2])));
+    }
+    return Option.none;
+}
+
+fn word(l: str, n: usize) effects [alloc, trap] -> Option[String] {
+    var left: usize = n;
+    for w in l.split(' ') {
+        if not w.is_empty() {
+            left -= 1;
+            if left == 0 {
+                return Option.some(String.from(w));
+            }
+        }
+    }
+    return Option.none;
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no text");
+    let (head, rest) = text.split_once('\n') orelse (text.as_str(), "");
+    var saved: HashSet[String] = HashSet.new();
+    var steps: Vec[Step] = Vec.new();
+    for (i, s) in head.split(" | ").enumerate() {
+        steps.push(
+            read(s, &mut saved) orelse {
+                io.println(f"error: step {i + 1}");
+                return;
+            },
+        );
+    }
+    var v: Vec[String] = rest.lines().map(fn (l: str) -> String {
+        return String.from(l);
+    }).collect();
+    var kept: HashMap[String, Vec[String]] = HashMap.new();
+    for s in &steps {
+        match s {
+            Step.upper => {
+                for l in &mut v {
+                    *l = l.to_ascii_uppercase();
+                }
+            }
+            Step.backwards => {
+                for l in &mut v {
+                    *l = l.chars().rev().collect();
+                }
+            }
+            Step.sort => v.sort(),
+            Step.sort_by(n) => {
+                v.sort_by_key(fn [n] (l: &String) -> Option[String] {
+                    return word(l.as_str(), *n);
+                });
+            }
+            Step.unique => {
+                var seen: HashSet[String] = HashSet.new();
+                v.retain(fn [&mut seen] (l: &String) -> bool {
+                    return seen.insert(l.clone());
+                });
+            }
+            Step.with(word: x, has) => {
+                v.retain(fn [x, has] (l: &String) -> bool {
+                    return l.contains(x.as_str()) == *has;
+                });
+            }
+            Step.replace(old, new) => {
+                for l in &mut v {
+                    *l = l.replace(old.as_str(), new.as_str());
+                }
+            }
+            Step.first(n) => v.truncate(*n),
+            Step.last(n) => {
+                if v.len() > *n {
+                    v = v.split_off(v.len() - *n);
+                }
+            }
+            Step.number => {
+                for (i, l) in v.iter_mut().enumerate() {
+                    *l = String.format(f"{i + 1}: {l}");
+                }
+            }
+            Step.count => {
+                v = Vec.from([String.format(f"{v.len()}")]);
+            }
+            Step.save(name) => {
+                kept.insert(name.clone(), v.clone());
+            }
+            Step.add(name) => {
+                let more: &Vec[String] = kept.get(name) orelse continue;
+                v.extend(more.clone());
+            }
+        }
+    }
+    for l in &v {
+        io.println(l);
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "lirshow"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+opoka-lir = { path = "../../crates/opoka-lir" }
+opoka-syntax = { path = "../../crates/opoka-syntax" }
+opoka-tree = { path = "../../crates/opoka-tree" }
+opoka-diag = { path = "../../crates/opoka-diag" }
+[[bin]]
+name = "reference"
+path = "reference.rs"
+[workspace]
+[profile.release]
+debug = 0

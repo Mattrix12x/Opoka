@@ -1,0 +1,65 @@
+//! What two libraries have in common, so that both contain it.
+
+use core.ptr.Ptr;
+
+static TABLE: [u64; 2] = [40, 2];
+
+/// The second number of the table. Assembly names data and functions that no other file sees.
+@cfg(arch("x86_64"))
+@naked
+extern "c" fn second() effects [io] -> u64 {
+    unsafe("only a register changes") {
+        asm("mov rax, [rip + {0} + 8]", "ret", in(sym) TABLE, options(noreturn));
+    }
+}
+
+@cfg(arch("aarch64"))
+@naked
+extern "c" fn second() effects [io] -> u64 {
+    unsafe("only a register changes") {
+        asm(
+            "adrp x0, {0} + 8",
+            "ldr x0, [x0, :lo12:{0} + 8]",
+            "ret",
+            in(sym) TABLE,
+            options(noreturn),
+        );
+    }
+}
+
+@cfg(arch("x86_64"))
+fn next(n: u64) effects [] -> u64 {
+    var result: u64 = n;
+    unsafe("only a register changes") {
+        asm("add {0}, 1", inout(reg) result, options(pure, nomem, nostack));
+    }
+    return result;
+}
+
+@cfg(arch("aarch64"))
+fn next(n: u64) effects [] -> u64 {
+    var result: u64 = n;
+    unsafe("only a register changes") {
+        asm("add {0}, {0}, #1", inout(reg) result, options(pure, nomem, nostack));
+    }
+    return result;
+}
+
+static var CALLS: u64 = 0;
+
+/// 3 for the first call, 4 for the second one and so on: each library counts its own.
+pub fn count() effects [io] -> u64 {
+    unsafe("C calls this from one thread") {
+        CALLS = next(CALLS);
+        return CALLS.wrapping_add(second());
+    }
+}
+
+pub fn describe(list: Span[i32]) effects [alloc, trap] -> String {
+    var text: String = String.new();
+    for (i, x) in list.iter().enumerate() {
+        text.push_str(i == 0 ? "" : " ");
+        text.push_str(String.format(f"{*x:>4}/{f64.from(*x) / 8.0}").as_str());
+    }
+    return text;
+}

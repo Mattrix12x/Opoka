@@ -1,0 +1,372 @@
+//! Dates by the calendar, and times of day in UTC. They are written and read as in ISO 8601 and RFC 3339.
+//!
+//!     let now: DateTime = DateTime.from_unix(unix_time());
+//!     let text: String = String.format(f"{now}");                      // 2026-12-25T02:10:00Z
+//!     let t: DateTime = try "2026-12-25T03:10:00+01:00".parse();       // the same moment
+//!     let days: i64 = later.days_since(earlier);
+//!
+//! The calendar is the one of today for all years. There are no leap seconds, as in the clocks of machines, and no
+//! time zones but the distance from UTC that a text gives.
+
+use core.fmt.Formatter;
+use core.num.Parse;
+use core.num.ParseError;
+use core.time.Duration;
+
+/// A day.
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+pub struct Date {
+    year: i32,
+    month: u8,
+    day: u8,
+}
+
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Format)
+pub enum Weekday {
+    monday,
+    tuesday,
+    wednesday,
+    thursday,
+    friday,
+    saturday,
+    sunday,
+}
+
+const WEEK: [Weekday; 7] = [
+    Weekday.monday,
+    Weekday.tuesday,
+    Weekday.wednesday,
+    Weekday.thursday,
+    Weekday.friday,
+    Weekday.saturday,
+    Weekday.sunday,
+];
+
+pub fn is_leap_year(year: i32) effects [] -> bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0);
+}
+
+/// How many days a month has. Months are the numbers from 1 to 12.
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    assert(month >= 1 and month <= 12);
+    if month == 2 {
+        return is_leap_year(year) ? 29 : 28;
+    }
+    // 31 days up to July if the month is odd, and after that if it is even.
+    return 30 + ((month + month / 8) & 1);
+}
+
+impl Date {
+    /// A day, if there is such a day: there is no 30 February. The year is between -999999 and 999999.
+    pub fn new(year: i32, month: u8, day: u8) -> Option[Date] {
+        if year < -999_999 or year > 999_999 or month < 1 or month > 12 or day < 1 {
+            return Option.none;
+        }
+        return day <= days_in_month(year, month) ? Option.some(
+            Date(year: year, month: month, day: day),
+        ) : Option.none;
+    }
+
+    pub fn year(self) effects [] -> i32 {
+        return self.year;
+    }
+
+    /// From 1 to 12.
+    pub fn month(self) effects [] -> u8 {
+        return self.month;
+    }
+
+    /// From 1 to 31.
+    pub fn day(self) effects [] -> u8 {
+        return self.day;
+    }
+
+    /// The days since 1 January 1970, which are fewer than 0 before that.
+    pub fn unix_days(self) -> i64 {
+        // Years that begin in March have the leap day at their end. They repeat after 400 years, which are an era.
+        let year: i64 = i64.from(self.year) - (self.month <= 2 ? 1 : 0);
+        let month: i64 = (i64.from(self.month) + 9) % 12;
+        let era: i64 = floor(year, 400);
+        let in_era: i64 = year - era * 400;
+        let in_year: i64 = (153 * month + 2) / 5 + i64.from(self.day) - 1;
+        return era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + in_year - 719_468;
+    }
+
+    /// The day so many days after 1 January 1970.
+    pub fn from_unix_days(days: i64) -> Date {
+        let all: i64 = days + 719_468;
+        let era: i64 = floor(all, 146_097);
+        let rest: i64 = all - era * 146_097;
+        let in_era: i64 = (rest - rest / 1460 + rest / 36_524 - rest / 146_096) / 365;
+        let in_year: i64 = rest - (in_era * 365 + in_era / 4 - in_era / 100);
+        let month: i64 = (5 * in_year + 2) / 153;
+        let day: i64 = in_year - (153 * month + 2) / 5 + 1;
+        let real: i64 = month < 10 ? month + 3 : month - 9;
+        let year: i64 = in_era + era * 400 + (real <= 2 ? 1 : 0);
+        assert(year.abs() < 1_000_000);
+        return Date(year: i32.truncate(year), month: u8.truncate(real), day: u8.truncate(day));
+    }
+
+    pub fn weekday(self) -> Weekday {
+        let n: i64 = self.unix_days() + 3;
+        return WEEK[usize.truncate(n - floor(n, 7) * 7)];
+    }
+
+    /// The day so many days later, or earlier if the number is negative.
+    pub fn plus_days(self, days: i64) -> Date {
+        return Date.from_unix_days(self.unix_days() + days);
+    }
+
+    /// The same day so many months later. If there is no such day, the last one of that month.
+    pub fn plus_months(self, months: i32) -> Date {
+        let all: i64 = i64.from(self.year) * 12 + i64.from(self.month) - 1 + i64.from(months);
+        let year: i64 = floor(all, 12);
+        assert(year.abs() < 1_000_000);
+        let (y, m) = (i32.truncate(year), u8.truncate(all - year * 12 + 1));
+        return Date(year: y, month: m, day: self.day.min(days_in_month(y, m)));
+    }
+
+    /// The days from an earlier day to this one.
+    pub fn days_since(self, earlier: Date) -> i64 {
+        return self.unix_days() - earlier.unix_days();
+    }
+
+    /// The number of the day in its year, from 1.
+    pub fn day_of_year(self) -> u16 {
+        return u16.truncate(self.days_since(Date(year: self.year, month: 1, day: 1)) + 1);
+    }
+
+    /// The week by ISO 8601, from 1 to 53, and the year that it belongs to.
+    pub fn iso_week(self) -> (i32, u8) {
+        // The year of a week is the year of its Thursday.
+        let n: i64 = self.unix_days() + 3;
+        let thursday: Date = self.plus_days(3 - (n - floor(n, 7) * 7));
+        return (thursday.year, u8.truncate((thursday.day_of_year() + 6) / 7));
+    }
+
+    pub fn at(self, hour: u8, minute: u8, second: u8) -> Option[DateTime] {
+        if hour > 23 or minute > 59 or second > 59 {
+            return Option.none;
+        }
+        return Option.some(
+            DateTime(date: self, hour: hour, minute: minute, second: second, nanos: 0),
+        );
+    }
+}
+
+/// `a / b`, rounded down also if `a` is negative.
+fn floor(a: i64, b: i64) -> i64 {
+    return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+/// `2026-12-25`. A year before 0 or after 9999 has a sign.
+impl Format for Date {
+    fn format(&self, out: &mut Formatter) {
+        if self.year >= 0 and self.year <= 9999 {
+            out.write(f"{self.year:04}");
+        } else {
+            out.write(f"{self.year:+05}");
+        }
+        out.write(f"-{self.month:02}-{self.day:02}");
+    }
+}
+
+/// A day and a time of day in UTC.
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+pub struct DateTime {
+    date: Date,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    nanos: u32,
+}
+
+impl DateTime {
+    /// The moment so long after the beginning of 1970, as `std.time.unix_time` gives it.
+    pub fn from_unix(since: Duration) -> DateTime {
+        return DateTime.from_unix_seconds(i64.truncate(since.as_secs()), since.subsec_nanos());
+    }
+
+    /// The same for whole seconds, which may be negative, and the nanoseconds after them.
+    pub fn from_unix_seconds(seconds: i64, nanos: u32) -> DateTime {
+        assert(nanos < 1_000_000_000);
+        let days: i64 = floor(seconds, 86_400);
+        let rest: u32 = u32.truncate(seconds - days * 86_400);
+        return DateTime(
+            date: Date.from_unix_days(days),
+            hour: u8.truncate(rest / 3600),
+            minute: u8.truncate(rest / 60 % 60),
+            second: u8.truncate(rest % 60),
+            nanos: nanos,
+        );
+    }
+
+    /// The whole seconds since the beginning of 1970.
+    pub fn unix_seconds(self) -> i64 {
+        return self.date.unix_days() * 86_400 + i64.from(self.hour) * 3600 + i64.from(
+            self.minute,
+        ) * 60 + i64.from(self.second);
+    }
+
+    pub fn date(self) effects [] -> Date {
+        return self.date;
+    }
+
+    pub fn hour(self) effects [] -> u8 {
+        return self.hour;
+    }
+
+    pub fn minute(self) effects [] -> u8 {
+        return self.minute;
+    }
+
+    pub fn second(self) effects [] -> u8 {
+        return self.second;
+    }
+
+    /// The part of the second that has passed.
+    pub fn nanos(self) effects [] -> u32 {
+        return self.nanos;
+    }
+
+    pub fn plus(self, time: Duration) -> DateTime {
+        let nanos: u32 = self.nanos + time.subsec_nanos();
+        let more: u32 = nanos / 1_000_000_000;
+        return DateTime.from_unix_seconds(
+            self.unix_seconds() + i64.truncate(time.as_secs()) + i64.from(more),
+            nanos % 1_000_000_000,
+        );
+    }
+
+    /// The time from an earlier moment to this one, or nothing if that one is later.
+    pub fn since(self, earlier: DateTime) -> Duration {
+        if self < earlier {
+            return Duration.from_nanos(0);
+        }
+        let borrowed: i64 = self.nanos < earlier.nanos ? 1 : 0;
+        let seconds: i64 = self.unix_seconds() - earlier.unix_seconds() - borrowed;
+        let nanos: u32 = self.nanos + (borrowed == 1 ? 1_000_000_000 : 0) - earlier.nanos;
+        return Duration.from_secs(u64.truncate(seconds)).plus(Duration.from_nanos(u64.from(nanos)));
+    }
+}
+
+/// `2026-12-25T02:10:00Z`, or `2026-12-25T02:10:00.25Z` with a part of a second.
+impl Format for DateTime {
+    fn format(&self, out: &mut Formatter) {
+        out.write(f"{self.date}T{self.hour:02}:{self.minute:02}:{self.second:02}");
+        if self.nanos > 0 {
+            var rest: u32 = self.nanos;
+            var width: u32 = 9;
+            while rest % 10 == 0 {
+                rest /= 10;
+                width -= 1;
+            }
+            out.write_str(".");
+            var one: u32 = 100_000_000;
+            for _ in 0..width {
+                out.write(f"{self.nanos / one % 10}");
+                one /= 10;
+            }
+        }
+        out.write_str("Z");
+    }
+}
+
+/// Reads exactly two digits.
+fn two(text: str, at: usize) fails ParseError -> u8 {
+    let t: Span[u8] = text.as_bytes();
+    var n: u8 = 0;
+    for i in at..at + 2 {
+        let d: u8 = *(t.get(i) orelse fail ParseError.bad_digit(position: at));
+        if not d.is_ascii_digit() {
+            fail ParseError.bad_digit(position: i);
+        }
+        n = n * 10 + (d - b'0');
+    }
+    return n;
+}
+
+fn is_at(text: str, at: usize, what: u8) effects [] -> bool {
+    return text.as_bytes().get(at) == Option.some(&what);
+}
+
+fn need(text: str, at: usize, what: u8) fails ParseError {
+    if not is_at(text, at, what) {
+        fail ParseError.bad_digit(position: at);
+    }
+}
+
+/// `2026-12-25`.
+impl Parse for Date {
+    fn parse(text: str) fails ParseError -> Date {
+        if text.is_empty() {
+            fail ParseError.empty;
+        }
+        let year: i32 = i32.from(try two(text, 0)) * 100 + i32.from(try two(text, 2));
+        try need(text, 4, b'-');
+        let month: u8 = try two(text, 5);
+        try need(text, 7, b'-');
+        let day: u8 = try two(text, 8);
+        if text.len() > 10 {
+            fail ParseError.bad_digit(position: 10);
+        }
+        return Date.new(year, month, day) orelse fail ParseError.bad_digit(
+            position: month < 1 or month > 12 ? 5 : 8,
+        );
+    }
+}
+
+/// `2026-12-25T03:10:00.5+01:00`. The end is `Z` or the distance from UTC, and `T` can be a space.
+impl Parse for DateTime {
+    fn parse(text: str) fails ParseError -> DateTime {
+        let day: str = text.get(0..10) orelse fail ParseError.bad_digit(position: text.len());
+        let date: Date = try day.parse();
+        if not is_at(text, 10, b'T') and not is_at(text, 10, b't') and not is_at(text, 10, b' ') {
+            fail ParseError.bad_digit(position: 10);
+        }
+        let hour: u8 = try two(text, 11);
+        try need(text, 13, b':');
+        let minute: u8 = try two(text, 14);
+        try need(text, 16, b':');
+        let second: u8 = try two(text, 17);
+        var time: DateTime = date.at(hour, minute, second) orelse fail ParseError.bad_digit(
+            position: hour > 23 ? 11 : (minute > 59 ? 14 : 17),
+        );
+        var at: usize = 19;
+        if is_at(text, at, b'.') {
+            var one: u32 = 100_000_000;
+            at += 1;
+            let start: usize = at;
+            while at < text.len() and text.as_bytes()[at].is_ascii_digit() {
+                // Digits after the ninth are less than a nanosecond.
+                time.nanos += u32.from(text.as_bytes()[at] - b'0') * one;
+                one /= 10;
+                at += 1;
+            }
+            if at == start {
+                fail ParseError.bad_digit(position: at);
+            }
+        }
+        if is_at(text, at, b'Z') or is_at(text, at, b'z') {
+            if text.len() > at + 1 {
+                fail ParseError.bad_digit(position: at + 1);
+            }
+            return time;
+        }
+        let is_east: bool = is_at(text, at, b'+');
+        if not is_east and not is_at(text, at, b'-') {
+            fail ParseError.bad_digit(position: at);
+        }
+        let hours: u8 = try two(text, at + 1);
+        try need(text, at + 3, b':');
+        let minutes: u8 = try two(text, at + 4);
+        if hours > 23 or minutes > 59 or text.len() > at + 6 {
+            fail ParseError.bad_digit(position: at + 1);
+        }
+        let distance: i64 = (i64.from(hours) * 60 + i64.from(minutes)) * 60;
+        return DateTime.from_unix_seconds(
+            time.unix_seconds() + (is_east ? -distance : distance),
+            time.nanos,
+        );
+    }
+}

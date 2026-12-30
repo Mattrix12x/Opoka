@@ -1,0 +1,69 @@
+//! Contracts and holes: stated preconditions and postconditions, and typed placeholders.
+
+pub struct Ring {
+    slots: [u32; 16],
+    head: usize,
+    len: usize,
+}
+
+impl Ring {
+    pub fn new() -> Ring
+        ensures result.len == 0
+    {
+        return Ring(slots: [0; 16], head: 0, len: 0);
+    }
+
+    /// `old(e)` is the value of `e` on entry; `result` is the returned value.
+    pub fn push(&mut self, value: u32) -> bool
+        requires self.len <= 16
+        ensures result == (old(self.len) < 16)
+        ensures self.len <= 16
+    {
+        if self.len == 16 {
+            return false;
+        }
+        let tail: usize = (self.head + self.len) % 16;
+        self.slots[tail] = value;
+        self.len += 1;
+        return true;
+    }
+
+    pub fn pop(&mut self) -> Option[u32]
+        ensures self.len <= old(self.len)
+    {
+        if self.len == 0 {
+            return Option.none;
+        }
+        let value: u32 = self.slots[self.head];
+        self.head = (self.head + 1) % 16;
+        self.len -= 1;
+        return Option.some(value);
+    }
+}
+
+pub fn clamp(value: i32, low: i32, high: i32) -> i32
+    requires low <= high
+    ensures low <= result and result <= high
+{
+    if value < low {
+        return low;
+    }
+    if value > high {
+        return high;
+    }
+    return value;
+}
+
+/// A hole: the program still type-checks, the compiler reports the type the hole must
+/// have, and reaching it at run time traps with its note. Release builds reject holes.
+pub fn crc32(data: Span[u8]) -> u32 {
+    return todo("CRC-32 (IEEE) over data");
+}
+
+@test
+fn ring_round_trip() {
+    var ring: Ring = Ring.new();
+    assert(ring.push(7));
+    assert(ring.pop() == Option.some(7));
+    assert(clamp(-5, 0, 9) == 0);
+}

@@ -1,0 +1,4 @@
+// expect: hint: types are declared with `struct` or `enum`
+class Point {
+    x: i32,
+}

@@ -1,0 +1,48 @@
+//# use
+opc.library.needed
+opc.syntax.select
+opc.syntax.expand
+opc.tree.kept
+
+//# with_program
+/// Runs `work` on a program made of the library and the modules given, as a build includes them. The trees stay for ever.
+pub fn with_program[T, F: FnOnce(&Program) effects [alloc, trap] -> T](modules: static Span[Input], build2: &Build, work: F) effects [alloc, trap] -> T {
+    let texts: Vec[static str] = modules.iter().map(fn (m: &Input) -> static str {
+        return m.text;
+    }).collect();
+    var sources: Vec[CxSource] = Vec.new();
+    // What the library has for one kind of processor only is left out for the others, with what is derived from it.
+    for m in needed(texts.span()) {
+        if not (build2.target.hosted() or not m.needs_a_system()) or modules.iter().any(fn [m] (own: &Input) -> bool { return own.path == m.path; }) {
+            continue;
+        }
+        var tree: static &Node = &m.tree;
+        var derived: Option[static &Node] = m.derived.as_ref();
+        match select(tree, build2) {
+            Option.some(s) => {
+                tree = kept(&s);
+                derived = Option.none;
+                match expand(tree) {
+                    Option.some(d) => { derived = Option.some(kept(&d)); }
+                    Option.none => {}
+                }
+            }
+            Option.none => {}
+        }
+        sources.push(CxSource(path: m.path, text: m.text, tree: tree, derived: derived, library: true));
+    }
+    for m in modules {
+        var tree: static &Node = m.tree;
+        match select(tree, &build2.of(m.path)) {
+            Option.some(s) => { tree = kept(&s); }
+            Option.none => {}
+        }
+        var derived: Option[static &Node] = Option.none;
+        match expand(tree) {
+            Option.some(d) => { derived = Option.some(kept(&d)); }
+            Option.none => {}
+        }
+        sources.push(CxSource(path: m.path, text: m.text, tree: tree, derived: derived, library: false));
+    }
+    return work(&Program.new(sources, build2.clone()));
+}

@@ -1,0 +1,28 @@
+//! What the hash functions have in common.
+
+/// A cryptographic hash function: nobody can find two inputs with the same hash, or an input for a hash.
+pub trait Digest: Clone {
+    /// How many bytes are worked on at once.
+    const BLOCK: usize;
+    /// How many bytes the hash has, at most 64.
+    const SIZE: usize;
+
+    fn new() effects [] -> static Self;
+    fn update(&mut self, data: Span[u8]);
+
+    /// Writes the hash of all that has come to `SIZE` bytes.
+    fn write_to(self, out: SpanMut[u8]);
+}
+
+/// Whether two views have the same bytes, in a time that does not depend on where they differ. So whoever measures it
+/// cannot find a secret byte by byte.
+pub fn equal(a: Span[u8], b: Span[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var difference: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        difference |= *x ^ *y;
+    }
+    return core.hint.black_box(difference) == 0;
+}

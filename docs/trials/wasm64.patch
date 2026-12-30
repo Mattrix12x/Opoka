@@ -1,0 +1,519 @@
+diff --git a/build.txt b/build.txt
+new file mode 100644
+index 0000000..661aba2
+--- /dev/null
++++ b/build.txt
+@@ -0,0 +1,87 @@
++   Compiling serde_core v1.0.230
++   Compiling proc-macro2 v1.0.107
++   Compiling cfg-if v1.0.5
++   Compiling unicode-ident v1.0.27
++   Compiling quote v1.0.47
++   Compiling rustversion v1.0.23
++   Compiling syn v3.0.10
++   Compiling opoka-target v0.1.0 (/tmp/rv/compiler/crates/opoka-target)
++   Compiling shlex v2.0.1
++   Compiling find-msvc-tools v0.1.18
++   Compiling constant_time_eq v0.6.2
++   Compiling memchr v2.8.4
++   Compiling cc v1.15.0
++   Compiling cpufeatures v0.3.2
++   Compiling foldhash v0.2.0
++   Compiling hashbrown v0.17.2
++   Compiling blake3 v1.8.9
++   Compiling zmij v1.0.23
++   Compiling serde v1.0.230
++   Compiling serde_derive v1.0.230
++   Compiling cranelift-srcgen v0.138.2
++   Compiling version_check v0.9.5
++   Compiling serde_json v1.0.157
++   Compiling arrayvec v0.7.9
++   Compiling generic-array v0.14.7
++   Compiling cranelift-assembler-x64-meta v0.138.2
++   Compiling opoka-lir v0.1.0 (/tmp/rv/compiler/crates/opoka-lir)
++   Compiling libm v0.2.16
++   Compiling opoka-tree v0.1.0 (/tmp/rv/compiler/crates/opoka-tree)
++   Compiling itoa v1.0.19
++   Compiling wasmtime-internal-core v51.0.2
++   Compiling typenum v1.20.1
++   Compiling opoka-diag v0.1.0 (/tmp/rv/compiler/crates/opoka-diag)
++   Compiling opoka-asm v0.1.0 (/tmp/rv/compiler/crates/opoka-asm)
++   Compiling cranelift-isle v0.138.2
++   Compiling thiserror v2.0.21
++   Compiling opoka-syntax v0.1.0 (/tmp/rv/compiler/crates/opoka-syntax)
++   Compiling thiserror-impl v2.0.21
++   Compiling heck v0.5.0
++   Compiling equivalent v1.0.3
++   Compiling cranelift-codegen-shared v0.138.2
++   Compiling cranelift-codegen-meta v0.138.2
++   Compiling indexmap v2.15.0
++   Compiling opoka-library v0.1.0 (/tmp/rv/compiler/crates/opoka-library)
++   Compiling cranelift-bitset v0.138.2
++   Compiling block-buffer v0.10.4
++   Compiling crypto-common v0.1.7
++   Compiling cranelift-assembler-x64 v0.138.2
++   Compiling target-lexicon v0.13.6
++   Compiling allocator-api2 v0.2.22
++   Compiling bumpalo v3.20.4
++   Compiling digest v0.10.7
++   Compiling cranelift-codegen v0.138.2
++   Compiling cranelift-entity v0.138.2
++   Compiling opoka-types v0.1.0 (/tmp/rv/compiler/crates/opoka-types)
++   Compiling cobs v0.3.0
++   Compiling smallvec v1.16.7
++   Compiling rustc-hash v2.1.5
++   Compiling hashbrown v0.16.1
++   Compiling fnv v1.0.7
++   Compiling log v0.4.35
++   Compiling arbitrary v1.5.0
++   Compiling cpufeatures v0.2.17
++   Compiling sha2 v0.10.9
++   Compiling cranelift-control v0.138.2
++   Compiling regalloc2 v0.15.4
++   Compiling gimli v0.33.0
++   Compiling postcard v1.2.0
++   Compiling opoka-mir v0.1.0 (/tmp/rv/compiler/crates/opoka-mir)
++   Compiling cranelift-bforest v0.138.2
++   Compiling anyhow v1.0.105
++   Compiling crc32fast v1.5.6
++   Compiling opoka-interp v0.1.0 (/tmp/rv/compiler/crates/opoka-interp)
++   Compiling object v0.40.0
++   Compiling opoka-own v0.1.0 (/tmp/rv/compiler/crates/opoka-own)
++   Compiling opoka-query v0.1.0 (/tmp/rv/compiler/crates/opoka-query)
++   Compiling opoka-protocol v0.1.0 (/tmp/rv/compiler/crates/opoka-protocol)
++   Compiling opoka-lower v0.1.0 (/tmp/rv/compiler/crates/opoka-lower)
++   Compiling opoka-codegen-llvm v0.1.0 (/tmp/rv/compiler/crates/opoka-codegen-llvm)
++   Compiling opoka-opt v0.1.0 (/tmp/rv/compiler/crates/opoka-opt)
++   Compiling cranelift-module v0.138.2
++   Compiling cranelift-object v0.138.2
++   Compiling cranelift-frontend v0.138.2
++   Compiling opoka-codegen-cranelift v0.1.0 (/tmp/rv/compiler/crates/opoka-codegen-cranelift)
++   Compiling opoka-link v0.1.0 (/tmp/rv/compiler/crates/opoka-link)
++   Compiling opoka-driver v0.1.0 (/tmp/rv/compiler/crates/opoka-driver)
++    Finished `release` profile [optimized] target(s) in 3m 34s
+diff --git a/compiler/crates/opoka-asm/src/lib.rs b/compiler/crates/opoka-asm/src/lib.rs
+index 9b52415..b0ae0c2 100644
+--- a/compiler/crates/opoka-asm/src/lib.rs
++++ b/compiler/crates/opoka-asm/src/lib.rs
+@@ -44,6 +44,7 @@ fn named(arch: Arch, name: &str) -> Option<Reg> {
+     match arch {
+         Arch::X86_64 => x86_64::named(name),
+         Arch::Aarch64 => aarch64::named(name),
++        Arch::Wasm64 => unreachable!("there is no assembly"),
+     }
+ }
+ /// The name of a register for so many bytes.
+@@ -51,6 +52,7 @@ fn name(arch: Arch, r: Reg, bytes: u32) -> String {
+     match arch {
+         Arch::X86_64 => x86_64::name(r, bytes),
+         Arch::Aarch64 => aarch64::name(r, bytes),
++        Arch::Wasm64 => unreachable!("there is no assembly"),
+     }
+ }
+ /// The name of a register for a letter in the template, as in `{0:e}`.
+@@ -58,6 +60,7 @@ fn view(arch: Arch, r: Reg, letter: &str) -> Option<String> {
+     match arch {
+         Arch::X86_64 => x86_64::view(r, letter),
+         Arch::Aarch64 => aarch64::view(r, letter),
++        Arch::Wasm64 => unreachable!("there is no assembly"),
+     }
+ }
+ /// The registers of a class, in the order in which operands get them.
+@@ -65,6 +68,7 @@ fn class(arch: Arch, name: &str) -> Option<Vec<Reg>> {
+     match arch {
+         Arch::X86_64 => x86_64::class(name),
+         Arch::Aarch64 => aarch64::class(name),
++        Arch::Wasm64 => unreachable!("there is no assembly"),
+     }
+ }
+ /// Why a register cannot be an operand, if it cannot.
+@@ -72,12 +76,14 @@ fn reserved(arch: Arch, r: Reg) -> Option<&'static str> {
+     match arch {
+         Arch::X86_64 => x86_64::reserved(r),
+         Arch::Aarch64 => aarch64::reserved(r),
++        Arch::Wasm64 => unreachable!("there is no assembly"),
+     }
+ }
+ /// The registers and the classes that there are, in words, and the class for floats.
+ fn known(arch: Arch) -> (&'static str, &'static str, &'static str) {
+     match arch {
+         Arch::X86_64 => ("rax to r15, their parts such as eax and al, and xmm0 to xmm15", "reg, reg_abcd and xmm_reg, and `sym` for the name of a function or a static", "xmm_reg"),
++        Arch::Wasm64 => ("", "", ""),
+         Arch::Aarch64 => ("x0 to x30, their halves w0 to w30, and v0 to v31 with their parts q0, d0, s0, h0 and b0", "reg and vreg, and `sym` for the name of a function or a static", "vreg"),
+     }
+ }
+@@ -99,6 +105,9 @@ impl Plan {
+ /// operand that takes or gives something, and `names` says what the assembler calls a function or data.
+ pub fn plan(arch: Arch, asm: &Asm, types: &[Option<Type>], names: &dyn Fn(&Symbol) -> String) -> Result<Plan, Wrong> {
+     let whole = |what: &str| Err(Wrong { operand: None, what: what.into() });
++    if arch == Arch::Wasm64 {
++        return whole("WebAssembly has no registers, and this compiler no assembly for it");
++    }
+     let (o, gives) = (&asm.options, asm.operands.iter().any(|x| x.output.is_some()));
+     match o {
+         _ if o.no_memory && o.read_only => return whole("`nomem` says that no memory is used, and `readonly` that some is read"),
+@@ -259,6 +268,7 @@ pub fn function(symbol: &str, asm: &Asm, plan: &Plan, types: &[Option<Type>]) ->
+     let (before, after) = match plan.arch {
+         Arch::X86_64 => x86_64::around(asm, plan, types),
+         Arch::Aarch64 => aarch64::around(asm, plan, types),
++        Arch::Wasm64 => unreachable!("there is no assembly"),
+     };
+     wrapped(&Frame { symbol, ..Frame::default() }, &format!("    .cfi_startproc\n{before}"), &plan.text, &format!("{after}    .cfi_endproc\n"))
+ }
+diff --git a/compiler/crates/opoka-asm/src/machine.rs b/compiler/crates/opoka-asm/src/machine.rs
+index a633677..00a972e 100644
+--- a/compiler/crates/opoka-asm/src/machine.rs
++++ b/compiler/crates/opoka-asm/src/machine.rs
+@@ -13,6 +13,7 @@ pub fn start(target: &Target, features: &Features) -> String {
+         // Code for a kernel does not need floats, and what is off stays off.
+         Arch::Aarch64 if target.kernel => AARCH64_START.replace(AARCH64_FLOATS, ""),
+         Arch::Aarch64 => AARCH64_START.into(),
++        Arch::Wasm64 => String::new(),
+     }
+ }
+ 
+@@ -103,6 +104,7 @@ pub fn handler(target: &Target, features: &Features, params: usize) -> String {
+     match target.arch {
+         Arch::X86_64 => x86_64_handler(target, features, params),
+         Arch::Aarch64 => aarch64_handler(target, params),
++        Arch::Wasm64 => String::new(),
+     }
+ }
+ 
+diff --git a/compiler/crates/opoka-asm/src/riscv64.rs b/compiler/crates/opoka-asm/src/riscv64.rs
+new file mode 100644
+index 0000000..90eaf7c
+--- /dev/null
++++ b/compiler/crates/opoka-asm/src/riscv64.rs
+@@ -0,0 +1,60 @@
++//! The registers of RISC-V (64 bits), and the function around a block for it. A trial.
++
++use crate::{moved, Plan, Reg};
++use opoka_lir::{Asm, Type};
++use std::fmt::Write;
++
++const GENERAL: [&str; 32] = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6"];
++const FLOAT: [&str; 32] = ["ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7", "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11", "ft8", "ft9", "ft10", "ft11"];
++
++pub fn named(name: &str) -> Option<Reg> {
++    let number = |prefix: &str| name.strip_prefix(prefix)?.parse().ok().filter(|n: &u8| *n < 32);
++    let find = |list: &[&str]| list.iter().position(|n| *n == name).map(|i| i as u8);
++    find(&GENERAL).or_else(|| number("x")).map(Reg::General).or_else(|| find(&FLOAT).or_else(|| number("f")).map(Reg::Vector))
++}
++pub fn name(r: Reg, _: u32) -> String {
++    match r {
++        Reg::General(i) => GENERAL[i as usize].into(),
++        Reg::Vector(i) => FLOAT[i as usize].into(),
++    }
++}
++pub fn view(_: Reg, _: &str) -> Option<String> {
++    None
++}
++pub fn class(name: &str) -> Option<Vec<Reg>> {
++    Some(match name {
++        "reg" => [10, 11, 12, 13, 14, 15, 16, 17, 5, 6, 7, 28, 29, 30, 31].map(Reg::General).to_vec(),
++        "freg" => (10..18).chain(0..8).chain(28..32).map(Reg::Vector).collect(),
++        _ => return None,
++    })
++}
++pub fn reserved(r: Reg) -> Option<&'static str> {
++    match r {
++        Reg::General(0..=4) => Some("has a fixed task"),
++        Reg::General(8 | 9) => Some("may be needed by the compiler itself"),
++        _ => None,
++    }
++}
++pub fn around(asm: &Asm, plan: &Plan, types: &[Option<Type>]) -> (String, String) {
++    let kept: Vec<Reg> = plan.registers.iter().flatten().copied().filter(|r| matches!(r, Reg::General(18..=27) | Reg::Vector(8 | 9 | 18..=27))).collect();
++    let space = (16 + 8 * kept.len()).next_multiple_of(16);
++    let mut out = format!("    addi sp, sp, -{space}\n    .cfi_def_cfa_offset {space}\n    sd ra, 0(sp)\n    sd s0, 8(sp)\n    .cfi_rel_offset ra, 0\n    .cfi_rel_offset s0, 8\n    mv s0, a0\n");
++    let keep = |out: &mut String, how: &str| {
++        for (i, r) in kept.iter().enumerate() {
++            let _ = writeln!(out, "    {}{how} {}, {}(sp)", if matches!(r, Reg::Vector(_)) { "f" } else { "" }, name(*r, 8), 16 + 8 * i);
++        }
++    };
++    keep(&mut out, "sd");
++    let each = |out: &mut String, load: bool| {
++        for (r, ty, at) in moved(asm, plan, types, load) {
++            let part = match ty.size() { 1 => "b", 2 => "h", 4 => "w", _ => "d" };
++            let _ = writeln!(out, "    {}{}{part} {}, {at}(s0)", if matches!(r, Reg::Vector(_)) { "f" } else { "" }, if load { "l" } else { "s" }, name(r, 8));
++        }
++    };
++    each(&mut out, true);
++    let mut end = String::new();
++    each(&mut end, false);
++    keep(&mut end, "ld");
++    let _ = write!(end, "    ld ra, 0(sp)\n    ld s0, 8(sp)\n    addi sp, sp, {space}\n    .cfi_def_cfa_offset 0\n    ret\n");
++    (out, end)
++}
+diff --git a/compiler/crates/opoka-codegen-llvm/src/function.rs b/compiler/crates/opoka-codegen-llvm/src/function.rs
+index d7b3840..a9ef953 100644
+--- a/compiler/crates/opoka-codegen-llvm/src/function.rs
++++ b/compiler/crates/opoka-codegen-llvm/src/function.rs
+@@ -351,6 +351,7 @@ impl Writer<'_, '_> {
+             Op::Pause => match self.u.arch {
+                 Arch::X86_64 => self.put_call("call void asm sideeffect \"pause\", \"~{memory}\"()"),
+                 Arch::Aarch64 => self.put_call("call void asm sideeffect \"yield\", \"~{memory}\"()"),
++                Arch::Wasm64 => {}
+             },
+             Op::Call(c, args) => {
+                 let (to, s) = match c {
+@@ -537,6 +538,7 @@ impl Writer<'_, '_> {
+             constraints.extend(match self.u.arch {
+                 Arch::X86_64 => ["~{dirflag}", "~{fpsr}", "~{flags}"].map(String::from).to_vec(),
+                 Arch::Aarch64 => vec!["~{cc}".into()],
++                Arch::Wasm64 => Vec::new(),
+             });
+         }
+         let result = match &gives[..] {
+diff --git a/compiler/crates/opoka-codegen-llvm/src/lib.rs b/compiler/crates/opoka-codegen-llvm/src/lib.rs
+index 391d916..907762a 100644
+--- a/compiler/crates/opoka-codegen-llvm/src/lib.rs
++++ b/compiler/crates/opoka-codegen-llvm/src/lib.rs
+@@ -200,6 +200,7 @@ fn features(m: &Module, told: &str, own: &Features) -> String {
+         _ if !m.target.kernel => &[],
+         Arch::X86_64 => &["-x87", "-mmx", "-sse", "-sse2", "+soft-float"],
+         Arch::Aarch64 => &["-fp-armv8", "-neon"],
++        Arch::Wasm64 => &[],
+     };
+     let strict = m.target.aligns().then_some("+strict-align");
+     let told = Some(told).filter(|t| !t.is_empty());
+@@ -280,7 +281,7 @@ pub fn compile(text: &Path, out: &Path, target: &Target, cpu: Option<&Cpu>) -> A
+         c.arg(format!("--target={}", target.triple));
+         // Code without a system can stand anywhere too, but it finds everything without a table of addresses,
+         // and no C library takes over what looks like one of its functions.
+-        c.args(if target.hosted() { &["-fPIC"][..] } else { &["-fPIE", "-ffreestanding"] });
++        c.args(if target.arch == Arch::Wasm64 { &["-ffreestanding"][..] } else if target.hosted() { &["-fPIC"][..] } else { &["-fPIE", "-ffreestanding"] });
+         c.args(["-c", "-x", "ir", "-O3", "-ffunction-sections", "-fdata-sections", "-Wno-override-module"]).args(more).args(cpu.map(|c| option(target, &c.name))).arg("-o").arg(out).arg(text);
+         let done = c.output().map_err(|e| format!("cannot run `{clang}`: {e}"))?;
+         if done.status.success() { Ok(()) } else { Err(format!("`{clang}` failed:\n{}", String::from_utf8_lossy(&done.stderr).trim_end())) }
+diff --git a/compiler/crates/opoka-driver/src/make.rs b/compiler/crates/opoka-driver/src/make.rs
+index 3e76087..03d1380 100644
+--- a/compiler/crates/opoka-driver/src/make.rs
++++ b/compiler/crates/opoka-driver/src/make.rs
+@@ -271,8 +271,15 @@ pub fn compile(ws: &Workspace, names: &[(String, String)], out: &Path, what: Mak
+     finish(module, name, ws.store.clone(), out, output, how)
+ }
+ 
++fn opoka_library_names() -> BTreeSet<String> {
++    include_str!("../../../../stdlib/core/src/support.op").lines().filter_map(|l| Some(l.strip_prefix("@export(\"")?.split('"').next()?.to_string())).collect()
++}
++
+ /// Whether LLVM makes the machine code.
+ fn with_llvm(how: &How) -> Result<bool, String> {
++    if how.build.as_ref().is_some_and(|b| b.target.arch == opoka_target::Arch::Wasm64) {
++        return Ok(true);
++    }
+     let there = || opoka_codegen_llvm::available();
+     let llvm = match how.backend.as_deref() {
+         Some("llvm") => there().map(|()| true)?,
+@@ -331,7 +338,11 @@ pub fn finish(mut module: opoka_lir::Module, name: &str, store: Option<Store>, o
+         // What is added may ask for more.
+         loop {
+             let all: Vec<&Path> = objects.iter().chain(&parts).map(PathBuf::as_path).collect();
+-            let more = opoka_link::missing(&all)?;
++            let more = if target.arch == opoka_target::Arch::Wasm64 {
++                opoka_library_names()
++            } else {
++                opoka_link::missing(&all)?
++            };
+             if more.is_subset(&wanted) {
+                 break;
+             }
+diff --git a/compiler/crates/opoka-link/src/image.rs b/compiler/crates/opoka-link/src/image.rs
+index c44d72e..2363cc2 100644
+--- a/compiler/crates/opoka-link/src/image.rs
++++ b/compiler/crates/opoka-link/src/image.rs
+@@ -30,6 +30,7 @@ impl Image {
+             Arch::X86_64 => 0x10_0000,
+             // On the machine `virt` of QEMU, above what it leaves at the start of the memory.
+             Arch::Aarch64 => 0x4008_0000,
++            Arch::Wasm64 => 0,
+         });
+         let stack = self.stack.unwrap_or(0x1_0000).next_multiple_of(16);
+         if !at.is_multiple_of(4096) {
+diff --git a/compiler/crates/opoka-link/src/lib.rs b/compiler/crates/opoka-link/src/lib.rs
+index ae100bf..e10053f 100644
+--- a/compiler/crates/opoka-link/src/lib.rs
++++ b/compiler/crates/opoka-link/src/lib.rs
+@@ -49,6 +49,9 @@ impl Tools {
+         if let Some(words) = named("OPC_CC") {
+             return Ok(tools(words));
+         }
++        if target.arch == Arch::Wasm64 {
++            return Ok(tools(vec!["cc".into()]));
++        }
+         if at_home(target) {
+             return Ok(tools(named("CC").unwrap_or_else(|| vec!["cc".into()])));
+         }
+@@ -102,6 +105,11 @@ impl Tools {
+ 
+     /// Makes a program that needs no system. `script` says what lies where.
+     pub fn image(&self, objects: &[&Path], script: &Path, out: &Path) -> Result<(), String> {
++        if std::fs::read(objects[0]).unwrap().starts_with(b"\0asm") {
++            let mut c = Command::new("wasm-ld");
++            c.args(["-mwasm64", "--no-entry", "--export=_start", "--gc-sections", "--allow-undefined", "-z", "stack-size=1048576", "-o"]).arg(out).args(objects);
++            return self.link(c);
++        }
+         let mut c = self.command();
+         c.args(["-nostdlib", "-static", "-no-pie", "-o"]).arg(out).args(objects).arg("-T").arg(script);
+         c.args(["-Wl,--build-id=none", "-Wl,--gc-sections", "-Wl,-z,max-page-size=4096", "-Wl,-z,noexecstack", "-Wl,--orphan-handling=place"]);
+@@ -174,6 +182,7 @@ pub fn runner(target: &Target, program: &Path) -> Result<Command, String> {
+         let library = match target.arch {
+             Arch::X86_64 => "/usr/x86_64-linux-gnu",
+             Arch::Aarch64 => "/usr/aarch64-linux-gnu",
++            Arch::Wasm64 => "",
+         };
+         let there = std::env::var_os("QEMU_LD_PREFIX").is_none() && Path::new(library).exists();
+         let words = if there { vec![emulator, "-L".into(), library.into()] } else { vec![emulator] };
+diff --git a/compiler/crates/opoka-lower/src/unit.rs b/compiler/crates/opoka-lower/src/unit.rs
+index 2f9a326..cf30b78 100644
+--- a/compiler/crates/opoka-lower/src/unit.rs
++++ b/compiler/crates/opoka-lower/src/unit.rs
+@@ -761,6 +761,15 @@ impl<'p, 'a> Unit<'p, 'a> {
+         if self.exports.values().any(|name| name == "_start") {
+             return Ok(());
+         }
++        if self.module.target.arch.name() == "wasm64" {
++            let f = Function { name: "_start".into(), linkage: Linkage::Export, signature: Signature { c: true, may: lir::Effects::ALL, ..Signature::default() }, attributes: Attributes { never_returns: true, ..Attributes::default() }, ..Function::default() };
++            let id = self.declare(f.clone());
++            let mut b = Builder::new(f);
++            b.call(Callee::Known(to), Vec::new(), &[]);
++            b.end(End::Unreachable);
++            self.module.functions[id.index()] = b.f;
++            return Ok(());
++        }
+         // The linker script says where these are.
+         let bounds = ["__stack_top", "__bss_start", "__bss_end"].map(|name| Symbol::Data(self.elsewhere(name, 16), 0));
+         let asm = opoka_asm::start(self.module.target, &self.module.features);
+diff --git a/compiler/crates/opoka-target/src/lib.rs b/compiler/crates/opoka-target/src/lib.rs
+index a27fa17..7eababc 100644
+--- a/compiler/crates/opoka-target/src/lib.rs
++++ b/compiler/crates/opoka-target/src/lib.rs
+@@ -13,6 +13,7 @@ use std::fmt;
+ pub enum Arch {
+     X86_64,
+     Aarch64,
++    Wasm64,
+ }
+ 
+ impl Arch {
+@@ -21,6 +22,7 @@ impl Arch {
+         match self {
+             Arch::X86_64 => "x86_64",
+             Arch::Aarch64 => "aarch64",
++            Arch::Wasm64 => "wasm64",
+         }
+     }
+ }
+@@ -77,6 +79,7 @@ const fn kernel(name: &'static str, arch: Arch, triple: &'static str) -> Target
+ pub static TARGETS: &[Target] = &[
+     target("x86_64-linux", Arch::X86_64, System::Linux, "x86_64-unknown-linux-gnu"),
+     target("aarch64-linux", Arch::Aarch64, System::Linux, "aarch64-unknown-linux-gnu"),
++    target("wasm64-none", Arch::Wasm64, System::None, "wasm64-unknown-unknown"),
+     target("x86_64-none", Arch::X86_64, System::None, "x86_64-unknown-none-elf"),
+     target("aarch64-none", Arch::Aarch64, System::None, "aarch64-unknown-none-elf"),
+     kernel("x86_64-kernel", Arch::X86_64, "x86_64-unknown-none-elf"),
+diff --git a/stdlib/core/src/arch.op b/stdlib/core/src/arch.op
+index ddd7fe3..8543aca 100644
+--- a/stdlib/core/src/arch.op
++++ b/stdlib/core/src/arch.op
+@@ -224,3 +224,17 @@ pub struct InterruptFrame {
+     /// The state of the processor there: `spsr_el1`.
+     pub spsr: u64,
+ }
++
++/// Nothing is asked.
++@cfg(arch("wasm64"))
++fn ask() effects [] -> u64 {
++    return 0;
++}
++
++/// WebAssembly has no interrupts.
++@cfg(arch("wasm64"))
++@layout(c)
++@derive(Copy, Clone, Format)
++pub struct InterruptFrame {
++    pub none: u64,
++}
+diff --git a/stdlib/core/src/support.op b/stdlib/core/src/support.op
+index 026660e..3501e39 100644
+--- a/stdlib/core/src/support.op
++++ b/stdlib/core/src/support.op
+@@ -419,3 +419,76 @@ extern "c" fn even_f64(x: f64) effects [] -> f64 {
+ extern "c" fn even_f32(x: f32) effects [] -> f32 {
+     return f32.round_from(rounded(f64.from(x)));
+ }
++
++/// Two halves as one number.
++union Halves {
++    whole: u128,
++    parts: [u64; 2],
++}
++
++fn split(n: u128) effects [] -> [u64; 2] {
++    unsafe("both have the same bits") {
++        return Halves(whole: n).parts;
++    }
++}
++
++fn join(low: u64, high: u64) effects [] -> u128 {
++    unsafe("both have the same bits") {
++        return Halves(parts: [low, high]).whole;
++    }
++}
++
++@export("__ashlti3")
++extern "c" fn shift_left(n: u128, by: i32) effects [] -> u128 {
++    let x: [u64; 2] = split(n);
++    let k: u64 = u64.truncate(by) & 63;
++    if (by & 64) != 0 {
++        return join(0, x[0].wrapping_shl(k));
++    }
++    if k == 0 {
++        return n;
++    }
++    return join(x[0].wrapping_shl(k), x[1].wrapping_shl(k) | x[0].wrapping_shr(64_u64.wrapping_sub(k)));
++}
++
++@export("__lshrti3")
++extern "c" fn shift_right(n: u128, by: i32) effects [] -> u128 {
++    let x: [u64; 2] = split(n);
++    let k: u64 = u64.truncate(by) & 63;
++    if (by & 64) != 0 {
++        return join(x[1].wrapping_shr(k), 0);
++    }
++    if k == 0 {
++        return n;
++    }
++    return join(x[0].wrapping_shr(k) | x[1].wrapping_shl(64_u64.wrapping_sub(k)), x[1].wrapping_shr(k));
++}
++
++@export("__ashrti3")
++extern "c" fn shift_right_signed(n: i128, by: i32) effects [] -> i128 {
++    let x: [u64; 2] = split(u128.truncate(n));
++    let k: u64 = u64.truncate(by) & 63;
++    let high: i64 = i64.truncate(x[1]);
++    if (by & 64) != 0 {
++        return i128.truncate(join(u64.truncate(high.wrapping_shr(i64.truncate(k))), u64.truncate(high.wrapping_shr(63))));
++    }
++    if k == 0 {
++        return n;
++    }
++    return i128.truncate(join(x[0].wrapping_shr(k) | x[1].wrapping_shl(64_u64.wrapping_sub(k)), u64.truncate(high.wrapping_shr(i64.truncate(k)))));
++}
++
++@export("__multi3")
++extern "c" fn multiply(a: u128, b: u128) effects [] -> u128 {
++    let x: [u64; 2] = split(a);
++    let y: [u64; 2] = split(b);
++    let half: u64 = 0xffff_ffff;
++    let (a0, a1): (u64, u64) = (x[0] & half, x[0].wrapping_shr(32));
++    let (b0, b1): (u64, u64) = (y[0] & half, y[0].wrapping_shr(32));
++    let low: u64 = a0.wrapping_mul(b0);
++    let first: u64 = a1.wrapping_mul(b0).wrapping_add(low.wrapping_shr(32));
++    let second: u64 = a0.wrapping_mul(b1).wrapping_add(first & half);
++    let high: u64 = a1.wrapping_mul(b1).wrapping_add(first.wrapping_shr(32)).wrapping_add(second.wrapping_shr(32));
++    let sides: u64 = x[0].wrapping_mul(y[1]).wrapping_add(x[1].wrapping_mul(y[0]));
++    return join((low & half) | second.wrapping_shl(32), high.wrapping_add(sides));
++}

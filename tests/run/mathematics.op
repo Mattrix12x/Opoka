@@ -1,0 +1,256 @@
+// The functions of mathematics, of whole numbers, and random numbers. `tests/tools/mathematics.py` compares many more
+// results with exact ones.
+use core.cmp.Ordering;
+use core.random.Random;
+
+/// Whether a result is the closest number or the one next to it.
+fn close(x: f64, exact: f64) effects [] -> bool {
+    return x.to_bits().abs_diff(exact.to_bits()) <= 1;
+}
+
+@test
+fn functions_of_floats() {
+    assert(close(1.5_f64.exp(), 4.4816890703380645) and close((-745.0_f64).exp(), 5.0e-324));
+    assert(
+        10.0_f64.ln() == 2.302585092994046 and 1000.0_f64.log10() == 3.0 and 0.125_f64.log2() == -3.0,
+    );
+    assert(
+        close(1.0e22_f64.sin(), -0.8522008497671888) and close(
+            (-3.0_f64).cos(),
+            -0.9899924966004454,
+        ),
+    );
+    assert(close(1.0_f64.tan(), 1.5574077246549023) and close(2.0_f64.atan(), 1.1071487177940904));
+    assert(
+        close(0.3_f64.asin(), 0.3046926540153975) and close((-0.4_f64).acos(), 1.9823131728623846),
+    );
+    assert(close(1.0_f64.sinh(), 1.1752011936438014) and close(2.0_f64.cosh(), 3.7621956910836314));
+    assert(
+        close(0.5_f64.tanh(), 0.46211715726000974) and close(10.0_f64.cbrt(), 2.154434690031884),
+    );
+    assert(
+        close(1.1_f64.powf(-7.25), 0.501075343196973) and 3.0_f64.powi(4) == 81.0 and 2.0_f64.powi(
+            -2,
+        ) == 0.25,
+    );
+    assert(
+        close((-1.0_f64).atan2(-3.0), -2.819842099193151) and close(
+            3.0e200_f64.hypot(1.0e200),
+            3.1622776601683794e200,
+        ),
+    );
+    assert(
+        close(1.0e-5_f64.exp_m1(), 1.0000050000166668e-05) and close(
+            1.0e-5_f64.ln_1p(),
+            9.999950000333332e-06,
+        ),
+    );
+    let (s, c) = 0.7_f64.sin_cos();
+    assert(s == 0.7_f64.sin() and c == 0.7_f64.cos() and 3.0_f64.exp2() == 8.0);
+    assert(
+        close(0.5_f64.atanh(), 0.5493061443340549) and close(0.5_f64.asinh(), 0.48121182505960347),
+    );
+    assert(close(1.5_f64.acosh(), 0.9624236501192069) and close(9.0_f64.log(3.0), 2.0));
+    assert(
+        2.0_f32.ln() == f32.LN_2 and (f32.PI / 6.0).sin() == 0.5 and 2.0_f32.sqrt() == f32.SQRT_2,
+    );
+}
+
+@test
+fn floats_at_the_edges() {
+    let (most, nan) = (f64.INFINITY, f64.NAN);
+    assert(
+        710.0_f64.exp() == most and (-800.0_f64).exp() == 0.0 and nan.exp().is_nan() and (-most).exp() == 0.0,
+    );
+    assert(
+        0.0_f64.ln() == -most and (-1.0_f64).ln().is_nan() and most.ln() == most and (-1.0_f64).ln_1p() == -most,
+    );
+    assert(
+        most.sin().is_nan() and 0.0_f64.cos() == 1.0 and most.atan() == f64.PI / 2.0 and (-0.0_f64).sin().is_sign_negative(),
+    );
+    assert(1.1_f64.asin().is_nan() and 1.0_f64.acos() == 0.0 and (-1.0_f64).acos() == f64.PI);
+    assert(
+        0.0_f64.powf(0.0) == 1.0 and (-8.0_f64).powf(3.0) == -512.0 and (-8.0_f64).powf(
+            0.5,
+        ).is_nan(),
+    );
+    assert(
+        0.0_f64.powf(-1.0) == most and (-0.0_f64).powf(-3.0) == -most and most.powf(
+            -2.0,
+        ) == 0.0 and nan.powf(0.0) == 1.0,
+    );
+    assert(
+        0.0_f64.atan2(-1.0) == f64.PI and (-0.0_f64).atan2(-1.0) == -f64.PI and 0.0_f64.atan2(
+            1.0,
+        ) == 0.0,
+    );
+    assert(
+        1.0_f64.atan2(0.0) == f64.PI / 2.0 and most.atan2(most) == f64.PI / 4.0 and most.hypot(
+            nan,
+        ) == most,
+    );
+    assert(
+        1.0_f64.atanh() == most and 2.0_f64.atanh().is_nan() and 0.5_f64.acosh().is_nan() and (-30.0_f64).tanh() == -1.0,
+    );
+    assert(
+        (-2.5_f64).signum() == -1.0 and 3.0_f64.copysign(-0.0) == -3.0 and 2.75_f64.fract() == 0.75,
+    );
+    assert(
+        (-7.5_f64).rem_euclid(2.0) == 0.5 and (-7.5_f64).div_euclid(2.0) == -4.0 and 5.0_f64.clamp(
+            0.0,
+            1.0,
+        ) == 1.0,
+    );
+    assert(
+        180.0_f64.to_radians() == f64.PI and f64.PI.to_degrees() == 180.0 and not nan.is_finite(),
+    );
+    var v: [f64; 5] = [2.0, nan, -0.0, -most, 0.0];
+    v.sort_by(fn (a: &f64, b: &f64) -> Ordering {
+        return a.total_cmp(b);
+    });
+    assert(v[0] == -most and v[1].is_sign_negative() and v[3] == 2.0 and v[4].is_nan());
+}
+
+/// The largest number that divides both, by trying.
+fn divisor(a: u32, b: u32) -> u32 {
+    var d: u32 = a.max(b);
+    while d > 0 and (a % d != 0 or b % d != 0) {
+        d -= 1;
+    }
+    return d;
+}
+
+@test
+fn functions_of_whole_numbers() effects [alloc, trap] {
+    for a in 0..40_u32 {
+        for b in 0..40_u32 {
+            let d: u32 = divisor(a, b);
+            assert(a.gcd(b) == d and u32.truncate(u128.from(a).gcd(u128.from(b))) == d);
+            assert(a.lcm(b) == (d == 0 ? 0 : a / d * b) and a.abs_diff(b) == a.max(b) - a.min(b));
+            if b > 0 {
+                assert(
+                    a.div_ceil(b) == (a + b - 1) / b and a.next_multiple_of(
+                        b,
+                    ) == (a + b - 1) / b * b,
+                );
+                let (x, y) = (i32.truncate(a) - 20, i32.truncate(b) - 20);
+                if y != 0 {
+                    let (q, r) = (x.div_euclid(y), x.rem_euclid(y));
+                    assert(q * y + r == x and r >= 0 and r < y.abs());
+                }
+            }
+        }
+    }
+    for x in 1..3000_u64 {
+        let r: u64 = x.isqrt();
+        assert(r * r <= x and (r + 1) * (r + 1) > x);
+        assert(x.ilog10() + 1 == u32.truncate(u64.from(String.format(f"{x}").len())));
+        assert((1_u64 << u64.from(x.ilog2())) <= x and (2_u64 << u64.from(x.ilog2())) > x);
+        assert(x.is_power_of_two() == (x.count_ones() == 1) and x.next_power_of_two() / 2 < x);
+    }
+    assert(
+        u64.MAX.isqrt() == 0xffff_ffff and u128.MAX.isqrt() == 0xffff_ffff_ffff_ffff and (u64.MAX - 1).isqrt() == 0xffff_ffff,
+    );
+    assert(
+        (0xffff_ffff_u64 * 0xffff_ffff).isqrt() == 0xffff_ffff and (0xffff_ffff_u64 * 0xffff_ffff - 1).isqrt() == 0xffff_fffe,
+    );
+    assert(
+        (1_u128 << 90).gcd(3_u128 << 88) == (1_u128 << 88) and 243_u32.ilog(
+            3,
+        ) == 5 and (-6_i32).gcd(4) == 2,
+    );
+    assert(
+        u64.MAX.widening_mul(u64.MAX) == (1, u64.MAX - 1) and u128.MAX.widening_mul(u128.MAX) == (
+            1,
+            u128.MAX - 1,
+        ),
+    );
+    assert(
+        200_u8.widening_mul(100) == (32, 78) and (-5_i8).signum() == -1 and i8.MIN.abs_diff(
+            i8.MAX,
+        ) == 255,
+    );
+    assert(
+        9_i32.clamp(
+            -1,
+            5,
+        ) == 5 and 6_u8.trailing_ones() == 0 and 0xf0_u8.leading_ones() == 4 and 6_u8.count_zeros() == 6,
+    );
+}
+
+@test
+fn bytes_of_numbers() {
+    assert(
+        0x0102_0304_u32.to_be_bytes() == [1, 2, 3, 4] and 0x0102_0304_u32.to_le_bytes() == [
+            4,
+            3,
+            2,
+            1,
+        ],
+    );
+    assert(u32.from_be_bytes([1, 2, 3, 4]) == 0x0102_0304 and u16.from_le_bytes([1, 2]) == 0x0201);
+    assert(
+        i16.from_be_bytes([0xff, 0xfe]) == -2 and (-2_i16).to_le_bytes() == [
+            0xfe,
+            0xff,
+        ] and u8.from_be_bytes([7]) == 7,
+    );
+    assert(
+        0x0102_u16.swap_bytes() == 0x0201 and i64.from_le_bytes(i64.MIN.to_le_bytes()) == i64.MIN,
+    );
+    let x: u128 = 0x0123_4567_89ab_cdef_0011_2233_4455_6677;
+    assert(
+        u128.from_be_bytes(x.to_be_bytes()) == x and x.swap_bytes() == u128.from_le_bytes(
+            x.to_be_bytes(),
+        ),
+    );
+}
+
+@test
+fn random_numbers() effects [alloc, trap] {
+    var r: Random = Random.new(0);
+    assert(r.next_u64() == 5987356902031041503 and r.next_u64() == 7051070477665621255);
+    let again: Random = r.clone();
+    assert(again == r and r.split() != again);
+    var counts: [u32; 6] = [0; 6];
+    for _ in 0..6000_u32 {
+        let die: usize = r.range(1..=6);
+        counts[die - 1] += 1;
+    }
+    // The deviation is about 29.
+    assert(
+        counts.iter().all(fn (n: &u32) -> bool {
+            return *n > 850 and *n < 1150;
+        }),
+    );
+    var sum: f64 = 0.0;
+    var squares: f64 = 0.0;
+    for _ in 0..4000_u32 {
+        let x: f64 = r.normal();
+        sum += x;
+        squares += x * x;
+        let y: f32 = r.range(-2.0..3.0);
+        assert(
+            y >= -2.0 and y < 3.0 and r.range(i8.MIN..=i8.MAX).abs_diff(0) <= 128 and r.range(
+                5_u64..6,
+            ) == 5,
+        );
+    }
+    assert(sum.abs() < 300.0 and (squares - 4000.0).abs() < 400.0);
+    var v: Vec[u32] = (0_u32..50).collect();
+    r.shuffle(v.span_mut());
+    let mixed: Vec[u32] = v.clone();
+    v.sort();
+    assert(
+        v == (0_u32..50).collect() and mixed != v and v.contains(
+            r.choose(v.span()) orelse trap("there are some"),
+        ),
+    );
+    var bytes: [u8; 13] = [0; 13];
+    r.fill(bytes.span_mut());
+    assert(
+        bytes.iter().filter(fn (b: & &u8) -> bool {
+            return **b == 0;
+        }).count() < 5 and not r.chance(0.0) and r.chance(1.0),
+    );
+}

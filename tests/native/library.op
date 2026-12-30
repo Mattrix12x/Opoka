@@ -1,0 +1,187 @@
+//! Functions of C's own library, with what calls can have: structs, callbacks, strings and further arguments.
+
+use alloc.c.CString;
+use alloc.c.ZeroInside;
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+@layout(c)
+@derive(Copy, Clone, PartialEq)
+struct Quotient {
+    quotient: c.Int,
+    rest: c.Int,
+}
+
+@layout(c)
+@derive(Copy, Clone, PartialEq)
+struct LongQuotient {
+    quotient: c.Long,
+    rest: c.Long,
+}
+
+extern "c" {
+    fn snprintf(out: PtrMut[u8], size: usize, format: Ptr[u8], ...) effects [] -> c.Int;
+    fn sscanf(text: Ptr[u8], format: Ptr[u8], ...) effects [] -> c.Int;
+    fn div(a: c.Int, b: c.Int) effects [] -> Quotient;
+    fn ldiv(a: c.Long, b: c.Long) effects [] -> LongQuotient;
+    fn qsort(
+        base: PtrMut[c.Void],
+        count: usize,
+        size: usize,
+        order: extern "c" fn(Ptr[c.Void], Ptr[c.Void]) effects [] -> c.Int,
+    ) effects [];
+    fn bsearch(
+        key: Ptr[c.Void],
+        base: Ptr[c.Void],
+        count: usize,
+        size: usize,
+        order: extern "c" fn(Ptr[c.Void], Ptr[c.Void]) effects [] -> c.Int,
+    ) effects [] -> Ptr[c.Void];
+    fn strtol(text: Ptr[u8], end: PtrMut[Ptr[u8]], base: c.Int) effects [] -> c.Long;
+    fn strlen(text: Ptr[u8]) effects [] -> usize;
+    fn getenv(name: Ptr[u8]) effects [io] -> Ptr[u8];
+
+    @link_name("strcmp")
+    fn order_of_strings(a: Ptr[c.Void], b: Ptr[c.Void]) effects [] -> c.Int;
+}
+
+extern "c" fn descending(a: Ptr[c.Void], b: Ptr[c.Void]) effects [] -> c.Int {
+    unsafe("`qsort` gives pointers to two elements, which are `f64`") {
+        let (x, y): (f64, f64) = (a.cast[f64]().read(), b.cast[f64]().read());
+        return x > y ? -1 : (x < y ? 1 : 0);
+    }
+}
+
+/// What `snprintf` has written into a buffer.
+fn written(buffer: &[u8; 200]) effects [] -> str in buffer {
+    unsafe("`snprintf` always ends with a zero, and the formats here give UTF-8") {
+        return str.from_utf8_unchecked(CStr.from_ptr(Ptr.from(buffer).cast[u8]()).as_bytes());
+    }
+}
+
+@test
+fn further_arguments() effects [io, trap] {
+    var buffer: [u8; 200] = [0; 200];
+    let out: PtrMut[u8] = PtrMut.from(&mut buffer).cast[u8]();
+    unsafe("each format fits its arguments, and the buffer has 200 bytes") {
+        let n: c.Int = snprintf(out, 200, c"plain".ptr());
+        assert(n == 5 and written(&buffer) == "plain");
+        let _ = snprintf(
+            out,
+            200,
+            c"%d %u %ld %s|%c".ptr(),
+            -5,
+            7_u32,
+            -9_000_000_000,
+            c"text".ptr(),
+            i32.from(b'x'),
+        );
+        assert(written(&buffer) == "-5 7 -9000000000 text|x");
+        // More than there are registers, of both kinds, one after the other.
+        let _ = snprintf(
+            out,
+            200,
+            c"%d %g %d %g %d %g %d %g %d %g %d %g %d %g %d %g %d %g %d %g".ptr(),
+            1,
+            1.5,
+            2,
+            2.5,
+            3,
+            3.5,
+            4,
+            4.5,
+            5,
+            5.5,
+            6,
+            6.5,
+            7,
+            7.5,
+            8,
+            8.5,
+            9,
+            9.5,
+            10,
+            10.5,
+        );
+        assert(written(&buffer) == "1 1.5 2 2.5 3 3.5 4 4.5 5 5.5 6 6.5 7 7.5 8 8.5 9 9.5 10 10.5");
+        // What is read goes behind pointers.
+        var count: c.Int = 0;
+        var factor: f64 = 0.0;
+        let read: c.Int = sscanf(
+            c"12 x 0.75".ptr(),
+            c"%d x %lf".ptr(),
+            PtrMut.from(&mut count),
+            PtrMut.from(&mut factor),
+        );
+        assert(read == 2 and count == 12 and factor == 0.75);
+    }
+}
+
+@test
+fn structs_as_results() effects [io, trap] {
+    unsafe("nothing is divided by zero") {
+        assert(div(-17, 5) == Quotient(quotient: -3, rest: -2));
+        assert(ldiv(10_000_000_007, 10) == LongQuotient(quotient: 1_000_000_000, rest: 7));
+    }
+}
+
+@test
+fn c_calls_back() effects [io, trap] {
+    var numbers: [f64; 6] = [2.5, -1.0, 9.0, 0.0, 4.25, 3.0];
+    unsafe("there are 6 elements of 8 bytes") {
+        qsort(PtrMut.from(&mut numbers).cast[c.Void](), 6, 8, descending);
+    }
+    assert(numbers == [9.0, 4.25, 3.0, 2.5, 0.0, -1.0]);
+}
+
+@test
+fn a_function_of_c_is_a_callback_too() effects [io, trap] {
+    // Four strings of C, of 8 bytes each.
+    let names: [[u8; 8]; 4] = [
+        [b'a', b'x', b'e', 0, 0, 0, 0, 0],
+        [b'b', b'o', b'w', 0, 0, 0, 0, 0],
+        [b'k', b'n', b'i', b'f', b'e', 0, 0, 0],
+        [b's', b'p', b'e', b'a', b'r', 0, 0, 0],
+    ];
+    let base: Ptr[c.Void] = Ptr.from(&names).cast[c.Void]();
+    unsafe("the strings are sorted, and each ends with a zero") {
+        let found: Ptr[c.Void] = bsearch(
+            c"knife".ptr().cast[c.Void](),
+            base,
+            4,
+            8,
+            order_of_strings,
+        );
+        assert(found.addr() - base.addr() == 16);
+        assert(bsearch(c"sword".ptr().cast[c.Void](), base, 4, 8, order_of_strings).is_null());
+    }
+}
+
+@test
+fn strings_for_c() fails ZeroInside effects [alloc, io, trap] {
+    let text: CString = try CString.new("zażółć 123 rest");
+    unsafe("`text` is there until the end, and ends with a zero") {
+        assert(strlen(text.ptr()) == text.len());
+        var end: Ptr[u8] = Ptr.null();
+        let number: c.Long = strtol(text.ptr().add(10), PtrMut.from(&mut end), 10);
+        assert(number == 123);
+        let rest: CStr = CStr.from_ptr(end);
+        assert(rest.len() == 5 and (rest.to_str() orelse "") == " rest");
+        // What is not there is null.
+        assert(getenv(c"OPOKA_HAS_NO_SUCH_VARIABLE".ptr()).is_null());
+    }
+    assert(text.as_str() == "zażółć 123 rest");
+    assert(text.as_c_str() == c"zażółć 123 rest" and text.as_c_str().len() == text.len());
+    let (inside, last): (bool, bool) = (
+        CStr.from_bytes(b"a\0b\0").is_some(),
+        CStr.from_bytes(b"ab\0").is_some(),
+    );
+    assert(not inside and last and CStr.from_bytes(b"ab").is_none() and c"".is_empty());
+    let _ = CString.new("ab\0c") catch e {
+        assert(e.at == 2);
+        return;
+    };
+    assert(false);
+}

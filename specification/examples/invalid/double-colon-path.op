@@ -1,0 +1,2 @@
+// expect: Opoka paths use `.`
+use std::collections::HashMap;

@@ -1,0 +1,818 @@
+//! JSON (RFC 8259). `json.to_string(&x)` writes every value that is `Encode`, and `json.from_str[T](text)` reads every
+//! type that is `Decode`. For data whose form nobody knows before, there is `json.Value`.
+//!
+//!     @derive(Encode, Decode)
+//!     struct Point {
+//!         x: i32,
+//!         y: i32,
+//!     }
+//!
+//!     let p: Point = try json.from_str("{\"x\": 1, \"y\": 2}");
+//!     let text: String = json.to_string(&p);
+
+use alloc.codec.Decode;
+pub use alloc.codec.DecodeError;
+use alloc.codec.Decoder;
+use alloc.codec.Encode;
+use alloc.codec.Encoder;
+use alloc.codec.Kind;
+use alloc.codec.Number;
+use alloc.map.HashMap;
+use core.fmt.Formatter;
+
+/// A value as JSON, without spaces.
+pub fn to_string[ref T: Encode](value: &T) effects [alloc, trap] -> String {
+    var w: Writer = Writer.new(0);
+    value.encode(&mut w);
+    return w.finish();
+}
+
+/// A value as JSON on several lines, for people.
+pub fn to_string_pretty[ref T: Encode](value: &T) effects [alloc, trap] -> String {
+    var w: Writer = Writer.new(2);
+    value.encode(&mut w);
+    return w.finish();
+}
+
+/// Reads a value. The text has to hold that and nothing else.
+pub fn from_str[T: Decode](text: str) fails DecodeError effects [alloc, trap] -> T {
+    var r: Reader = Reader.new(text);
+    let value: T = T.decode(&mut r) catch e {
+        fail r.placed(e);
+    };
+    try r.end();
+    return value;
+}
+
+/// Writes JSON.
+pub struct Writer {
+    out: String,
+    /// How many spaces each level is moved to the right, or 0 for all on one line.
+    indent: usize,
+    /// For each list or map that is open, whether it is a map, and how much of it has been written.
+    open: Vec[(bool, usize)],
+}
+
+impl Writer {
+    /// With an `indent` above 0, each value has a line of its own, and each level begins so many spaces further right.
+    pub fn new(indent: usize) effects [] -> Writer {
+        return Writer(out: String.new(), indent: indent, open: Vec.new());
+    }
+
+    /// What has been written.
+    pub fn finish(self) effects [] -> String {
+        return self.out;
+    }
+
+    /// Writes what stands between this value and the one before, and says whether it is a key.
+    fn before(&mut self) effects [alloc, trap] -> bool {
+        let depth: usize = self.open.len();
+        let level: &mut (bool, usize) = self.open.last_mut() orelse return false;
+        let is_key: bool = level.0 and level.1 % 2 == 0;
+        let is_first: bool = level.1 == 0;
+        let after_key: bool = level.0 and not is_key;
+        level.1 += 1;
+        if after_key {
+            self.out.push_str(self.indent > 0 ? ": " : ":");
+            return false;
+        }
+        if not is_first {
+            self.out.push(',');
+        }
+        self.line(depth);
+        return is_key;
+    }
+
+    fn line(&mut self, depth: usize) effects [alloc, trap] {
+        if self.indent > 0 {
+            self.out.push('\n');
+            for _ in 0..depth * self.indent {
+                self.out.push(' ');
+            }
+        }
+    }
+
+    /// Writes something other than a text. As a key, it needs quotes.
+    fn plain[effect E](&mut self, text: core.fmt.Args[E]) effects [alloc, trap, E] {
+        let is_key: bool = self.before();
+        if is_key {
+            self.out.push('"');
+        }
+        self.out.write(text);
+        if is_key {
+            self.out.push('"');
+        }
+    }
+
+    fn close(&mut self, end: char) effects [alloc, trap] {
+        let (_, count) = self.open.pop() orelse trap("no list and no map is open");
+        if count > 0 {
+            self.line(self.open.len());
+        }
+        self.out.push(end);
+    }
+}
+
+impl Encoder for Writer {
+    fn null(&mut self) effects [alloc, trap] {
+        self.plain(f"null");
+    }
+
+    fn bool(&mut self, value: bool) effects [alloc, trap] {
+        self.plain(f"{value}");
+    }
+
+    fn integer(&mut self, value: i128) effects [alloc, trap] {
+        match i64.try_from(value) {
+            Option.some(x) => self.plain(f"{x}"),
+            Option.none => self.plain(f"{value}"),
+        }
+    }
+
+    /// JSON has no infinite numbers and no `NAN`, so these become `null`.
+    fn float(&mut self, value: f64) effects [alloc, trap] {
+        if value.is_nan() or value.is_infinite() {
+            self.null();
+        } else {
+            self.plain(f"{value}");
+        }
+    }
+
+    fn float32(&mut self, value: f32) effects [alloc, trap] {
+        if value.is_nan() or value.is_infinite() {
+            self.null();
+        } else {
+            self.plain(f"{value}");
+        }
+    }
+
+    fn text(&mut self, value: str) effects [alloc, trap] {
+        let _ = self.before();
+        self.out.write(f"{Quoted(text: value)}");
+    }
+
+    fn begin_list(&mut self, _count: usize) effects [alloc, trap] {
+        assert(not self.before());
+        self.out.push('[');
+        self.open.push((false, 0));
+    }
+
+    fn end_list(&mut self) effects [alloc, trap] {
+        self.close(']');
+    }
+
+    fn begin_map(&mut self, _count: usize) effects [alloc, trap] {
+        assert(not self.before());
+        self.out.push('{');
+        self.open.push((true, 0));
+    }
+
+    fn end_map(&mut self) effects [alloc, trap] {
+        self.close('}');
+    }
+}
+
+/// A text as JSON has it, in quotes.
+ref struct Quoted {
+    text: str,
+}
+
+impl Format for Quoted {
+    fn format(&self, out: &mut Formatter) {
+        let text: str = self.text;
+        out.write_str("\"");
+        var start: usize = 0;
+        let bytes: Span[u8] = text.as_bytes();
+        for i in 0..bytes.len() {
+            let b: u8 = bytes[i];
+            if b >= 0x20 and b != b'"' and b != b'\\' {
+                continue;
+            }
+            out.write_str(text[start..i]);
+            start = i + 1;
+            match b {
+                b'"' => out.write_str("\\\""),
+                b'\\' => out.write_str("\\\\"),
+                b'\n' => out.write_str("\\n"),
+                b'\r' => out.write_str("\\r"),
+                b'\t' => out.write_str("\\t"),
+                _ => out.write(f"\\u{b:04x}"),
+            }
+        }
+        out.write_str(text[start..text.len()]);
+        out.write_str("\"");
+    }
+}
+
+/// How deep lists and maps may lie in each other. Each level needs a part of the stack, and an input from elsewhere must
+/// not decide how much.
+const DEEPEST: usize = 256;
+
+/// Reads JSON.
+pub ref struct Reader {
+    text: str,
+    at: usize,
+    /// The lists and maps that are open.
+    open: Vec[Level],
+}
+
+struct Level {
+    is_map: bool,
+    place: Place,
+}
+
+/// What comes next in a list or a map.
+@derive(Copy, Clone, PartialEq, Eq)
+enum Place {
+    /// The first element, or the end.
+    begin,
+    /// An element of a list, or the value for a key.
+    value,
+    key,
+    /// The `:` after a key.
+    colon,
+    /// Something after an element: a `,` or the end.
+    after,
+}
+
+impl Reader {
+    pub fn new(text: str) effects [] -> Reader in text {
+        return Reader(text: text, at: 0, open: Vec.new());
+    }
+
+    /// Fails if something other than spaces is left.
+    pub fn end(&mut self) fails DecodeError effects [alloc, trap] {
+        self.spaces();
+        if self.at < self.text.len() {
+            fail self.error("something follows after the end of the value");
+        }
+    }
+
+    /// The byte that comes next, or 0 at the end.
+    fn next(&self) effects [] -> u8 {
+        return *(self.text.as_bytes().get(self.at) orelse return 0);
+    }
+
+    fn spaces(&mut self) effects [] {
+        loop {
+            match self.next() {
+                b' ' | b'\n' | b'\r' | b'\t' => {
+                    self.at = self.at.wrapping_add(1);
+                }
+                _ => {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Goes to the value that comes next, over the `:` before it if it belongs to a key.
+    fn value(&mut self) fails DecodeError effects [alloc, trap] {
+        self.spaces();
+        if self.place() == Place.colon {
+            if self.next() != b':' {
+                fail self.error("a `:` is needed after a key");
+            }
+            self.at += 1;
+            self.spaces();
+            self.go_to(Place.value);
+        }
+    }
+
+    fn place(&self) effects [] -> Place {
+        let level: &Level = self.open.last() orelse return Place.value;
+        return level.place;
+    }
+
+    fn go_to(&mut self, place: Place) effects [] {
+        let level: &mut Level = self.open.last_mut() orelse return;
+        level.place = place;
+    }
+
+    /// Notes that a value or a key has been read.
+    fn done(&mut self) effects [] {
+        self.go_to(self.place() == Place.key ? Place.colon : Place.after);
+    }
+
+    fn word(&mut self, word: str) -> bool {
+        let there: bool = (self.text.get(self.at..self.text.len()) orelse "").starts_with(word);
+        if there {
+            self.at = self.at.wrapping_add(word.len());
+        }
+        return there;
+    }
+
+    /// An error of a type that has looked at a value, with the place.
+    fn placed(&self, e: DecodeError) effects [alloc, trap] -> DecodeError {
+        if e.line > 0 {
+            return e;
+        }
+        let here: DecodeError = self.error("");
+        return DecodeError(message: e.message, path: e.path, line: here.line, column: here.column);
+    }
+
+    /// The error for a value that is of another kind than it should be.
+    fn other(&mut self, wanted: str) effects [alloc, trap] -> DecodeError {
+        let kind: Kind = self.peek() catch e {
+            return e;
+        };
+        return self.error(String.format(f"{wanted} is needed here, and this is {kind}").as_str());
+    }
+
+    /// The digits, point and exponent of a number.
+    fn digits(&mut self) fails DecodeError effects [alloc, trap] -> str in *self {
+        let start: usize = self.at;
+        if self.next() == b'-' {
+            self.at += 1;
+        }
+        let first: usize = self.at;
+        self.row();
+        if self.at == first or (self.text.as_bytes()[first] == b'0' and self.at > first + 1) {
+            self.at = start;
+            fail self.error("this is no number");
+        }
+        if self.next() == b'.' {
+            self.at += 1;
+            if not self.row() {
+                fail self.error("a digit is needed after the point");
+            }
+        }
+        if self.next() == b'e' or self.next() == b'E' {
+            self.at += 1;
+            if self.next() == b'+' or self.next() == b'-' {
+                self.at += 1;
+            }
+            if not self.row() {
+                fail self.error("a digit is needed in the exponent");
+            }
+        }
+        return self.text[start..self.at];
+    }
+
+    /// Goes over digits, and says whether there was one.
+    @discardable
+    fn row(&mut self) effects [] -> bool {
+        let start: usize = self.at;
+        while self.next() >= b'0' and self.next() <= b'9' {
+            self.at = self.at.wrapping_add(1);
+        }
+        return self.at != start;
+    }
+
+    fn enter(&mut self, is_map: bool) fails DecodeError effects [alloc, trap] {
+        if self.open.len() == DEEPEST {
+            fail self.error("lists and maps lie too deep in each other");
+        }
+        self.at += 1;
+        self.open.push(Level(is_map: is_map, place: Place.begin));
+    }
+
+    /// Goes to a number. As a key, it is in quotes.
+    fn numeral(&mut self) fails DecodeError effects [alloc, trap] -> str in *self {
+        try self.value();
+        let is_key: bool = self.place() == Place.key;
+        if is_key {
+            self.at += 1;
+        }
+        if self.next() != b'-' and not (self.next() >= b'0' and self.next() <= b'9') {
+            fail self.other("a number");
+        }
+        let digits: str = try self.digits();
+        if is_key {
+            if self.next() != b'"' {
+                fail self.error("a number is needed as this key");
+            }
+            self.at += 1;
+        }
+        self.done();
+        return digits;
+    }
+
+    /// The four digits after `\u`.
+    fn unit(&mut self) fails DecodeError effects [alloc, trap] -> u32 {
+        var x: u32 = 0;
+        for _ in 0..4 {
+            let digit: u32 = char.from(self.next()).to_digit(16) orelse fail self.error(
+                "four hexadecimal digits are needed after `\\u`",
+            );
+            x = x * 16 + digit;
+            self.at += 1;
+        }
+        return x;
+    }
+
+    /// The character for what comes after a `\`.
+    fn escaped(&mut self) fails DecodeError effects [alloc, trap] -> char {
+        let b: u8 = self.next();
+        self.at += 1;
+        match b {
+            b'n' => {
+                return '\n';
+            }
+            b't' => {
+                return '\t';
+            }
+            b'r' => {
+                return '\r';
+            }
+            b'b' => {
+                return '\u{8}';
+            }
+            b'f' => {
+                return '\u{c}';
+            }
+            b'"' | b'\\' | b'/' => {
+                return char.from(b);
+            }
+            b'u' => {
+                let high: u32 = try self.unit();
+                if high >= 0xd800 and high < 0xdc00 and self.word("\\u") {
+                    // Two halves make a character above 0xffff.
+                    let low: u32 = try self.unit();
+                    if low >= 0xdc00 and low < 0xe000 {
+                        let code: u32 = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+                        return char.try_from(code) orelse fail self.error("this is no character");
+                    }
+                }
+                return char.try_from(high) orelse fail self.error("this is half of a character");
+            }
+            _ => {
+                self.at -= 1;
+                fail self.error("there is no such escape");
+            }
+        }
+    }
+}
+
+/// The number that the digits stand for, if they have no point and no exponent and it fits.
+fn whole(digits: str) -> Option[i128] {
+    if digits.contains(fn (c: char) -> bool {
+        return c == '.' or c == 'e' or c == 'E';
+    }) {
+        return Option.none;
+    }
+    return Option.some(digits.parse() catch _ => return Option.none);
+}
+
+impl Decoder for Reader {
+    fn peek(&mut self) fails DecodeError effects [alloc, trap] -> Kind {
+        try self.value();
+        match self.next() {
+            b'n' => {
+                return Kind.null;
+            }
+            b't' | b'f' => {
+                return Kind.bool;
+            }
+            b'"' => {
+                return Kind.text;
+            }
+            b'[' => {
+                return Kind.list;
+            }
+            b'{' => {
+                return Kind.map;
+            }
+            b'-' | b'0'..=b'9' => {
+                return Kind.number;
+            }
+            _ => {
+            }
+        }
+        fail self.error(
+            self.at == self.text.len() ? "the text ends, and a value is needed" : "a value is needed here",
+        );
+    }
+
+    fn null(&mut self) fails DecodeError effects [alloc, trap] {
+        try self.value();
+        if not self.word("null") {
+            fail self.other("`null`");
+        }
+        self.done();
+    }
+
+    fn bool(&mut self) fails DecodeError effects [alloc, trap] -> bool {
+        try self.value();
+        let yes: bool = self.word("true");
+        if not yes and not self.word("false") {
+            fail self.other("a truth value");
+        }
+        self.done();
+        return yes;
+    }
+
+    fn number(&mut self) fails DecodeError effects [alloc, trap] -> Number {
+        let digits: str = try self.numeral();
+        let n: Option[i128] = whole(digits);
+        if n.is_some() {
+            return Number.integer(n orelse 0);
+        }
+        let x: f64 = digits.parse() catch _ => fail self.error("this is no number");
+        if x.is_infinite() {
+            fail self.error("this number is too large");
+        }
+        return Number.float(x);
+    }
+
+    fn text(&mut self) fails DecodeError effects [alloc, trap] -> String {
+        try self.value();
+        if self.next() != b'"' {
+            fail self.other("a text");
+        }
+        self.at += 1;
+        var out: String = String.new();
+        let bytes: Span[u8] = self.text.as_bytes();
+        loop {
+            let start: usize = self.at;
+            while self.at < bytes.len() and bytes[self.at] != b'"' and bytes[
+                self.at,
+            ] != b'\\' and bytes[self.at] >= 0x20 {
+                self.at += 1;
+            }
+            out.push_str(self.text[start..self.at]);
+            if self.at == bytes.len() {
+                fail self.error("the text ends within quotes");
+            }
+            let b: u8 = bytes[self.at];
+            if b < 0x20 {
+                fail self.error("a control character has to be written with `\\`, such as `\\n`");
+            }
+            self.at += 1;
+            if b == b'"' {
+                self.done();
+                return out;
+            }
+            out.push(try self.escaped());
+        }
+    }
+
+    fn begin_list(&mut self) fails DecodeError effects [alloc, trap] {
+        try self.value();
+        if self.next() != b'[' {
+            fail self.other("a list");
+        }
+        try self.enter(false);
+    }
+
+    fn begin_map(&mut self) fails DecodeError effects [alloc, trap] {
+        try self.value();
+        if self.next() != b'{' {
+            fail self.other("a map");
+        }
+        try self.enter(true);
+    }
+
+    fn more(&mut self) fails DecodeError effects [alloc, trap] -> bool {
+        self.spaces();
+        let level: &Level = self.open.last() orelse trap("no list and no map is open");
+        let (map, begin) = (level.is_map, level.place == Place.begin);
+        let end: u8 = map ? b'}' : b']';
+        if self.next() == end {
+            self.at += 1;
+            self.open.pop();
+            self.done();
+            return false;
+        }
+        if not begin {
+            if self.next() != b',' {
+                fail self.error(
+                    map ? "a `,` or a `}` is needed here" : "a `,` or a `]` is needed here",
+                );
+            }
+            self.at += 1;
+            self.spaces();
+            if self.next() == end {
+                fail self.error("a value is needed after a `,`");
+            }
+        }
+        if map and self.next() != b'"' {
+            fail self.error("a key in quotes is needed here");
+        }
+        self.go_to(map ? Place.key : Place.value);
+        return true;
+    }
+
+    fn error(&self, message: str) effects [alloc, trap] -> DecodeError {
+        let before: str = self.text[0..self.at.min(self.text.len())];
+        let line: str = before[(before.rfind('\n') orelse usize.MAX).wrapping_add(1)..before.len()];
+        return DecodeError(
+            message: String.from(message),
+            path: String.new(),
+            line: before.bytes().filter(fn (b: &u8) -> bool {
+                return *b == b'\n';
+            }).count() + 1,
+            column: line.chars().count() + 1,
+        );
+    }
+}
+
+/// Any JSON.
+@derive(Clone, PartialEq)
+pub enum Value {
+    null,
+    bool(bool),
+    integer(i128),
+    float(f64),
+    text(String),
+    list(Vec[Value]),
+    /// In the order of the text.
+    map(HashMap[String, Value]),
+}
+
+impl Value {
+    /// The value for a key, if this is a map that has it.
+    pub fn get(&self, key: str) -> Option[&Value] in self {
+        match self {
+            Value.map(m) => {
+                return m.get(key);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    /// An element, if this is a list that is long enough.
+    pub fn at(&self, i: usize) -> Option[&Value] in self {
+        match self {
+            Value.list(v) => {
+                return v.get(i);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    pub fn is_null(&self) effects [] -> bool {
+        match self {
+            Value.null => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    pub fn as_bool(&self) effects [] -> Option[bool] {
+        match self {
+            Value.bool(b) => {
+                return Option.some(*b);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    pub fn as_i64(&self) effects [] -> Option[i64] {
+        match self {
+            Value.integer(n) => {
+                return i64.try_from(*n);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    /// A number with or without a point.
+    pub fn as_f64(&self) effects [] -> Option[f64] {
+        match self {
+            Value.integer(n) => {
+                return Option.some(f64.round_from(*n));
+            }
+            Value.float(x) => {
+                return Option.some(*x);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    pub fn as_str(&self) effects [] -> Option[str] in self {
+        match self {
+            Value.text(s) => {
+                return Option.some(s.as_str());
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    pub fn as_list(&self) effects [] -> Option[Span[Value]] in self {
+        match self {
+            Value.list(v) => {
+                return Option.some(v.span());
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    pub fn as_map(&self) effects [] -> Option[&HashMap[String, Value]] in self {
+        match self {
+            Value.map(m) => {
+                return Option.some(m);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+}
+
+impl Encode for Value {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        match self {
+            Value.null => to.null(),
+            Value.bool(b) => to.bool(*b),
+            Value.integer(n) => to.integer(*n),
+            Value.float(x) => to.float(*x),
+            Value.text(s) => to.text(s.as_str()),
+            Value.list(v) => v.encode(to),
+            Value.map(m) => m.encode(to),
+        }
+    }
+}
+
+impl Decode for Value {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> Value {
+        match try from.peek() {
+            Kind.null => {
+                try from.null();
+                return Value.null;
+            }
+            Kind.bool => {
+                return Value.bool(try from.bool());
+            }
+            Kind.number => {
+                match try from.number() {
+                    Number.integer(n) => {
+                        return Value.integer(n);
+                    }
+                    Number.float(x) => {
+                        return Value.float(x);
+                    }
+                }
+            }
+            Kind.text => {
+                return Value.text(try from.text());
+            }
+            Kind.bytes => {
+                let bytes: Vec[u8] = try from.bytes();
+                return Value.list(
+                    bytes.iter().map(fn (b: &u8) -> Value {
+                        return Value.integer(i128.from(*b));
+                    }).collect(),
+                );
+            }
+            Kind.list => {
+                return Value.list(try Vec[Value].decode(from));
+            }
+            Kind.map => {
+                return Value.map(try HashMap[String, Value].decode(from));
+            }
+        }
+    }
+}
+
+impl Format for Value {
+    /// The value as JSON.
+    fn format(&self, out: &mut Formatter) {
+        match self {
+            Value.null => out.write_str("null"),
+            Value.bool(b) => b.format(out),
+            Value.integer(n) => n.format(out),
+            Value.float(x) => {
+                if x.is_nan() or x.is_infinite() {
+                    out.write_str("null");
+                } else {
+                    x.format(out);
+                }
+            }
+            Value.text(s) => out.write(f"{Quoted(text: s.as_str())}"),
+            Value.list(v) => {
+                var before: str = "[";
+                for x in v {
+                    out.write(f"{before}{x}");
+                    before = ",";
+                }
+                out.write_str(v.is_empty() ? "[]" : "]");
+            }
+            Value.map(m) => {
+                var before: str = "{";
+                for (k, x) in m {
+                    out.write(f"{before}{Quoted(text: k.as_str())}:{x}");
+                    before = ",";
+                }
+                out.write_str(m.is_empty() ? "{}" : "}");
+            }
+        }
+    }
+}

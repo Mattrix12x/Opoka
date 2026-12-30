@@ -1,0 +1,3 @@
+// expect: non-ASCII character U+00E9
+fn café() {
+}

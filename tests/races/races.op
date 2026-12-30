@@ -1,0 +1,138 @@
+//! What goes wrong between threads. The interpreter has to find each of these, if only in some order, and say what the
+//! comment gives. Machine code may do anything here, so it does not run this.
+
+use core.cell.Interior;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use std.sync.Condvar;
+use std.sync.Mutex;
+use std.sync.MutexGuard;
+use std.task;
+use std.thread;
+use std.thread.Scope;
+
+struct Place {
+    ready: Atomic[bool],
+    value: Interior[u32],
+}
+
+unsafe("this is wrong: each test uses the value without an order") impl Sync for Place {
+}
+
+impl Place {
+    fn new() effects [] -> Place {
+        return Place(ready: Atomic.new(false), value: Interior.new(0));
+    }
+
+    fn set(&self, n: u32) effects [] {
+        unsafe("this is wrong") {
+            self.value.get().write(n);
+        }
+    }
+
+    fn get(&self) effects [] -> u32 {
+        unsafe("this is wrong") {
+            return self.value.get().read();
+        }
+    }
+}
+
+/// undefined behaviour: data race
+@test
+fn both_write() effects [alloc, block, trap] {
+    let place: Place = Place.new();
+    var s: Scope = Scope.new();
+    s.spawn(fn [&place] () effects [] {
+        place.set(1);
+    });
+    place.set(2);
+    s.wait();
+}
+
+/// undefined behaviour: data race
+@test
+fn a_flag_without_an_order() effects [alloc, block, trap] {
+    let place: Place = Place.new();
+    var s: Scope = Scope.new();
+    s.spawn(fn [&place] () effects [] {
+        place.set(7);
+        place.ready.store(true, Ordering.relaxed);
+    });
+    while not place.ready.load(Ordering.acquire) {
+        thread.yield_now();
+    }
+    assert(place.get() == 7);
+    s.wait();
+}
+
+/// trap: assertion failed
+@test
+fn both_look_before_they_see() effects [alloc, block, trap] {
+    // With `release` and `acquire`, each store may still wait while the load after it is done.
+    let a: Atomic[bool] = Atomic.new(false);
+    let b: Atomic[bool] = Atomic.new(false);
+    var s: Scope = Scope.new();
+    let other: thread.JoinHandle[bool] = s.spawn_with_result(fn [&a, &b] () effects [] -> bool {
+        a.store(true, Ordering.release);
+        return b.load(Ordering.acquire);
+    });
+    b.store(true, Ordering.release);
+    let seen: bool = a.load(Ordering.acquire);
+    let also: bool = other.join();
+    s.wait();
+    assert(seen or also);
+}
+
+/// trap: assertion failed
+@test
+fn a_number_is_read_and_written_apart() effects [alloc, block, trap] {
+    let n: Atomic[u32] = Atomic.new(0);
+    var s: Scope = Scope.new();
+    for _ in 0..2_u32 {
+        s.spawn(fn [&n] () {
+            n.store(n.load(Ordering.seq_cst) + 1, Ordering.seq_cst);
+        });
+    }
+    s.wait();
+    assert(n.load(Ordering.seq_cst) == 2);
+}
+
+/// the program is stuck, because every thread waits
+@test
+fn two_locks_in_two_orders() effects [alloc, block, trap] {
+    let a: Mutex[u32] = Mutex.new(0);
+    let b: Mutex[u32] = Mutex.new(0);
+    var s: Scope = Scope.new();
+    s.spawn(fn [&a, &b] () effects [block, trap] {
+        let first: MutexGuard[u32] = a.lock();
+        *b.lock() += *first;
+    });
+    let first: MutexGuard[u32] = b.lock();
+    *a.lock() += *first;
+    let _ = first;
+    s.wait();
+}
+
+/// the program is stuck, because every thread waits
+@test
+fn nobody_looks_before_waiting() effects [alloc, block, trap] {
+    let ready: Mutex[bool] = Mutex.new(false);
+    let changed: Condvar = Condvar.new();
+    var s: Scope = Scope.new();
+    s.spawn(fn [&ready, &changed] () effects [block, trap] {
+        *ready.lock() = true;
+        changed.notify_one();
+    });
+    let guard: MutexGuard[bool] = changed.wait(ready.lock());
+    assert(*guard);
+    let _ = guard;
+    s.wait();
+}
+
+/// the program is stuck, because every thread waits
+@test
+fn nobody_wakes_a_task() effects [alloc, block, io, trap] {
+    task.run(fn () effects [suspend] {
+        await task.pause();
+    });
+}

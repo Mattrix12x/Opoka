@@ -1,0 +1,40 @@
+{"note": "Changing a program by address (PRO-13, PRO-15)."}
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "open", "params": {"module": "geometry", "text": "//! Shapes.\n\nuse core.fmt;\n\n/// A square.\npub struct Square {\n    side: u32,\n}\n\nimpl Square {\n    pub fn new(side: u32) -> Square {\n        return Square(side: side);\n    }\n\n    pub fn area(&self) -> u32 {\n        return self.side * self.side;\n    }\n}\n\npub fn total(squares: Span[Square]) -> u32 {\n    var sum: u32 = 0;\n    for s in squares {\n        sum += s.area();\n    }\n    return todo(\"the sum\");\n}\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 1, "result": {"errors": 0}}}
+{"send": {"jsonrpc": "2.0", "id": "app", "method": "open", "params": {"module": "app", "text": "use geometry.Square;\n\nfn main() {\n    let _ = Square.new(2);\n}\n"}}}
+{"expect": {"id": "app", "result": {"errors": 0}}}
+{"note": "A dry run says what would change and changes nothing."}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "apply_edits", "params": {"dry_run": true, "envelope": "@@ fill-hole geometry.total body/stmts[2]/value\nsum\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 2, "result": {"applied": false, "changed": [{"decl": "geometry.total", "change": "body"}], "recheck": []}}}
+{"send": {"jsonrpc": "2.0", "id": 3, "method": "holes", "params": {}}}
+{"expect": {"jsonrpc": "2.0", "id": 3, "result": {"holes": [{"decl": "geometry.total"}]}}}
+{"send": {"jsonrpc": "2.0", "id": 4, "method": "apply_edits", "params": {"envelope": "@@ fill-hole geometry.total body/stmts[2]/value\nsum\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 4, "result": {"applied": true, "modules": [{"module": "geometry"}], "changed": [{"decl": "geometry.total", "change": "body"}], "lost_comments": []}}}
+{"send": {"jsonrpc": "2.0", "id": 5, "method": "show", "params": {"decl": "geometry.total", "node": "body/stmts[2]"}}}
+{"expect": {"jsonrpc": "2.0", "id": 5, "result": {"text": "return sum;"}}}
+{"note": "Several edits at once, with addresses as they were before the first. A changed interface names who has to be looked at again."}
+{"send": {"jsonrpc": "2.0", "id": 6, "method": "apply_edits", "params": {"envelope": "@@ replace-decl geometry.Square.new\npub fn new(side: u32, scale: u32) -> Square {\n    return Square(side: side * scale);\n}\n@@ end\n\n@@ insert-decl after geometry.Square.new\npub fn unit() -> Square {\n    return Square.new(1, 1);\n}\n@@ end\n\n@@ insert-decl end geometry\nconst SIDES: u32 = 4;\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 6, "result": {"applied": true, "changed": [{"decl": "geometry.Square.new", "change": "interface"}, {"decl": "geometry.Square.unit", "change": "added"}, {"decl": "geometry.SIDES", "change": "added"}], "recheck": ["app.main"], "diagnostics": []}}}
+{"note": "The same as objects."}
+{"send": {"jsonrpc": "2.0", "id": 7, "method": "apply_edits", "params": {"edits": [{"op": "delete-decl", "target": "geometry.SIDES"}, {"op": "replace-node", "target": "geometry.Square.unit", "node": "body/stmts[0]/value/args[0]", "text": "2"}]}}}
+{"expect": {"jsonrpc": "2.0", "id": 7, "result": {"applied": true, "changed": [{"decl": "geometry.Square.unit", "change": "body"}, {"decl": "geometry.SIDES", "change": "removed"}]}}}
+{"send": {"jsonrpc": "2.0", "id": 8, "method": "show", "params": {"decl": "geometry.Square.unit"}}}
+{"expect": {"jsonrpc": "2.0", "id": 8, "result": {"text": "pub fn unit() -> Square {\n    return Square.new(2, 1);\n}"}}}
+{"note": "A batch may leave a problem, which the result reports."}
+{"send": {"jsonrpc": "2.0", "id": "later", "method": "apply_edits", "params": {"dry_run": true, "edits": [{"op": "insert-decl", "at": "end", "target": "geometry", "text": "fn half() -> u32 {\n    return helper();\n}"}]}}}
+{"expect": {"id": "later", "result": {"applied": false, "changed": [{"decl": "geometry.half", "change": "added"}], "diagnostics": [{"code": "MOD-8", "decl": "geometry.half", "node": "body/stmts[0]/value/callee"}]}}}
+{"note": "Every edit that cannot be applied is reported, and nothing is changed."}
+{"send": {"jsonrpc": "2.0", "id": 9, "method": "apply_edits", "params": {"envelope": "@@ delete-decl geometry.missing\n@@ replace-decl geometry.total\nfn total( {\n}\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 9, "error": {"code": -32002, "data": {"refused": [{"edit": 0}, {"edit": 1, "diagnostic": {"code": "SYN-1", "span": {"line": 1, "col": 11}}}]}}}}
+{"note": "Two edits of the same place contradict each other."}
+{"send": {"jsonrpc": "2.0", "id": 10, "method": "apply_edits", "params": {"envelope": "@@ delete-decl geometry.total\n@@ replace-node geometry.total body/stmts[0]\nvar sum: u32 = 1;\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 10, "error": {"code": -32002, "data": {"refused": [{"edit": 1}]}}}}
+{"note": "Each edit fits, but two declarations would have one address."}
+{"send": {"jsonrpc": "2.0", "id": 11, "method": "apply_edits", "params": {"envelope": "@@ insert-decl end geometry\nconst total: u32 = 4;\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 11, "error": {"code": -32002, "data": {"diagnostics": [{"code": "MOD-7"}, {"code": "SYN-46"}]}}}}
+{"send": {"jsonrpc": "2.0", "id": 12, "method": "apply_edits", "params": {"envelope": "@@ replace geometry.total\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 12, "error": {"code": -32002, "data": {"line": 1}}}}
+{"send": {"jsonrpc": "2.0", "id": 13, "method": "apply_edits", "params": {}}}
+{"expect": {"jsonrpc": "2.0", "id": 13, "error": {"code": -32602}}}
+{"send": {"jsonrpc": "2.0", "id": 14, "method": "outline", "params": {"module": "geometry"}}}
+{"expect": {"jsonrpc": "2.0", "id": 14, "result": {"declarations": [{"decl": "geometry.use.fmt"}, {"decl": "geometry.Square"}, {"decl": "geometry.Square.impl"}, {"decl": "geometry.Square.new"}, {"decl": "geometry.Square.unit"}, {"decl": "geometry.Square.area"}, {"decl": "geometry.total"}]}}}

@@ -1,0 +1,145 @@
+use alloc.boxed.Box;
+use alloc.string.String;
+use alloc.vec.Vec;
+use std.io;
+
+/// Copy types are copied when they are used. All others move, as in Rust.
+@derive(Copy, Clone, PartialEq, Format)
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+enum Shape {
+    dot,
+    circle(f64),
+    rectangle(width: f64, height: f64),
+}
+
+@derive(PartialEq, Format)
+enum ParseError {
+    empty,
+    bad_digit(at: usize),
+}
+
+trait Area {
+    fn area(&self) -> f64;
+}
+
+impl Area for Shape {
+    fn area(&self) -> f64 {
+        match self {
+            Shape.dot => {
+                return 0.0;
+            }
+            Shape.circle(r) => {
+                return 3.0 * *r * *r;
+            }
+            Shape.rectangle(width, height) => {
+                return *width * *height;
+            }
+        }
+    }
+}
+
+/// A function that can fail says with what. It does not return a `Result`.
+fn parse(text: str) fails ParseError -> u32 {
+    if text.is_empty() {
+        fail ParseError.empty;
+    }
+    var value: u32 = 0;
+    for (i, c) in text.chars().enumerate() {
+        let digit: u32 = c.to_digit(10) orelse fail ParseError.bad_digit(at: i);
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+/// `try` hands a failure on to the caller.
+fn sum(a: str, b: str) fails ParseError -> u32 {
+    let first: u32 = try parse(a);
+    return first + try parse(b);
+}
+
+/// A result that borrows says from which parameter: `in values`.
+fn largest[T: Ord](values: Span[T]) -> Option[&T] in values {
+    var best: usize = 0;
+    for i in 0..values.len() {
+        if values[i] > values[best] {
+            best = i;
+        }
+    }
+    return values.get(best);
+}
+
+struct Queue {
+    items: Vec[u32],
+    name: String,
+}
+
+impl Queue {
+    /// `alloc` stands for getting memory. `new` has it because of `String.from`.
+    fn new(name: str) effects [alloc, trap] -> Queue {
+        return Queue(items: Vec.new(), name: String.from(name));
+    }
+
+    fn add(&mut self, text: str) effects [alloc, trap] -> bool {
+        let n: u32 = parse(text) catch _ => return false;
+        self.items.push(n);
+        return true;
+    }
+
+    /// Without a clause, a function may only trap.
+    fn total(&self) -> u64 {
+        var sum: u64 = 0;
+        for n in self.items.span() {
+            sum += u64.from(*n);
+        }
+        return sum;
+    }
+}
+
+struct Node {
+    value: i32,
+    next: Option[Box[Node]],
+}
+
+fn length(list: &Option[Box[Node]]) -> usize {
+    match list {
+        Option.some(node) => {
+            return 1 + length(&node.next);
+        }
+        Option.none => {
+            return 0;
+        }
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    var q: Queue = Queue.new("numbers");
+    for part in "12 7 x 30".split(' ') {
+        if not q.add(part) {
+            io.println(f"{part} is no number");
+        }
+    }
+    let size: usize = q.items.len();
+    let kind: static str = size > 2 and size < 10 ? "some" : "few or many";
+    io.println(f"{q.name}: {kind}, together {q.total()}");
+}
+
+@test
+fn everything_works() {
+    let p: Point = Point(x: 1, y: 2);
+    var moved: Point = p;
+    moved.x += 5;
+    assert(p.x == 1 and moved == Point(x: 6, y: 2));
+    let shapes: [Shape; 2] = [Shape.circle(2.0), Shape.rectangle(width: 2.0, height: 1.5)];
+    assert(shapes[0].area() == 12.0 and shapes[1].area() == 3.0);
+    assert(
+        Result.catching(fn () fails ParseError -> u32 {
+            return try sum("40", "2");
+        }) == Result.ok(42),
+    );
+    let numbers: [i32; 4] = [3, 9, -2, 9];
+    assert(largest(numbers.span()) == Option.some(&9));
+}

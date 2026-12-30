@@ -1,0 +1,19 @@
+//! Writes two million lines with two numbers each to the standard output, with a buffer.
+
+use std.io;
+use std.io.BufWriter;
+use std.io.Error;
+use std.io.Stdout;
+use std.io.Write;
+
+fn write() fails Error effects [alloc, io, trap] {
+    var w: BufWriter[Stdout] = BufWriter.new(io.stdout());
+    for i in 0_u64..2000000 {
+        try w.write(f"{i} {i * i}\n");
+    }
+    try w.flush();
+}
+
+fn main() effects [alloc, io, trap] {
+    write() catch e => trap("the output is closed");
+}

@@ -1,0 +1,22 @@
+[package]
+name = "opoka-own"
+description = "Ownership: moves, borrows, dependences and linear values, checked on the graphs of functions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-diag.workspace = true
+opoka-mir.workspace = true
+opoka-tree.workspace = true
+opoka-types.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+opoka-syntax.workspace = true
+opoka-target.workspace = true
+
+[lints]
+workspace = true

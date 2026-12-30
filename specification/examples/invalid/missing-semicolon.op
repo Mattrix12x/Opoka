@@ -1,0 +1,5 @@
+// expect: hint: a `;` is probably missing at the end of the previous line
+fn answer() -> u32 {
+    let x: u32 = 42
+    return x;
+}

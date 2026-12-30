@@ -1,0 +1,27 @@
+use alloc.string.String;
+use alloc.vec.Vec;
+
+struct Inbox {
+    messages: Vec[String],
+    read: usize,
+    letters: usize,
+}
+
+impl Inbox {
+    fn count(&mut self, text: str) {
+        if not text.is_empty() {
+            self.read += 1;
+            self.letters += text.len();
+        }
+    }
+
+    fn read_all(&mut self) {
+        for i in 0..self.messages.len() {
+            let letters: usize = self.messages[i].len();
+            if letters > 0 {
+                self.read += 1;
+                self.letters += letters;
+            }
+        }
+    }
+}

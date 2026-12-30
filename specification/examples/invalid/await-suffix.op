@@ -1,0 +1,4 @@
+// expect: hint: `await` is a prefix
+fn wait(task: Task) effects [suspend] {
+    task.await;
+}

@@ -1,0 +1,4 @@
+// expect: hint: the result type follows `->`
+fn double(x: u32): u32 {
+    return x * 2;
+}

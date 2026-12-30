@@ -1,0 +1,116 @@
+//! `await` in every place where a value can stand. The numbers at the end are those of the same program without pauses.
+
+use alloc.boxed.Box;
+use alloc.string.String;
+use alloc.vec.Vec;
+use core.cell.Cell;
+use std.io;
+use std.task;
+
+fn n(log: &Cell[u64], x: u32) effects [suspend] -> u32 {
+    log.set(log.get().wrapping_mul(10).wrapping_add(u64.from(x)));
+    await task.yield_now();
+    return x;
+}
+
+fn maybe(log: &Cell[u64], x: u32) effects [suspend] -> Option[u32] {
+    let y: u32 = await n(log, x);
+    return y == 0 ? Option.none : Option.some(y);
+}
+
+fn fails_at(log: &Cell[u64], x: u32) fails u32 effects [suspend] -> u32 {
+    if await n(log, x) == 9 {
+        fail 9;
+    }
+    return x;
+}
+
+struct P {
+    x: u32,
+    y: (u32, String),
+}
+
+trait Shape {
+    fn size(&self) effects [suspend, trap] -> u32;
+
+    fn twice(&self) effects [suspend, trap] -> u32 {
+        return await self.size() + await self.size();
+    }
+}
+
+impl Shape for P {
+    fn size(&self) effects [suspend, trap] -> u32 {
+        await task.yield_now();
+        return self.x + self.y.0;
+    }
+}
+
+fn largest[S: Shape](all: Span[S]) effects [suspend, trap] -> u32 {
+    var best: u32 = 0;
+    for s in all {
+        best = best.max(await s.twice());
+    }
+    return best;
+}
+
+fn everything(log: &Cell[u64]) fails u32 effects [alloc, io, suspend, trap] -> u32 {
+    var a: [u32; 4] = [0; 4];
+    a[usize.from(await n(log, 1))] = await n(log, 2);
+    a[usize.from(await n(log, 3))] += await n(log, 4);
+    assert(a[1] == 2 and a[3] == 4);
+    var p: P = P(x: await n(log, 5), y: (await n(log, 6), String.format(f"<{await n(log, 7)}>")));
+    p.x *= await n(log, 2);
+    p.y.1.push_str(".");
+    io.println(f"{p.x} {await n(log, 8)} {p.y.1}");
+    let v: u32 = await maybe(log, 0) orelse await n(log, 1);
+    let w: u32 = await maybe(log, 2) orelse await n(log, 3);
+    assert(v == 1 and w == 2);
+    match await n(log, 4) {
+        3 => {
+            trap("no");
+        }
+        x if await n(log, 5) == x + 1 => {
+            log.set(log.get() + u64.from(x));
+        }
+        _ => {
+            trap("no");
+        }
+    }
+    while await n(log, 1) == 1 and log.get() % 7 != 0 {
+        log.set(log.get() / 3);
+    }
+    for i in await n(log, 1)..await n(log, 3) {
+        if i == 2 {
+            continue;
+        }
+        let _ = await n(log, i);
+    }
+    let boxed: Box[u32] = Box.new(await n(log, 6));
+    let sum: u32 = *boxed + (await fails_at(log, 9) catch e => e + 1);
+    let list: Vec[P] = [
+        P(x: 1, y: (2, String.new())),
+        P(x: 3, y: (4, String.new())),
+    ].span().len() == 2 ? Vec.new() : Vec.new();
+    assert(
+        await largest(
+            [P(x: 1, y: (2, String.new())), P(x: 3, y: (4, String.new()))].span(),
+        ) == 14 and list.is_empty(),
+    );
+    let deep: u32 = await n(log, await n(log, await n(log, 1) + 1) + 1);
+    let closure = fn [log, sum] (k: u32) effects [suspend, trap] -> u32 {
+        return sum + await n(log, k);
+    };
+    let twice: u32 = await closure(1) + await closure(2);
+    let t: u32 = try await fails_at(log, 3);
+    return deep + twice + t + try await fails_at(log, sum == 16 ? 9 : 8);
+}
+
+@test
+fn await_can_stand_everywhere() effects [alloc, block, io, trap] {
+    let log: Cell[u64] = Cell.new(0);
+    let r: u32 = task.run(fn [&log] () -> u32 {
+        return await everything(log) catch e => 1000 + e;
+    });
+    // The same without a pause gives this.
+    assert(r == 1009 and log.get() == 5379767369248614407);
+}

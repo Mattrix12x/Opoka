@@ -1,0 +1,21 @@
+use alloc.string.String;
+use alloc.vec.Vec;
+
+fn reverse_words(text: str) effects [alloc, trap] -> String {
+    var words: Vec[String] = Vec.new();
+    for w in text.split(' ') {
+        if not w.is_empty() {
+            words.push(String.from(w));
+        }
+    }
+    var out: String = String.new();
+    var i: usize = words.len();
+    while i > 0 {
+        i -= 1;
+        out.push_str(words[i].as_str());
+        if i > 0 {
+            out.push(' ');
+        }
+    }
+    return out;
+}

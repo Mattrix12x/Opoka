@@ -1,0 +1,970 @@
+//! Tasks: functions that wait without holding up their thread. `run` is an executor for one thread. It runs a function
+//! with the effect `suspend`, and all tasks that this starts in a `Scope`. Where one of them waits, others go on:
+//!
+//!     task.run(fn () {
+//!         var s: Scope = await Scope.new();
+//!         s.spawn(fn () {
+//!             await task.sleep(Duration.from_millis(10));
+//!             io.println("last");
+//!         });
+//!         io.println("first");
+//!         await s.wait();
+//!     });
+
+use alloc.arc.Arc;
+use alloc.boxed.Box;
+use alloc.deque.VecDeque;
+use alloc.global.Global;
+use alloc.rc.Rc;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.atomic;
+use core.cell.Cell;
+use core.cell.Interior;
+use core.fmt.Formatter;
+use core.mem.forget;
+use core.ops.Deref;
+use core.ops.DerefMut;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.task.Actions;
+pub use core.task.Waker;
+use core.task.begin;
+use core.task.current;
+use core.task.layout;
+pub use core.task.pause;
+use core.task.resume;
+pub use core.task.waker;
+pub use core.task.yield_now;
+use core.time.Duration;
+use std.sys;
+use std.thread;
+
+/// Runs `f` to its end on this thread, with all tasks that it starts, and gives its result. While all of them wait, so
+/// does the thread.
+pub fn run[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+    f: F,
+) effects [alloc, block, io, trap, E] -> T in f {
+    let shared: Arc[Shared] = Arc.new(
+        Shared(
+            woken: Atomic.new(PtrMut.null()),
+            bell: Atomic.new(QUIET),
+            timers: Interior.new(VecDeque.new()),
+        ),
+    );
+    var result: Option[T] = Option.none;
+    let place: PtrMut[Option[T]] = PtrMut.from(&mut result);
+    let first: PtrMut[Task] = new_task(&shared, fn [f, place] () effects [suspend, E] {
+        let value: T = await f();
+        unsafe("the place is there until this has ended, and nothing else uses it before") {
+            place.write(Option.some(value));
+        }
+    });
+    unsafe("nobody has woken the first task yet, and all others are started by it, so their effects are among those of `f`") {
+        wake(first.cast[()]());
+        var ended: bool = false;
+        while not ended {
+            var next: PtrMut[Task] = shared.take();
+            while not next.is_null() {
+                let now: PtrMut[Task] = next;
+                let t: &Task = now.to_ref();
+                next = t.next.get();
+                // The list has owned the task. This does now.
+                let me: Waker = Waker.new(now.cast[()](), &ACTIONS);
+                // From here on it can be woken again. What has happened before each `wake` until now, it sees.
+                let _ = t.woken.swap(false, Ordering.acq_rel);
+                if t.ended.get() {
+                    continue;
+                }
+                let go: Go[E] = Ptr.from(&t.go).cast[Go[E]]().read();
+                if go(t.frame, &me) {
+                    t.ended.set(true);
+                    ended = ended or now == first;
+                    release(now.cast[()]());
+                }
+            }
+        }
+    }
+    shared.close();
+    return result orelse trap("the first task has left no result");
+}
+
+/// What an executor shares with those who wake its tasks, on any thread.
+struct Shared {
+    /// The tasks that have been woken, the last one first, or `CLOSED`. The list owns each of them too.
+    woken: Atomic[PtrMut[Task]],
+    bell: Atomic[u32],
+    /// Who is to be woken when, the earliest first. Only the thread of the executor uses them.
+    timers: Interior[VecDeque[Timer]],
+}
+
+unsafe("other threads only use the two atomics, and the last owner finds no timers") impl Send for Shared {
+}
+
+unsafe("other threads only use the two atomics, and the last owner finds no timers") impl Sync for Shared {
+}
+
+struct Timer {
+    end: Duration,
+    waker: Waker,
+}
+
+/// Nothing has happened since the executor has looked last.
+const QUIET: u32 = 0;
+
+/// Somebody has woken a task since then.
+const RUNG: u32 = 1;
+
+/// The executor has nothing to do, and waits at the bell.
+const ASLEEP: u32 = 2;
+
+/// Stands in the place of the list when the executor has ended. No task is there.
+const CLOSED: PtrMut[Task] = PtrMut.from_address(1);
+
+impl Shared {
+    /// All tasks that have been woken since the last time, the first one first. Waits until there is one.
+    fn take(&self) effects [block, io] -> PtrMut[Task] {
+        loop {
+            let left: Option[Duration] = self.wake_sleepers();
+            let last: PtrMut[Task] = self.woken.swap(PtrMut.null(), Ordering.acquire);
+            if not last.is_null() {
+                return backwards(last);
+            }
+            // Whoever wakes a task puts it into the list first and rings then. So either the other one finds this
+            // asleep, or this finds the bell rung, and what is in the list by then when it looks again.
+            if self.bell.swap(ASLEEP, Ordering.acquire) == QUIET {
+                match left {
+                    Option.some(time) => {
+                        sys.wait_for(&self.bell, ASLEEP, time);
+                    }
+                    Option.none => {
+                        sys.wait(&self.bell, ASLEEP);
+                    }
+                }
+            }
+            let _ = self.bell.swap(QUIET, Ordering.acquire);
+        }
+    }
+
+    /// Wakes the tasks whose time has come, and says how long the next one still has.
+    fn wake_sleepers(&self) effects [io] -> Option[Duration] {
+        unsafe("only the thread of the executor uses the timers, and waking runs no task") {
+            let timers: &mut VecDeque[Timer] = self.timers.get().to_mut();
+            while not timers.is_empty() {
+                let first: &Timer = timers.front() orelse return Option.none;
+                let left: Duration = first.end.saturating_sub(sys.now());
+                if not left.is_zero() {
+                    return Option.some(left);
+                }
+                first.waker.wake();
+                let _ = timers.pop_front();
+            }
+        }
+        return Option.none;
+    }
+
+    /// Ends the executor. Whoever still has a waker can use it, and nothing happens then.
+    fn close(&self) effects [] {
+        var next: PtrMut[Task] = self.woken.swap(CLOSED, Ordering.acquire);
+        unsafe("the list has owned its tasks, and nothing uses the timers any more") {
+            while not next.is_null() {
+                let now: PtrMut[Task] = next;
+                next = now.to_ref().next.get();
+                release(now.cast[()]());
+            }
+            self.timers.get().to_mut().clear();
+        }
+    }
+}
+
+/// The same list in the opposite order.
+fn backwards(last: PtrMut[Task]) effects [] -> PtrMut[Task] {
+    var at: PtrMut[Task] = last;
+    var first: PtrMut[Task] = PtrMut.null();
+    while not at.is_null() {
+        unsafe("whoever takes the list has all of its tasks alone") {
+            let next: &Cell[PtrMut[Task]] = &at.to_ref().next;
+            let before: PtrMut[Task] = next.get();
+            next.set(first);
+            first = at;
+            at = before;
+        }
+    }
+    return first;
+}
+
+/// What stands in front of the frame of a task, in one piece of memory. The executor owns it until the task has ended,
+/// and so does each waker.
+struct Task {
+    owners: Atomic[usize],
+    /// Whether it is in the list of the woken, or about to be. Only who changes that to `true` puts it there.
+    woken: Atomic[bool],
+    /// The next one in the list, for whoever has just put this there, and then for whoever has taken the list.
+    next: Cell[PtrMut[Task]],
+    ended: Cell[bool],
+    frame: PtrMut[()],
+    /// A `Go`, whose effects only `run` knows.
+    go: Ptr[()],
+    /// Of all the memory.
+    layout: Layout,
+    shared: Arc[Shared],
+}
+
+/// Lets the run in a frame go on until it pauses or ends, and says whether it has ended.
+type Go[effect E] = fn(PtrMut[()], &Waker) effects [E] -> bool;
+
+static ACTIONS: Actions = Actions(wake: wake, retain: retain, release: release);
+
+/// A task that will run `f` once somebody has woken it. The executor owns it.
+fn new_task[F: FnOnce() effects [suspend, E], effect E](
+    shared: &Arc[Shared],
+    f: F,
+) effects [alloc, trap] -> PtrMut[Task] {
+    let head: Layout = Layout.of[Task]();
+    let inner: Layout = layout(PtrMut[F].null());
+    let offset: usize = (head.size + inner.align - 1) & ~(inner.align - 1);
+    let whole: Layout = Layout(size: offset + inner.size, align: head.align.max(inner.align));
+    let memory: PtrMut[u8] = Global().allocate(whole) catch _ => trap("out of memory");
+    let task: PtrMut[Task] = memory.cast[Task]();
+    let go: fn(PtrMut[F], &Waker) effects [E] -> bool = go_on;
+    unsafe("the memory is for a `Task` and a frame, and a function is its address") {
+        let frame: PtrMut[F] = memory.add(offset).cast[F]();
+        task.write(
+            Task(
+                owners: Atomic.new(1),
+                woken: Atomic.new(false),
+                next: Cell.new(PtrMut.null()),
+                ended: Cell.new(false),
+                frame: frame.cast[()](),
+                go: Ptr.from(&go).cast[Ptr[()]]().read(),
+                layout: whole,
+                shared: shared.clone(),
+            ),
+        );
+        begin(frame, f);
+    }
+    return task;
+}
+
+fn go_on[F: FnOnce() effects [suspend, E], effect E](
+    frame: PtrMut[F],
+    waker: &Waker,
+) effects [E] -> bool {
+    var nothing: () = ();
+    unsafe("`new_task` has begun the run, and only the executor calls this, until it has ended") {
+        return resume(frame, waker, PtrMut.from(&mut nothing));
+    }
+}
+
+/// Puts a task into the list of the woken, unless it is there, and rings the bell.
+fn wake(data: PtrMut[()]) effects [] {
+    let task: PtrMut[Task] = data.cast[Task]();
+    unsafe("whoever calls this owns the task too") {
+        let t: &Task = task.to_ref();
+        if t.woken.swap(true, Ordering.acq_rel) {
+            return;
+        }
+        retain(data);
+        let shared: &Shared = &*t.shared;
+        var last: PtrMut[Task] = shared.woken.load(Ordering.relaxed);
+        loop {
+            if last == CLOSED {
+                release(data);
+                return;
+            }
+            t.next.set(last);
+            let _ = shared.woken.compare_exchange_weak(
+                last,
+                task,
+                Ordering.release,
+                Ordering.relaxed,
+            ) catch now {
+                last = now;
+                continue;
+            };
+            break;
+        }
+        if shared.bell.swap(RUNG, Ordering.release) == ASLEEP {
+            sys.wake(Ptr.from(&shared.bell), 1);
+        }
+    }
+}
+
+fn retain(data: PtrMut[()]) effects [] {
+    unsafe("whoever calls this owns the task too") {
+        let _ = data.cast[Task]().to_ref().owners.fetch_add_wrapping(1, Ordering.relaxed);
+    }
+}
+
+fn release(data: PtrMut[()]) effects [] {
+    let task: PtrMut[Task] = data.cast[Task]();
+    unsafe("whoever calls this has owned the task, and the last one frees it") {
+        if task.to_ref().owners.fetch_sub_wrapping(1, Ordering.release) != 1 {
+            return;
+        }
+        atomic.fence(Ordering.acquire);
+        let Task(layout, ..) = task.read();
+        Global().deallocate(task.cast[u8](), layout);
+    }
+}
+
+/// The task that calls this.
+fn me() effects [suspend, trap] -> PtrMut[Task] {
+    let data: PtrMut[()] = await current(&ACTIONS) orelse trap(
+        "this task is not run by `std.task`",
+    );
+    return data.cast[Task]();
+}
+
+/// Lets this task do nothing for so long, or longer. Others go on meanwhile.
+pub fn sleep(time: Duration) effects [alloc, io, suspend, trap] {
+    if time.is_zero() {
+        return;
+    }
+    let end: Duration = sys.now().saturating_add(time);
+    await wake_at(end);
+    while not end.saturating_sub(sys.now()).is_zero() {
+        await pause();
+    }
+}
+
+/// Lets the executor wake this task at a time.
+fn wake_at(end: Duration) effects [alloc, suspend, trap] {
+    let task: PtrMut[Task] = await me();
+    let timer: Timer = Timer(end: end, waker: await waker());
+    unsafe("only the thread of the executor uses the timers, and that is this one") {
+        let timers: &mut VecDeque[Timer] = task.to_ref().shared.timers.get().to_mut();
+        // Most of the time, who comes last also wakes last.
+        var i: usize = timers.len();
+        while i > 0 and end.saturating_sub(timers[i - 1].end).is_zero() {
+            i -= 1;
+        }
+        timers.insert(i, timer);
+    }
+}
+
+/// Tasks that may borrow what is around them, because they end before the scope does:
+///
+///     var s: Scope = await Scope.new();
+///     s.spawn(fn [&mut left] () {
+///         *left = await count("a");
+///     });
+///     s.spawn(fn [&mut right] () {
+///         *right = await count("b");
+///     });
+///     await s.wait();
+///
+/// All of them run on this thread, one at a time, and another one goes on only where one waits. So what they share needs
+/// no lock and no `Send`. What takes long without waiting belongs into `blocking`.
+///
+/// A scope has to end with `await s.wait()` on every way out of the function. Where there are several, `defer` helps.
+pub ref linear struct Scope {
+    shared: Arc[Shared],
+    /// What it shares with its tasks, or null as long as there was none.
+    group: PtrMut[Group],
+}
+
+struct Group {
+    /// How many tasks have not ended.
+    running: usize,
+    waiting: Option[Waker],
+}
+
+impl Scope {
+    pub fn new() effects [suspend, trap] -> static Scope {
+        let task: PtrMut[Task] = await me();
+        unsafe("a task that runs is there") {
+            return Scope(shared: task.to_ref().shared.clone(), group: PtrMut.null());
+        }
+    }
+
+    /// Runs `f` in a new task, which begins when this one waits. What `f` borrows stays borrowed until `wait`.
+    pub fn spawn[F: FnOnce() effects [suspend, E], effect E](
+        &mut self in f,
+        f: F,
+    ) effects [alloc, trap, E] {
+        let group: PtrMut[Group] = self.one_more();
+        start(&self.shared, fn [f, group] () effects [suspend, E] {
+            await f();
+            leave(group);
+        });
+    }
+
+    /// The same for a function with a result. `await` for `join` of the handle to get it.
+    pub fn spawn_with_result[ref T, F: FnOnce() effects [suspend, E] -> T, effect E](
+        &mut self in f,
+        f: F,
+    ) effects [alloc, trap, E] -> JoinHandle[T] in f {
+        let group: PtrMut[Group] = self.one_more();
+        let packet: PtrMut[Packet[T]] = Box.new(
+            Packet[T](result: Option.none, waiting: Option.none, alone: false),
+        ).into_raw();
+        start(&self.shared, fn [f, group, packet] () effects [suspend, E] {
+            finish(packet, await f());
+            leave(group);
+        });
+        return JoinHandle(packet: packet);
+    }
+
+    /// Waits until all tasks of the scope have ended.
+    pub fn wait(self) effects [suspend] {
+        let Scope(group, ..) = self;
+        if group.is_null() {
+            return;
+        }
+        unsafe("all that use the group run on this thread, and it is freed when no task uses it any more") {
+            while group.to_ref().running > 0 {
+                let w: Waker = await waker();
+                group.to_mut().waiting = Option.some(w);
+                await pause();
+            }
+            let _ = Box.from_raw(group);
+        }
+    }
+
+    /// Counts a task that is about to begin.
+    fn one_more(&mut self) effects [alloc, trap] -> PtrMut[Group] {
+        if self.shared.woken.load(Ordering.relaxed) == CLOSED {
+            trap("the executor of this scope has ended");
+        }
+        if self.group.is_null() {
+            self.group = Box.new(Group(running: 0, waiting: Option.none)).into_raw();
+        }
+        unsafe("the group is there until `wait`, and only this thread uses it") {
+            self.group.as_mut().running += 1;
+        }
+        return self.group;
+    }
+}
+
+/// Makes a task and lets it begin. Its effects are among those of whoever calls this, and so among those of `run`.
+fn start[F: FnOnce() effects [suspend, E], effect E](
+    shared: &Arc[Shared],
+    f: F,
+) effects [alloc, trap, E] {
+    wake(new_task(shared, f).cast[()]());
+}
+
+/// Counts a task that has done its work.
+fn leave(group: PtrMut[Group]) effects [] {
+    unsafe("the scope frees the group only when nothing runs, and only this thread uses it") {
+        let g: &mut Group = group.to_mut();
+        g.running = g.running.wrapping_sub(1);
+        if g.running == 0 {
+            wake_whoever(&mut g.waiting);
+        }
+    }
+}
+
+fn wake_whoever(waiting: &mut Option[Waker]) effects [] {
+    let w: Waker = waiting.take() orelse return;
+    w.wake();
+}
+
+/// The result of a task that is not there yet, or that nobody has taken yet. Without its handle, a task goes on, and its
+/// result is destroyed.
+pub struct JoinHandle[ref T] {
+    packet: PtrMut[Packet[T]],
+}
+
+/// What a task and the handle of its result share. The last of them that is done with it frees it.
+struct Packet[ref T] {
+    result: Option[T],
+    waiting: Option[Waker],
+    /// Either the task has ended, or there is no handle any more.
+    alone: bool,
+}
+
+fn finish[ref T](packet: PtrMut[Packet[T]], value: T) effects [] {
+    unsafe("only this thread uses the packet, and whoever is alone with it frees it") {
+        let p: &mut Packet[T] = packet.to_mut();
+        if p.alone {
+            let _ = Box.from_raw(packet);
+            return;
+        }
+        p.result = Option.some(value);
+        p.alone = true;
+        wake_whoever(&mut p.waiting);
+    }
+}
+
+impl[ref T] JoinHandle[T] {
+    /// Waits until the task has ended, and gives what its function returned.
+    pub fn join(self) effects [suspend, trap] -> T in self {
+        let packet: PtrMut[Packet[T]] = self.packet;
+        unsafe("only this thread uses the packet, and the task is done with it when it has ended") {
+            forget(self);
+            while not packet.to_ref().alone {
+                let w: Waker = await waker();
+                packet.to_mut().waiting = Option.some(w);
+                await pause();
+            }
+            let Packet(result, ..) = Box.from_raw(packet).into_inner();
+            return result orelse trap("a task has left no result");
+        }
+    }
+
+    /// Whether the task has ended, so that `join` does not wait.
+    pub fn is_finished(&self) effects [] -> bool {
+        unsafe("the packet is there as long as the handle") {
+            return self.packet.as_ref().alone;
+        }
+    }
+}
+
+impl[ref T] Drop for JoinHandle[T] {
+    fn drop(&mut self) effects [] {
+        unsafe("only this thread uses the packet, and whoever is alone with it frees it") {
+            let p: &mut Packet[T] = self.packet.as_mut();
+            if p.alone {
+                let _ = Box.from_raw(self.packet);
+            } else {
+                p.alone = true;
+            }
+        }
+    }
+}
+
+/// Runs `f` on a thread of its own, and waits for it as a task, so that others go on. This is for what blocks and for
+/// what takes long.
+pub fn blocking[ref T: Send, F: FnOnce() effects [block, E] -> T + Send, effect E](
+    f: F,
+) effects [alloc, suspend, trap, E] -> T in f {
+    let slot: PtrMut[Slot[T]] = Box.new(
+        Slot[T](full: Atomic.new(false), result: Interior.new(Option.none)),
+    ).into_raw();
+    let w: Waker = await waker();
+    thread.launch(fn [f, slot, w] () effects [block, E] {
+        let value: T = f();
+        unsafe("the task looks at the slot only once it is full, and frees it then") {
+            slot.to_ref().result.get().write(Option.some(value));
+            slot.to_ref().full.store(true, Ordering.release);
+        }
+        w.wake();
+    });
+    unsafe("the thread is done with the slot when it is full, and with all that it has borrowed") {
+        while not slot.to_ref().full.load(Ordering.acquire) {
+            await pause();
+        }
+        let Slot(result, ..) = Box.from_raw(slot).into_inner();
+        return result.into_inner() orelse trap("a thread has left no result");
+    }
+}
+
+/// Where a thread leaves its result for a task.
+struct Slot[ref T] {
+    full: Atomic[bool],
+    result: Interior[Option[T]],
+}
+
+/// Tasks that wait for the same thing, who came first in front.
+struct Waiting {
+    list: VecDeque[Waiter],
+}
+
+struct Waiter {
+    waker: Waker,
+    /// Where the task looks whether it has been called. It is in the frame of the task, which waits meanwhile.
+    called: PtrMut[bool],
+}
+
+impl Waiting {
+    fn new() effects [] -> Waiting {
+        return Waiting(list: VecDeque.new());
+    }
+
+    /// Wakes the one who has waited longest.
+    fn call_one(&mut self) effects [] {
+        let Waiter(waker, called) = self.list.pop_front() orelse return;
+        unsafe("the task is there as long as it is in the list, and only this thread uses the place") {
+            called.write(true);
+        }
+        waker.wake();
+    }
+
+    fn call_all(&mut self) effects [] {
+        while not self.list.is_empty() {
+            self.call_one();
+        }
+    }
+
+    /// Takes somebody out who goes on without having been called.
+    fn leave(&mut self, called: PtrMut[bool]) {
+        let i: usize = self.list.iter().position(fn [called] (w: &Waiter) -> bool {
+            return w.called == called;
+        }) orelse return;
+        let _ = self.list.remove(i);
+    }
+}
+
+/// Lets a task wait in a place until `look` gives an answer. It looks at once, and then each time that it is called.
+/// If somebody else has been faster, it waits on as the first one.
+fn wait_in[F: FnMut() effects [E] -> Option[bool], effect E](
+    place: PtrMut[Waiting],
+    look: F,
+) effects [alloc, suspend, trap, E] -> bool {
+    var f: F = look;
+    let first: Option[bool] = f();
+    if first.is_some() {
+        return first orelse false;
+    }
+    var was_called: bool = false;
+    let called: PtrMut[bool] = PtrMut.from(&mut was_called);
+    var i: usize = usize.MAX;
+    loop {
+        let w: Waker = await waker();
+        unsafe("whoever waits has borrowed the place, only this thread uses it, and nobody has a borrow of it over a pause") {
+            let list: &mut VecDeque[Waiter] = &mut place.to_mut().list;
+            list.insert(i.min(list.len()), Waiter(waker: w, called: called));
+        }
+        loop {
+            await pause();
+            let answer: Option[bool] = f();
+            unsafe("as above: only this thread uses the place, and nobody has a borrow of it over a pause") {
+                let gone: bool = called.read();
+                if answer.is_some() {
+                    if not gone {
+                        place.to_mut().leave(called);
+                    }
+                    return answer orelse false;
+                }
+                if gone {
+                    called.write(false);
+                    break;
+                }
+            }
+        }
+        i = 0;
+    }
+}
+
+/// A value that one task at a time uses, also over an `await`:
+///
+///     let total: task.Mutex[u32] = task.Mutex.new(0);
+///     ..
+///     var t: task.MutexGuard[u32] = await total.lock();
+///     *t += await ask();
+///
+/// Between two `await`s, a task is alone anyway, and needs a `Cell` or a `RefCell` at most. `std.sync.Mutex` is for
+/// threads.
+pub struct Mutex[T] {
+    locked: Cell[bool],
+    waiting: Interior[Waiting],
+    value: Interior[T],
+}
+
+impl[T] Mutex[T] {
+    pub fn new(value: T) effects [] -> Mutex[T] {
+        return Mutex(
+            locked: Cell.new(false),
+            waiting: Interior.new(Waiting.new()),
+            value: Interior.new(value),
+        );
+    }
+
+    /// Waits until no other task has the value.
+    pub fn lock(&self) effects [alloc, suspend, trap] -> MutexGuard[T] in self {
+        let _ = await wait_in(self.waiting.get(), fn [self] () effects [] -> Option[bool] {
+            return self.locked.get() ? Option.none : Option.some(true);
+        });
+        self.locked.set(true);
+        return MutexGuard(lock: self);
+    }
+
+    /// Access to the value, or `none` if another task has it.
+    pub fn try_lock(&self) effects [] -> Option[MutexGuard[T]] in self {
+        if self.locked.get() {
+            return Option.none;
+        }
+        self.locked.set(true);
+        return Option.some(MutexGuard(lock: self));
+    }
+
+    pub fn into_inner(self) effects [] -> T {
+        return self.value.into_inner();
+    }
+}
+
+/// Access to the value of a `Mutex`: `*guard` is that value. No other task has access until the guard ends.
+pub ref struct MutexGuard[T] {
+    lock: &Mutex[T],
+}
+
+impl[T] Deref for MutexGuard[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        unsafe("the guard has the lock") {
+            return self.lock.value.get().to_ref();
+        }
+    }
+}
+
+impl[T] DerefMut for MutexGuard[T] {
+    fn target_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the guard has the lock, and is borrowed exclusively") {
+            return self.lock.value.get().to_mut();
+        }
+    }
+}
+
+impl[T] Drop for MutexGuard[T] {
+    fn drop(&mut self) effects [] {
+        self.lock.locked.set(false);
+        unsafe("only this thread uses the list") {
+            self.lock.waiting.get().to_mut().call_one();
+        }
+    }
+}
+
+impl[T: Format] Format for MutexGuard[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+/// Lets a number of tasks do something at the same time, and others wait:
+///
+///     let _permit: task.Permit = await open_files.acquire();
+pub struct Semaphore {
+    free: Cell[usize],
+    waiting: Interior[Waiting],
+}
+
+impl Semaphore {
+    /// One that `permits` tasks can pass at the same time.
+    pub fn new(permits: usize) effects [] -> Semaphore {
+        return Semaphore(free: Cell.new(permits), waiting: Interior.new(Waiting.new()));
+    }
+
+    /// Waits for a permit. It is given back when it ends.
+    pub fn acquire(&self) effects [alloc, suspend, trap] -> Permit in self {
+        let _ = await wait_in(self.waiting.get(), fn [self] () effects [] -> Option[bool] {
+            return self.free.get() == 0 ? Option.none : Option.some(true);
+        });
+        self.free.set(self.free.get() - 1);
+        return Permit(of: self);
+    }
+
+    /// A permit, or `none` if there is none left.
+    pub fn try_acquire(&self) effects [] -> Option[Permit] in self {
+        if self.free.get() == 0 {
+            return Option.none;
+        }
+        self.free.set(self.free.get().wrapping_sub(1));
+        return Option.some(Permit(of: self));
+    }
+
+    /// How many permits are left.
+    pub fn available(&self) effects [] -> usize {
+        return self.free.get();
+    }
+}
+
+/// A permit of a `Semaphore`, until it ends.
+pub ref struct Permit {
+    of: &Semaphore,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) effects [] {
+        self.of.free.set(self.of.free.get().wrapping_add(1));
+        unsafe("only this thread uses the list") {
+            self.of.waiting.get().to_mut().call_one();
+        }
+    }
+}
+
+/// A queue between tasks, as the two ends that put values in and take them out. It works as `std.sync.channel` does
+/// between threads: a send waits while `capacity` values are in it; with `usize.MAX`, it never waits. With a capacity
+/// of 0, it waits until a receiver has taken the value.
+///
+///     let (sender, receiver) = task.channel[Job](16);
+///
+/// Both ends can be cloned. Each value goes to one receiver.
+pub fn channel[T](capacity: usize) effects [alloc, trap] -> (Sender[T], Receiver[T]) {
+    let shared: Rc[Interior[Channel[T]]] = Rc.new(
+        Interior.new(
+            Channel(
+                capacity: capacity,
+                values: VecDeque.new(),
+                sent: 0,
+                taken: 0,
+                senders: 1,
+                receivers: 1,
+                filled: Waiting.new(),
+                emptied: Waiting.new(),
+            ),
+        ),
+    );
+    return (Sender(channel: shared.clone()), Receiver(channel: shared));
+}
+
+struct Channel[T] {
+    capacity: usize,
+    values: VecDeque[T],
+    /// How many values have ever been put in, and how many have been taken out.
+    sent: u64,
+    taken: u64,
+    senders: usize,
+    receivers: usize,
+    /// Receivers: there is a value, or no sender any more.
+    filled: Waiting,
+    /// Senders: there is space, or somebody has taken a value, or there is no receiver any more.
+    emptied: Waiting,
+}
+
+/// What is shared behind an end. Only this thread uses it, and nobody has a borrow of it over a pause.
+fn behind[T](shared: &Rc[Interior[Channel[T]]]) effects [] -> static &mut Channel[T] {
+    unsafe("whoever has an end uses this at once, and calls nothing that uses it too") {
+        return (**shared).get().to_mut();
+    }
+}
+
+/// The end of a channel that puts values in.
+pub struct Sender[T] {
+    channel: Rc[Interior[Channel[T]]],
+}
+
+impl[T] Sender[T] {
+    /// Puts a value in, and waits for space if there is none. The result is `false` if every receiver is gone, so that
+    /// nobody could take the value. It is destroyed then.
+    @discardable
+    pub fn send(&self, value: T) effects [alloc, suspend, trap] -> bool {
+        let place: PtrMut[Waiting] = PtrMut.from(&mut behind(&self.channel).emptied);
+        let space: bool = await wait_in(place, fn [self] () effects [] -> Option[bool] {
+            let c: &Channel[T] = behind(&self.channel);
+            if c.receivers == 0 {
+                return Option.some(false);
+            }
+            return c.values.len() < c.capacity.max(1) ? Option.some(true) : Option.none;
+        });
+        if not space {
+            return false;
+        }
+        let c: &mut Channel[T] = behind(&self.channel);
+        c.values.push_back(value);
+        c.sent += 1;
+        let mine: u64 = c.sent;
+        c.filled.call_one();
+        if c.capacity > 0 {
+            return true;
+        }
+        return await wait_in(place, fn [self, mine] () effects [] -> Option[bool] {
+            let now: &Channel[T] = behind(&self.channel);
+            if now.taken >= mine {
+                return Option.some(true);
+            }
+            return now.receivers == 0 ? Option.some(false) : Option.none;
+        });
+    }
+}
+
+impl[T] Clone for Sender[T] {
+    /// Another end that puts values in.
+    fn clone(&self) effects [] -> Sender[T] {
+        let c: &mut Channel[T] = behind(&self.channel);
+        c.senders = c.senders.wrapping_add(1);
+        return Sender(channel: self.channel.clone());
+    }
+}
+
+impl[T] Drop for Sender[T] {
+    fn drop(&mut self) effects [] {
+        let c: &mut Channel[T] = behind(&self.channel);
+        c.senders = c.senders.wrapping_sub(1);
+        if c.senders == 0 {
+            c.filled.call_all();
+        }
+    }
+}
+
+/// Something has not happened in the time that there was for it.
+@derive(Copy, Clone, PartialEq, Eq, Format)
+pub struct TimedOut {
+}
+
+/// The end of a channel that takes values out.
+pub struct Receiver[T] {
+    channel: Rc[Interior[Channel[T]]],
+}
+
+impl[T] Receiver[T] {
+    /// Takes the next value out, and waits for one if there is none. The result is `none` when nothing is left and
+    /// every sender is gone:
+    ///
+    ///     loop {
+    ///         let job: Job = await jobs.receive() orelse break;
+    ///         ..
+    ///     }
+    pub fn receive(&self) effects [alloc, suspend, trap] -> Option[T] {
+        let place: PtrMut[Waiting] = PtrMut.from(&mut behind(&self.channel).filled);
+        let _ = await wait_in(place, fn [self] () effects [] -> Option[bool] {
+            return self.is_ready();
+        });
+        return self.try_receive();
+    }
+
+    /// The same, and fails if there is still nothing after `time`.
+    pub fn receive_for(
+        &self,
+        time: Duration,
+    ) fails TimedOut effects [alloc, io, suspend, trap] -> Option[T] {
+        if self.is_ready().is_none() {
+            let end: Duration = sys.now().saturating_add(time);
+            await wake_at(end);
+            let place: PtrMut[Waiting] = PtrMut.from(&mut behind(&self.channel).filled);
+            let there: bool = await wait_in(place, fn [self, end] () effects [io] -> Option[bool] {
+                if self.is_ready().is_some() {
+                    return Option.some(true);
+                }
+                return end.saturating_sub(sys.now()).is_zero() ? Option.some(false) : Option.none;
+            });
+            if not there {
+                fail TimedOut();
+            }
+        }
+        return self.try_receive();
+    }
+
+    /// Whether a receive has an answer at once.
+    fn is_ready(&self) effects [] -> Option[bool] {
+        let c: &Channel[T] = behind(&self.channel);
+        return c.values.is_empty() and c.senders > 0 ? Option.none : Option.some(true);
+    }
+
+    /// Takes the next value out if there is one.
+    pub fn try_receive(&self) -> Option[T] {
+        let c: &mut Channel[T] = behind(&self.channel);
+        let value: T = c.values.pop_front() orelse return Option.none;
+        c.taken += 1;
+        if c.capacity > 0 {
+            c.emptied.call_one();
+        } else {
+            // Some of them wait for space, and one waits until its value is taken.
+            c.emptied.call_all();
+        }
+        return Option.some(value);
+    }
+}
+
+impl[T] Clone for Receiver[T] {
+    /// Another end that takes values out.
+    fn clone(&self) effects [] -> Receiver[T] {
+        let c: &mut Channel[T] = behind(&self.channel);
+        c.receivers = c.receivers.wrapping_add(1);
+        return Receiver(channel: self.channel.clone());
+    }
+}
+
+impl[T] Drop for Receiver[T] {
+    fn drop(&mut self) effects [] {
+        let c: &mut Channel[T] = behind(&self.channel);
+        c.receivers = c.receivers.wrapping_sub(1);
+        if c.receivers == 0 {
+            c.emptied.call_all();
+        }
+    }
+}

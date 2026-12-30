@@ -1,0 +1,4 @@
+// expect: hint: what a variadic function of C takes besides has no name
+extern "c" {
+    fn printf(format: Ptr[u8], args: ...) effects [io] -> i32;
+}

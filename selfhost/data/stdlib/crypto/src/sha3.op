@@ -1,0 +1,309 @@
+//! SHA-3 (FIPS 202) and SHAKE, whose output can be of any length.
+
+use crypto.digest.Digest;
+
+static ROUNDS: [u64; 24] = [
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_8082,
+    0x8000_0000_0000_808a,
+    0x8000_0000_8000_8000,
+    0x0000_0000_0000_808b,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8009,
+    0x0000_0000_0000_008a,
+    0x0000_0000_0000_0088,
+    0x0000_0000_8000_8009,
+    0x0000_0000_8000_000a,
+    0x0000_0000_8000_808b,
+    0x8000_0000_0000_008b,
+    0x8000_0000_0000_8089,
+    0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002,
+    0x8000_0000_0000_0080,
+    0x0000_0000_0000_800a,
+    0x8000_0000_8000_000a,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8080,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8008,
+];
+
+/// The state is 5 times 5 numbers. Each round mixes the columns, turns and moves the numbers, and combines the rows.
+fn permute(a: &mut [u64; 25]) {
+    let rounds: &[u64; 24] = &ROUNDS;
+    for r in 0..24_usize {
+        let c0: u64 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20];
+        let c1: u64 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21];
+        let c2: u64 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22];
+        let c3: u64 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23];
+        let c4: u64 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24];
+        let d0: u64 = c4 ^ c1.rotate_left(1);
+        let d1: u64 = c0 ^ c2.rotate_left(1);
+        let d2: u64 = c1 ^ c3.rotate_left(1);
+        let d3: u64 = c2 ^ c4.rotate_left(1);
+        let d4: u64 = c3 ^ c0.rotate_left(1);
+        let b0: u64 = a[0] ^ d0;
+        let b16: u64 = (a[5] ^ d0).rotate_left(36);
+        let b7: u64 = (a[10] ^ d0).rotate_left(3);
+        let b23: u64 = (a[15] ^ d0).rotate_left(41);
+        let b14: u64 = (a[20] ^ d0).rotate_left(18);
+        let b10: u64 = (a[1] ^ d1).rotate_left(1);
+        let b1: u64 = (a[6] ^ d1).rotate_left(44);
+        let b17: u64 = (a[11] ^ d1).rotate_left(10);
+        let b8: u64 = (a[16] ^ d1).rotate_left(45);
+        let b24: u64 = (a[21] ^ d1).rotate_left(2);
+        let b20: u64 = (a[2] ^ d2).rotate_left(62);
+        let b11: u64 = (a[7] ^ d2).rotate_left(6);
+        let b2: u64 = (a[12] ^ d2).rotate_left(43);
+        let b18: u64 = (a[17] ^ d2).rotate_left(15);
+        let b9: u64 = (a[22] ^ d2).rotate_left(61);
+        let b5: u64 = (a[3] ^ d3).rotate_left(28);
+        let b21: u64 = (a[8] ^ d3).rotate_left(55);
+        let b12: u64 = (a[13] ^ d3).rotate_left(25);
+        let b3: u64 = (a[18] ^ d3).rotate_left(21);
+        let b19: u64 = (a[23] ^ d3).rotate_left(56);
+        let b15: u64 = (a[4] ^ d4).rotate_left(27);
+        let b6: u64 = (a[9] ^ d4).rotate_left(20);
+        let b22: u64 = (a[14] ^ d4).rotate_left(39);
+        let b13: u64 = (a[19] ^ d4).rotate_left(8);
+        let b4: u64 = (a[24] ^ d4).rotate_left(14);
+        a[0] = b0 ^ (~b1 & b2);
+        a[1] = b1 ^ (~b2 & b3);
+        a[2] = b2 ^ (~b3 & b4);
+        a[3] = b3 ^ (~b4 & b0);
+        a[4] = b4 ^ (~b0 & b1);
+        a[5] = b5 ^ (~b6 & b7);
+        a[6] = b6 ^ (~b7 & b8);
+        a[7] = b7 ^ (~b8 & b9);
+        a[8] = b8 ^ (~b9 & b5);
+        a[9] = b9 ^ (~b5 & b6);
+        a[10] = b10 ^ (~b11 & b12);
+        a[11] = b11 ^ (~b12 & b13);
+        a[12] = b12 ^ (~b13 & b14);
+        a[13] = b13 ^ (~b14 & b10);
+        a[14] = b14 ^ (~b10 & b11);
+        a[15] = b15 ^ (~b16 & b17);
+        a[16] = b16 ^ (~b17 & b18);
+        a[17] = b17 ^ (~b18 & b19);
+        a[18] = b18 ^ (~b19 & b15);
+        a[19] = b19 ^ (~b15 & b16);
+        a[20] = b20 ^ (~b21 & b22);
+        a[21] = b21 ^ (~b22 & b23);
+        a[22] = b22 ^ (~b23 & b24);
+        a[23] = b23 ^ (~b24 & b20);
+        a[24] = b24 ^ (~b20 & b21);
+        a[0] ^= rounds[r];
+    }
+}
+
+/// Takes bytes in and gives bytes out, `rate` of them for each permutation.
+@derive(Clone)
+struct Sponge {
+    state: [u64; 25],
+    rate: usize,
+    /// How many bytes of the current block are in the state.
+    at: usize,
+}
+
+impl Sponge {
+    fn new(rate: usize) effects [] -> Sponge {
+        return Sponge(state: [0; 25], rate: rate, at: 0);
+    }
+
+    fn update(&mut self, data: Span[u8]) {
+        for b in data {
+            self.state[self.at / 8] ^= u64.from(*b) << u64.from(self.at % 8 * 8);
+            self.at += 1;
+            if self.at == self.rate {
+                permute(&mut self.state);
+                self.at = 0;
+            }
+        }
+    }
+
+    /// Ends the input. `mark` says which function of the family this is.
+    fn pad(&mut self, mark: u8) {
+        self.state[self.at / 8] ^= u64.from(mark) << u64.from(self.at % 8 * 8);
+        self.state[self.rate / 8 - 1] ^= 1 << 63;
+        permute(&mut self.state);
+        self.at = 0;
+    }
+
+    fn read(&mut self, out: SpanMut[u8]) {
+        for b in out {
+            if self.at == self.rate {
+                permute(&mut self.state);
+                self.at = 0;
+            }
+            *b = u8.truncate(self.state[self.at / 8] >> u64.from(self.at % 8 * 8));
+            self.at += 1;
+        }
+    }
+}
+
+/// SHA3-256, for data that comes in parts.
+@derive(Clone)
+pub struct Sha3x256 {
+    inner: Sponge,
+}
+
+impl Digest for Sha3x256 {
+    const BLOCK: usize = 136;
+    const SIZE: usize = 32;
+
+    fn new() effects [] -> Sha3x256 {
+        return Sha3x256.new();
+    }
+
+    fn update(&mut self, data: Span[u8]) {
+        self.inner.update(data);
+    }
+
+    fn write_to(self, out: SpanMut[u8]) {
+        let digest: [u8; 32] = self.finish();
+        out.copy_from(digest.span());
+    }
+}
+
+impl Sha3x256 {
+    pub fn new() effects [] -> Sha3x256 {
+        return Sha3x256(inner: Sponge.new(136));
+    }
+
+    pub fn update(&mut self, data: Span[u8]) {
+        self.inner.update(data);
+    }
+
+    /// The hash of all that has come.
+    pub fn finish(self) -> [u8; 32] {
+        var s: Sponge = self.inner;
+        var out: [u8; 32] = [0; 32];
+        s.pad(6);
+        s.read(out.span_mut());
+        return out;
+    }
+}
+
+/// The SHA3-256 of some bytes.
+pub fn sha3_256(data: Span[u8]) -> [u8; 32] {
+    var h: Sha3x256 = Sha3x256.new();
+    h.update(data);
+    return h.finish();
+}
+
+/// SHA3-384, for data that comes in parts.
+@derive(Clone)
+pub struct Sha3x384 {
+    inner: Sponge,
+}
+
+impl Digest for Sha3x384 {
+    const BLOCK: usize = 104;
+    const SIZE: usize = 48;
+
+    fn new() effects [] -> Sha3x384 {
+        return Sha3x384.new();
+    }
+
+    fn update(&mut self, data: Span[u8]) {
+        self.inner.update(data);
+    }
+
+    fn write_to(self, out: SpanMut[u8]) {
+        let digest: [u8; 48] = self.finish();
+        out.copy_from(digest.span());
+    }
+}
+
+impl Sha3x384 {
+    pub fn new() effects [] -> Sha3x384 {
+        return Sha3x384(inner: Sponge.new(104));
+    }
+
+    pub fn update(&mut self, data: Span[u8]) {
+        self.inner.update(data);
+    }
+
+    /// The hash of all that has come.
+    pub fn finish(self) -> [u8; 48] {
+        var s: Sponge = self.inner;
+        var out: [u8; 48] = [0; 48];
+        s.pad(6);
+        s.read(out.span_mut());
+        return out;
+    }
+}
+
+/// The SHA3-384 of some bytes.
+pub fn sha3_384(data: Span[u8]) -> [u8; 48] {
+    var h: Sha3x384 = Sha3x384.new();
+    h.update(data);
+    return h.finish();
+}
+
+/// SHA3-512, for data that comes in parts.
+@derive(Clone)
+pub struct Sha3x512 {
+    inner: Sponge,
+}
+
+impl Digest for Sha3x512 {
+    const BLOCK: usize = 72;
+    const SIZE: usize = 64;
+
+    fn new() effects [] -> Sha3x512 {
+        return Sha3x512.new();
+    }
+
+    fn update(&mut self, data: Span[u8]) {
+        self.inner.update(data);
+    }
+
+    fn write_to(self, out: SpanMut[u8]) {
+        let digest: [u8; 64] = self.finish();
+        out.copy_from(digest.span());
+    }
+}
+
+impl Sha3x512 {
+    pub fn new() effects [] -> Sha3x512 {
+        return Sha3x512(inner: Sponge.new(72));
+    }
+
+    pub fn update(&mut self, data: Span[u8]) {
+        self.inner.update(data);
+    }
+
+    /// The hash of all that has come.
+    pub fn finish(self) -> [u8; 64] {
+        var s: Sponge = self.inner;
+        var out: [u8; 64] = [0; 64];
+        s.pad(6);
+        s.read(out.span_mut());
+        return out;
+    }
+}
+
+/// The SHA3-512 of some bytes.
+pub fn sha3_512(data: Span[u8]) -> [u8; 64] {
+    var h: Sha3x512 = Sha3x512.new();
+    h.update(data);
+    return h.finish();
+}
+
+/// Fills `out` with the output of SHAKE128 for some bytes.
+pub fn shake128(data: Span[u8], out: SpanMut[u8]) {
+    var s: Sponge = Sponge.new(168);
+    s.update(data);
+    s.pad(0x1f);
+    s.read(out);
+}
+
+/// Fills `out` with the output of SHAKE256 for some bytes.
+pub fn shake256(data: Span[u8], out: SpanMut[u8]) {
+    var s: Sponge = Sponge.new(136);
+    s.update(data);
+    s.pad(0x1f);
+    s.read(out);
+}

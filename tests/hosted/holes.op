@@ -1,0 +1,16 @@
+//! A program with holes runs where it does not come to one (HOL-4).
+
+fn later(n: u32) -> u32 {
+    if n > 1000 {
+        todo("large numbers");
+    }
+    if n > 100 {
+        todo();
+    }
+    return n;
+}
+
+@test
+fn what_is_not_written_yet() {
+    assert(later(5) == 5);
+}

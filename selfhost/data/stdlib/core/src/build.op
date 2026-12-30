@@ -1,0 +1,7 @@
+//! What a program can have from the time when it is built.
+
+extern "intrinsic" {
+    /// The content of a file, which becomes part of the program: `const LOGO: static Span[u8] = build.embed("art/logo.png");`.
+    /// The path starts at the package, and its manifest lists the file under `inputs`.
+    pub fn embed(path: static str) effects [] -> static Span[u8];
+}

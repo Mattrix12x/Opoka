@@ -1,0 +1,113 @@
+//! Ownership: moves, borrows, named dependences, ref structs, linear resources, allocation.
+
+use alloc.arena.Arena;
+
+pub struct Buffer {
+    data: Vec[u8],
+    limit: usize,
+}
+
+impl Buffer {
+    /// Creating an empty vector does not allocate, so `new` has only the default effect.
+    pub fn new(limit: usize) -> Buffer {
+        return Buffer(data: Vec.new(), limit: limit);
+    }
+
+    /// Exclusive access to `self`; callers pass `&mut buffer` or call it as a method.
+    pub fn push(&mut self, byte: u8) effects [alloc, trap] -> bool {
+        if self.data.len() >= self.limit {
+            return false;
+        }
+        self.data.push(byte);
+        return true;
+    }
+
+    /// A view whose dependence is named: it cannot outlive `self`.
+    pub fn bytes(&self) -> Span[u8] in self {
+        return self.data.span();
+    }
+
+    /// Ownership transfer: `self` is consumed and its vector moves out.
+    pub fn into_vec(self) -> Vec[u8] {
+        return self.data;
+    }
+}
+
+/// A borrow of the larger argument; the result depends on both.
+pub fn larger(a: &u64, b: &u64) -> &u64 in [a, b] {
+    return *a >= *b ? a : b;
+}
+
+/// A ref struct holds views, so it can never outlive the data it reads.
+pub ref struct Cursor {
+    input: Span[u8],
+    pos: usize,
+}
+
+impl Cursor {
+    pub fn new(input: Span[u8]) -> Cursor in input {
+        return Cursor(input: input, pos: 0);
+    }
+
+    pub fn next(&mut self) -> Option[u8] {
+        let b: &u8 = self.input.get(self.pos) orelse return Option.none;
+        self.pos += 1;
+        return Option.some(*b);
+    }
+
+    /// The bytes depend on the input, not on this borrow of the cursor, so a caller can hold
+    /// several pieces at once.
+    pub fn take(&mut self, n: usize) -> Span[u8] in *self {
+        let start: usize = self.pos;
+        self.pos += n;
+        return self.input[start..self.pos];
+    }
+}
+
+/// A physical frame must be handed back exactly once: implicit drops are rejected.
+pub linear struct Frame {
+    addr: usize,
+}
+
+pub struct FrameAllocator {
+    next: usize,
+    limit: usize,
+}
+
+impl FrameAllocator {
+    pub fn take(&mut self) -> Option[Frame] {
+        if self.next >= self.limit {
+            return Option.none;
+        }
+        let frame: Frame = Frame(addr: self.next);
+        self.next += 4096;
+        return Option.some(frame);
+    }
+
+    /// The only way to dispose of a linear value is to consume it, here by destructuring.
+    pub fn give_back(&mut self, frame: Frame) {
+        let Frame(addr) = frame;
+        self.next = addr;
+    }
+}
+
+/// Allocation is visible: a specific allocator is part of the type.
+pub fn boxed_in(arena: &Arena, value: u64) effects [alloc, trap] -> Box[u64, &Arena] in arena {
+    return Box.new_in(value, arena);
+}
+
+@test
+fn ownership_rules() effects [alloc, trap] {
+    var buffer: Buffer = Buffer.new(4);
+    assert(buffer.push(7));
+    let view: Span[u8] = buffer.bytes();
+    assert(view.len() == 1);
+    let bytes: Vec[u8] = buffer.into_vec();
+    assert(bytes.len() == 1);
+    let a: u64 = 3;
+    let b: u64 = 9;
+    assert(*larger(&a, &b) == 9);
+    var frames: FrameAllocator = FrameAllocator(next: 0, limit: 8192);
+    let frame: Frame = frames.take() orelse trap("out of frames");
+    frames.give_back(frame);
+}

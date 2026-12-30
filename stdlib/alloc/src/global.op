@@ -1,0 +1,104 @@
+//! The default allocator (MEM-26): the system's heap, or what the program itself marks
+//! `@global_allocator` if there is no system.
+
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.ptr.PtrMut;
+
+@cfg(none(os("none")))
+extern "c" {
+    fn malloc(size: usize) effects [alloc] -> PtrMut[u8];
+    fn aligned_alloc(alignment: usize, size: usize) effects [alloc] -> PtrMut[u8];
+    fn realloc(p: PtrMut[u8], size: usize) effects [alloc] -> PtrMut[u8];
+    fn free(p: PtrMut[u8]) effects [];
+}
+
+@cfg(os("none"))
+extern "intrinsic" {
+    fn global_allocate(layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8];
+    fn global_deallocate(p: PtrMut[u8], layout: Layout) effects [];
+}
+
+/// The heap of the program.
+@derive(Copy, Clone, Default)
+pub struct Global {
+}
+
+@cfg(none(os("none")))
+unsafe("malloc returns memory of the size and alignment asked for, which stays valid until free") impl Allocator for Global {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        if layout.size == 0 {
+            // Nothing is stored there, so any aligned address serves.
+            return PtrMut.from_address(layout.align);
+        }
+        var p: PtrMut[u8] = PtrMut.null();
+        unsafe("the size is not zero, and is a multiple of the alignment where that is asked for") {
+            if layout.align <= 16 {
+                p = malloc(layout.size);
+            } else {
+                let mask: usize = layout.align.wrapping_sub(1);
+                p = aligned_alloc(layout.align, layout.size.wrapping_add(mask) & ~mask);
+            }
+        }
+        if p.is_null() {
+            fail AllocError();
+        }
+        return p;
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        if layout.size == 0 {
+            return;
+        }
+        unsafe("the memory came from malloc or aligned_alloc") {
+            free(ptr);
+        }
+    }
+
+    /// The system can often make a block larger where it is, or move it without copying.
+    unsafe fn reallocate(
+        &self,
+        ptr: PtrMut[u8],
+        layout: Layout,
+        size: usize,
+    ) fails AllocError effects [alloc] -> PtrMut[u8]
+        safety "ptr came from allocate on this allocator, with this layout, and is not used after this has given another"
+    {
+        var p: PtrMut[u8] = PtrMut.null();
+        unsafe("the memory came from malloc, or from allocate with this layout") {
+            if layout.align <= 16 and layout.size > 0 and size > 0 {
+                p = realloc(ptr, size);
+                if p.is_null() {
+                    fail AllocError();
+                }
+                return p;
+            }
+            p = try self.allocate(Layout(size: size, align: layout.align));
+            p.copy_from(ptr.as_ptr(), layout.size.min(size));
+            self.deallocate(ptr, layout);
+        }
+        return p;
+    }
+}
+
+@cfg(os("none"))
+unsafe("it passes every request on to the allocator that the program has chosen") impl Allocator for Global {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        if layout.size == 0 {
+            // Nothing is stored there, so any aligned address serves.
+            return PtrMut.from_address(layout.align);
+        }
+        return try global_allocate(layout);
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        if layout.size > 0 {
+            global_deallocate(ptr, layout);
+        }
+    }
+}

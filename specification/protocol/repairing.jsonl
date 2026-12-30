@@ -1,0 +1,40 @@
+{"note": "Repairing a program (PRO-8 to PRO-14). The module does not parse, and its sound declarations can still be used."}
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "open", "params": {"module": "stack", "text": "use alloc::vec::Vec;\n\nstruct Stack {\n    items: Vec<u32>;\n}\n\nimpl Stack {\n    fn push(&mut self, value: u32) effects [alloc, trap] {\n        self.items.push(value);\n    }\n\n    fn top(&self) -> Option[u32] {\n        if self.items.len() & 1 == 0 && ready {\n            return Option.none;\n        }\n        Option.some(self.items[0])\n    }\n\n    fn sum(&self) -> u32 {\n        let mut s: u32 = 0;\n        for i in 0..self.items.len( {\n            s += self.items[i];\n        }\n        return s;\n    }\n}\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 1, "result": {"errors": 8}}}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "show", "params": {"decl": "stack.Stack.push", "node": "body/stmts[0]"}}}
+{"expect": {"jsonrpc": "2.0", "id": 2, "result": {"text": "self.items.push(value);"}}}
+{"note": "Each error has the rule it breaks, its place and its declaration, and fixes that have been tried."}
+{"send": {"jsonrpc": "2.0", "id": 3, "method": "check", "params": {"module": "stack"}}}
+{"expect": {"jsonrpc": "2.0", "id": 3, "result": {"diagnostics": [{"code": "LEX-18", "severity": "error", "span": {"start": 9, "end": 11, "line": 1, "col": 10}, "fixes": [{"grade": "auto", "replace": [{"start": 9, "end": 11, "text": "."}]}]}, {"code": "LEX-18", "span": {"line": 1, "col": 15}, "fixes": [{"grade": "auto"}]}, {"code": "SYN-44", "decl": "stack.error.1", "span": {"line": 4}, "fixes": [{"grade": "auto"}]}, {"code": "SYN-30", "decl": "stack.Stack.error.0", "span": {"line": 13}, "fixes": [{"grade": "auto"}]}, {"code": "LEX-18", "decl": "stack.Stack.error.0", "span": {"line": 13, "col": 38}, "fixes": [{"grade": "auto"}]}, {"code": "SYN-15", "decl": "stack.Stack.error.0", "span": {"line": 17}, "fixes": [{"grade": "auto"}]}, {"code": "SYN-16", "decl": "stack.Stack.error.1", "found": "'mut'", "expected": ["a pattern"], "fixes": [{"grade": "auto"}]}, {"code": "SYN-1", "decl": "stack.Stack.error.1"}]}}}
+{"note": "One fix that needs a decision: the client chose it from the list."}
+{"send": {"jsonrpc": "2.0", "id": 4, "method": "fix", "params": {"module": "stack", "diagnostic": 7, "fix": 0}}}
+{"expect": {"jsonrpc": "2.0", "id": 4, "result": {"applied": [{"line": 21}]}}}
+{"note": "Every fix that is certain, and those that come up after them. One error is left, which only the author can decide."}
+{"send": {"jsonrpc": "2.0", "id": 5, "method": "fix", "params": {"module": "stack"}}}
+{"expect": {"jsonrpc": "2.0", "id": 5, "result": {"diagnostics": [{"code": "MOD-8", "decl": "stack.Stack.top", "node": "body/stmts[0]/cond/rhs"}]}}}
+{"send": {"jsonrpc": "2.0", "id": 6, "method": "apply_edits", "params": {"envelope": "@@ replace-node stack.Stack.top body/stmts[0]/cond/rhs\nself.items.len() > 0\n@@ end\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 6, "result": {"applied": true, "changed": [{"decl": "stack.Stack.top", "change": "body"}]}}}
+{"send": {"jsonrpc": "2.0", "id": 7, "method": "check", "params": {}}}
+{"expect": {"jsonrpc": "2.0", "id": 7, "result": {"errors": 0}}}
+{"send": {"jsonrpc": "2.0", "id": 8, "method": "show", "params": {"decl": "stack.Stack.top"}}}
+{"expect": {"jsonrpc": "2.0", "id": 8, "result": {"text": "fn top(&self) -> Option[u32] {\n    if (self.items.len() & 1) == 0 and self.items.len() > 0 {\n        return Option.none;\n    }\n    return Option.some(self.items[0]);\n}"}}}
+{"note": "A declaration that does not parse is replaced under the address it has."}
+{"send": {"jsonrpc": "2.0", "id": 9, "method": "open", "params": {"module": "one", "text": "fn f( {\n}\n\nfn g() {\n}\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 9, "result": {"errors": 1, "diagnostics": [{"decl": "one.error.0"}]}}}
+{"send": {"jsonrpc": "2.0", "id": 10, "method": "apply_edits", "params": {"edits": [{"op": "replace-decl", "target": "one.error.0", "text": "fn f() {\n}"}]}}}
+{"expect": {"jsonrpc": "2.0", "id": 10, "result": {"applied": true, "changed": [{"decl": "one.f", "change": "added"}, {"decl": "one.error.0", "change": "removed"}]}}}
+{"note": "An unfinished text: what may come next."}
+{"send": {"jsonrpc": "2.0", "id": 11, "method": "check_prefix", "params": {"text": "fn f("}}}
+{"expect": {"jsonrpc": "2.0", "id": 11, "result": {"valid": true, "complete": false, "tokens": ["&", ")", "...", "IDENT", "self"]}}}
+{"send": {"jsonrpc": "2.0", "id": 12, "method": "check_prefix", "params": {"text": "let x", "phrase": "stmt"}}}
+{"expect": {"jsonrpc": "2.0", "id": 12, "result": {"valid": true, "complete": false}}}
+{"send": {"jsonrpc": "2.0", "id": 13, "method": "check_prefix", "params": {"text": "a + b", "phrase": "expr"}}}
+{"expect": {"jsonrpc": "2.0", "id": 13, "result": {"valid": true, "complete": true}}}
+{"send": {"jsonrpc": "2.0", "id": 14, "method": "check_prefix", "params": {"text": "fn f)"}}}
+{"expect": {"jsonrpc": "2.0", "id": 14, "result": {"valid": false}}}
+{"send": {"jsonrpc": "2.0", "id": 15, "method": "format", "params": {"text": "fn  f ( ){g( 1,2 ) ;}"}}}
+{"expect": {"jsonrpc": "2.0", "id": 15, "result": {"text": "fn f() {\n    g(1, 2);\n}\n"}}}
+{"send": {"jsonrpc": "2.0", "id": 16, "method": "format", "params": {"text": "fn f("}}}
+{"expect": {"jsonrpc": "2.0", "id": 16, "error": {"code": -32002, "data": {"diagnostics": [{"code": "SYN-1"}]}}}}
+{"send": {"jsonrpc": "2.0", "id": 17, "method": "explain", "params": {"code": "SYN-16"}}}
+{"expect": {"jsonrpc": "2.0", "id": 17, "result": {"code": "SYN-16", "chapter": "03-syntax.md"}}}

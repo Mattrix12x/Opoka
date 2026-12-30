@@ -1,0 +1,136 @@
+//! Equality and order. The comparison operators call these traits (TYP-38).
+
+@derive(Copy, Clone, PartialEq, Eq, Hash, Format)
+pub enum Ordering {
+    less,
+    equal,
+    greater,
+}
+
+impl Ordering {
+    pub fn reverse(self) effects [] -> Ordering {
+        match self {
+            Ordering.less => {
+                return Ordering.greater;
+            }
+            Ordering.equal => {
+                return Ordering.equal;
+            }
+            Ordering.greater => {
+                return Ordering.less;
+            }
+        }
+    }
+
+    /// This order, or `next` where this is `equal`: `a.x.cmp(&b.x).then(a.y.cmp(&b.y))`.
+    pub fn then(self, next: Ordering) effects [] -> Ordering {
+        return self == Ordering.equal ? next : self;
+    }
+
+    /// The same, but calculates the second order only if it decides.
+    pub fn then_with[F: FnOnce() effects [E] -> Ordering, effect E](
+        self,
+        next: F,
+    ) effects [E] -> Ordering {
+        if self == Ordering.equal {
+            return next();
+        }
+        return self;
+    }
+}
+
+pub trait PartialEq {
+    fn eq(&self, other: &Self) -> bool;
+}
+
+/// Every value equals itself, which is not so for floats.
+pub trait Eq: PartialEq {
+}
+
+pub trait PartialOrd: PartialEq {
+    /// The order of two values, or `none` if neither comes first.
+    fn partial_cmp(&self, other: &Self) -> Option[Ordering];
+
+    fn lt(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option.some(Ordering.less) => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    fn le(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option.some(Ordering.less | Ordering.equal) => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    fn gt(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option.some(Ordering.greater) => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+
+    fn ge(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option.some(Ordering.greater | Ordering.equal) => {
+                return true;
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+}
+
+/// Every two values have an order.
+pub trait Ord: Eq + PartialOrd {
+    fn cmp(&self, other: &Self) -> Ordering;
+
+    /// The larger one, or `other` if they are equal.
+    fn max(self, other: Self) -> Self in [self, other] {
+        return other.cmp(&self) == Ordering.less ? self : other;
+    }
+
+    /// The smaller one, or this one if they are equal.
+    fn min(self, other: Self) -> Self in [self, other] {
+        return other.cmp(&self) == Ordering.less ? other : self;
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    fn clamp(self, low: Self, high: Self) -> Self in [self, low, high] {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+}
+
+/// A value whose order is the opposite, for sorting and for a `BinaryHeap` that gives its smallest value first.
+@derive(Copy, Clone, PartialEq, Eq, Hash, Format)
+pub struct Reverse[ref T] {
+    pub value: T,
+}
+
+impl[ref T: PartialOrd] PartialOrd for Reverse[T] {
+    fn partial_cmp(&self, other: &Reverse[T]) -> Option[Ordering] {
+        return other.value.partial_cmp(&self.value);
+    }
+}
+
+impl[ref T: Ord] Ord for Reverse[T] {
+    fn cmp(&self, other: &Reverse[T]) -> Ordering {
+        return other.value.cmp(&self.value);
+    }
+}

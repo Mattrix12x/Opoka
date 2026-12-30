@@ -1,0 +1,51 @@
+{"note": "Messages, requests and errors (PRO-1 to PRO-4)."}
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "describe"}}
+{"expect": {"jsonrpc": "2.0", "id": 1, "result": {"protocol": "0.1", "language": "0.1"}}}
+{"note": "An id may be a string and comes back unchanged."}
+{"send": {"jsonrpc": "2.0", "id": "a-1", "method": "explain", "params": {"code": "SYN-16"}}}
+{"expect": {"jsonrpc": "2.0", "id": "a-1", "result": {"code": "SYN-16"}}}
+{"note": "A line that is not JSON has no id to answer to."}
+{"send_text": "{\"jsonrpc\": "}
+{"expect": {"jsonrpc": "2.0", "id": null, "error": {"code": -32700}}}
+{"note": "There are no batches."}
+{"send_text": "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"describe\"}]"}
+{"expect": {"id": null, "error": {"code": -32600}}}
+{"send": {"id": 7, "method": "describe"}}
+{"expect": {"id": 7, "error": {"code": -32600}}}
+{"send": {"jsonrpc": "2.0", "id": 8}}
+{"expect": {"id": 8, "error": {"code": -32600}}}
+{"send": {"jsonrpc": "2.0", "id": 9, "method": "compile"}}
+{"expect": {"id": 9, "error": {"code": -32601}}}
+{"note": "Parameters are passed by name, and every one must be known, present if required, and of its type."}
+{"send": {"jsonrpc": "2.0", "id": 10, "method": "explain", "params": ["SYN-16"]}}
+{"expect": {"id": 10, "error": {"code": -32602}}}
+{"send": {"jsonrpc": "2.0", "id": 11, "method": "explain", "params": {}}}
+{"expect": {"id": 11, "error": {"code": -32602}}}
+{"send": {"jsonrpc": "2.0", "id": 12, "method": "check", "params": {"modul": "a"}}}
+{"expect": {"id": 12, "error": {"code": -32602}}}
+{"send": {"jsonrpc": "2.0", "id": 13, "method": "explain", "params": {"code": 16}}}
+{"expect": {"id": 13, "error": {"code": -32602}}}
+{"send": {"jsonrpc": "2.0", "id": 14, "method": "show", "params": {"decl": "a.f", "as": "xml"}}}
+{"expect": {"id": 14, "error": {"code": -32602}}}
+{"note": "A notification is carried out and never answered, even if it fails."}
+{"send": {"jsonrpc": "2.0", "method": "open", "params": {"module": "a", "text": "fn f() {\n}\n"}}}
+{"expect_none": true}
+{"send": {"jsonrpc": "2.0", "method": "nothing"}}
+{"expect_none": true}
+{"send_text": ""}
+{"expect_none": true}
+{"send": {"jsonrpc": "2.0", "id": 15, "method": "outline", "params": {"module": "a"}}}
+{"expect": {"id": 15, "result": {"declarations": [{"decl": "a.f", "kind": "fn", "line": 1}]}}}
+{"note": "What does not exist."}
+{"send": {"jsonrpc": "2.0", "id": 16, "method": "outline", "params": {"module": "b"}}}
+{"expect": {"id": 16, "error": {"code": -32001}}}
+{"send": {"jsonrpc": "2.0", "id": 17, "method": "show", "params": {"decl": "a.g"}}}
+{"expect": {"id": 17, "error": {"code": -32001}}}
+{"send": {"jsonrpc": "2.0", "id": 18, "method": "show", "params": {"decl": "a.f", "node": "body/stmts[3]"}}}
+{"expect": {"id": 18, "error": {"code": -32001}}}
+{"send": {"jsonrpc": "2.0", "id": 19, "method": "explain", "params": {"code": "SYN-999"}}}
+{"expect": {"id": 19, "error": {"code": -32001}}}
+{"send": {"jsonrpc": "2.0", "id": 20, "method": "close", "params": {"module": "a"}}}
+{"expect": {"id": 20, "result": {"module": "a"}}}
+{"send": {"jsonrpc": "2.0", "id": 21, "method": "close", "params": {"module": "a"}}}
+{"expect": {"id": 21, "error": {"code": -32001}}}

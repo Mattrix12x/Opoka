@@ -1,0 +1,211 @@
+//! Threads that change the same numbers at once. They come from C, without the library in between.
+
+use core.atomic;
+use core.cell.Interior;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+extern "c" {
+    fn pthread_create(
+        thread: PtrMut[u64],
+        attributes: Ptr[u8],
+        start: extern "c" fn(PtrMut[u8]) -> PtrMut[u8],
+        argument: PtrMut[u8],
+    ) -> i32;
+    fn pthread_join(thread: u64, result: PtrMut[PtrMut[u8]]) -> i32;
+    fn sched_yield() -> i32;
+}
+
+/// Waits a moment. After a while, it lets another thread have the processor: with more threads than
+/// processors, that may be the one that everybody is waiting for.
+fn wait(rounds: &mut u32) {
+    *rounds += 1;
+    if *rounds < 100 {
+        core.hint.spin_loop();
+        return;
+    }
+    unsafe("this takes nothing and changes nothing") {
+        let _ = sched_yield();
+    }
+}
+
+const THREADS: usize = 4;
+
+const ROUNDS: u32 = 20000;
+
+/// Runs a function on several threads and waits for them.
+fn together(work: extern "c" fn(PtrMut[u8]) -> PtrMut[u8]) {
+    var threads: [u64; THREADS] = [0; THREADS];
+    unsafe("each thread is joined before its number goes away, and uses only statics") {
+        for t in threads.span_mut() {
+            assert(pthread_create(PtrMut.from(t), Ptr.null(), work, PtrMut.null()) == 0);
+        }
+        for t in threads.span() {
+            assert(pthread_join(*t, PtrMut.null()) == 0);
+        }
+    }
+}
+
+static WIDE: Atomic[u64] = Atomic.new(0);
+
+static NARROW: Atomic[u13] = Atomic.new(0);
+
+static SIGNED: Atomic[i5] = Atomic.new(0);
+
+static SMALL: Atomic[u8] = Atomic.new(0);
+
+static HIGHEST: Atomic[i32] = Atomic.new(-1);
+
+static SLOW: Atomic[u32] = Atomic.new(0);
+
+extern "c" fn count(_unused: PtrMut[u8]) -> PtrMut[u8] {
+    for i in 0..ROUNDS {
+        let _ = WIDE.fetch_add_wrapping(3, Ordering.relaxed);
+        let _ = NARROW.fetch_add_wrapping(1, Ordering.relaxed);
+        let _ = SIGNED.fetch_sub_wrapping(1, Ordering.relaxed);
+        let _ = SMALL.fetch_xor(u8.truncate(i), Ordering.relaxed);
+        let _ = HIGHEST.fetch_max(i32.try_from(i) orelse 0, Ordering.relaxed);
+        var old: u32 = SLOW.load(Ordering.relaxed);
+        loop {
+            let _ = SLOW.compare_exchange_weak(
+                old,
+                old + 1,
+                Ordering.relaxed,
+                Ordering.relaxed,
+            ) catch seen {
+                old = seen;
+                continue;
+            };
+            break;
+        }
+    }
+    return PtrMut.null();
+}
+
+@test
+fn nothing_is_lost() {
+    together(count);
+    let total: u64 = 4 * u64.from(ROUNDS);
+    assert(WIDE.load(Ordering.relaxed) == 3 * total);
+    assert(u64.from(NARROW.load(Ordering.relaxed)) == total % 8192);
+    assert(SIGNED.load(Ordering.relaxed) == 0);
+    assert(SMALL.load(Ordering.relaxed) == 0);
+    assert(HIGHEST.load(Ordering.relaxed) == 19999);
+    assert(u64.from(SLOW.load(Ordering.relaxed)) == total);
+}
+
+/// A lock that waits in a loop, and what it guards.
+struct Lock {
+    taken: Atomic[bool],
+    first: Interior[u64],
+    second: Interior[u64],
+}
+
+unsafe("whoever changes the numbers holds the lock") impl Sync for Lock {
+}
+
+static LOCK: Lock = Lock(taken: Atomic.new(false), first: Interior.new(0), second: Interior.new(0));
+
+extern "c" fn change(_unused: PtrMut[u8]) -> PtrMut[u8] {
+    for i in 0..ROUNDS {
+        var rounds: u32 = 0;
+        while LOCK.taken.swap(true, Ordering.acquire) {
+            wait(&mut rounds);
+        }
+        unsafe("this thread holds the lock") {
+            let (a, b) = (LOCK.first.get(), LOCK.second.get());
+            a.write(a.read() + 1);
+            b.write(b.read() + a.read());
+        }
+        LOCK.taken.store(false, Ordering.release);
+    }
+    return PtrMut.null();
+}
+
+@test
+fn a_lock_guards() {
+    together(change);
+    atomic.fence(Ordering.acquire);
+    unsafe("the threads have ended") {
+        let n: u64 = LOCK.first.get().read();
+        assert(n == 80000 and LOCK.second.get().read() == n * (n + 1) / 2);
+    }
+}
+
+static X: Atomic[u32] = Atomic.new(0);
+
+static Y: Atomic[u32] = Atomic.new(0);
+
+static SEEN_X: Atomic[u32] = Atomic.new(0);
+
+static SEEN_Y: Atomic[u32] = Atomic.new(0);
+
+static BOTH_MISSED: Atomic[u32] = Atomic.new(0);
+
+static ROUND: Atomic[u32] = Atomic.new(0);
+
+static WHO: Atomic[u32] = Atomic.new(0);
+
+/// Waits until both threads have come here.
+fn meet() {
+    let round: u32 = ROUND.load(Ordering.seq_cst);
+    if WHO.fetch_add_wrapping(1, Ordering.seq_cst) == 1 {
+        WHO.store(0, Ordering.seq_cst);
+        let _ = ROUND.fetch_add_wrapping(1, Ordering.seq_cst);
+    } else {
+        var rounds: u32 = 0;
+        while ROUND.load(Ordering.seq_cst) == round {
+            wait(&mut rounds);
+        }
+    }
+}
+
+/// Each thread stores its own number and then loads the other's. In one order of all these accesses,
+/// at least one thread sees what the other has stored.
+extern "c" fn store_and_look(me: PtrMut[u8]) -> PtrMut[u8] {
+    let first: bool = me.addr() == 0;
+    for i in 0..ROUNDS {
+        if first {
+            X.store(0, Ordering.relaxed);
+            Y.store(0, Ordering.relaxed);
+        }
+        meet();
+        let seen: u32 = turn(first);
+        (first ? &SEEN_Y : &SEEN_X).store(seen, Ordering.relaxed);
+        meet();
+        if first and SEEN_X.load(Ordering.relaxed) == 0 and SEEN_Y.load(Ordering.relaxed) == 0 {
+            let _ = BOTH_MISSED.fetch_add_wrapping(1, Ordering.relaxed);
+        }
+        meet();
+    }
+    return PtrMut.null();
+}
+
+fn turn(first: bool) -> u32 {
+    let (mine, other) = first ? (&X, &Y) : (&Y, &X);
+    mine.store(1, Ordering.seq_cst);
+    return other.load(Ordering.seq_cst);
+}
+
+@test
+fn accesses_have_one_order() {
+    var threads: [u64; 2] = [0; 2];
+    unsafe("both threads are joined, and use only statics") {
+        for i in 0..threads.len() {
+            assert(
+                pthread_create(
+                    PtrMut.from(&mut threads[i]),
+                    Ptr.null(),
+                    store_and_look,
+                    PtrMut.from_address(i),
+                ) == 0,
+            );
+        }
+        for t in threads.span() {
+            assert(pthread_join(*t, PtrMut.null()) == 0);
+        }
+    }
+    assert(BOTH_MISSED.load(Ordering.relaxed) == 0);
+}

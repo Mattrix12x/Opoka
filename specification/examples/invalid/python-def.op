@@ -1,0 +1,4 @@
+// expect: hint: functions are declared with `fn`
+def area(w: u32, h: u32) -> u32 {
+    return w * h;
+}

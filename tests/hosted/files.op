@@ -1,0 +1,253 @@
+// Files, directories, paths, and what is around a program.
+use alloc.path;
+use core.time.Duration;
+use std.env;
+use std.fs;
+use std.fs.DirEntry;
+use std.fs.File;
+use std.io;
+use std.io.BufReader;
+use std.io.BufWriter;
+use std.io.Error;
+use std.io.ErrorKind;
+use std.io.Stdin;
+use std.io.Stdout;
+use std.io.Write;
+use std.time;
+use std.time.Instant;
+
+/// A directory of its own for each test, which was not there before.
+fn place(name: str) effects [alloc, io, trap] -> String {
+    let base: String = env.var("TMPDIR") orelse String.from("/tmp");
+    let nanos: u64 = time.unix_time().as_nanos();
+    let dir: String = path.join(base.as_str(), String.format(f"opoka-{name}-{nanos}").as_str());
+    fs.create_dir(dir.as_str()) catch _ => trap("a directory can be made");
+    return dir;
+}
+
+fn round_trip(dir: str) fails Error effects [alloc, io, trap] {
+    let a: String = path.join(dir, "a.txt");
+    try fs.write(a.as_str(), "one\ntwo\n");
+    assert((try fs.read_to_string(a.as_str())).as_str() == "one\ntwo\n");
+    var new: File = try File.create(a.as_str());
+    try new.write_all("one\ntwo\n");
+    try new.close();
+    var file: File = try File.append(a.as_str());
+    try file.write(f"{3} and {4.5}\n");
+    try file.close();
+    let text: String = try fs.read_to_string(a.as_str());
+    assert(
+        text.lines().last() == Option.some("3 and 4.5") and (try fs.metadata(
+            a.as_str(),
+        )).len() == 18,
+    );
+    let b: String = path.join(dir, "b.bin");
+    let bytes: Vec[u8] = (0_u32..100_000).map(fn (x: u32) -> u8 {
+        return u8.truncate(x * 7);
+    }).collect();
+    try fs.write(b.as_str(), &bytes);
+    assert(try fs.read(b.as_str()) == bytes and try fs.copy(b.as_str(), a.as_str()) == 100_000);
+    assert(try fs.read(a.as_str()) == bytes);
+    var part: File = try File.open(b.as_str());
+    var four: [u8; 4] = [0; 4];
+    try part.seek(99_998);
+    assert(
+        try part.read(four.span_mut()) == 2 and four[0] == bytes[99_998] and try part.read(
+            four.span_mut(),
+        ) == 0,
+    );
+}
+
+@test
+fn files_keep_what_is_written() effects [alloc, io, trap] {
+    let dir: String = place("files");
+    round_trip(dir.as_str()) catch e {
+        std.io.println(f"{e}");
+        trap("this works");
+    };
+    fs.remove_dir_all(dir.as_str()) catch _ => trap("it can be removed");
+    assert(not fs.exists(dir.as_str()));
+}
+
+/// What a request fails with.
+fn why[T, F: FnOnce() fails Error effects [alloc, io, trap] -> T](
+    f: F,
+) effects [alloc, io, trap] -> Option[ErrorKind] {
+    let _ = f() catch e => return Option.some(e.kind);
+    return Option.none;
+}
+
+@test
+fn failures_say_what_is_wrong() effects [alloc, io, trap] {
+    let dir: String = place("failures");
+    let file: String = path.join(dir.as_str(), "missing");
+    let _ = fs.read(file.as_str()) catch e {
+        assert(e.kind == ErrorKind.not_found and e.path == file);
+        assert(
+            String.format(f"{e}").as_str() == String.format(
+                f"{file}: there is no such file or directory",
+            ).as_str(),
+        );
+        let (d, f) = (dir.as_str(), file.as_str());
+        assert(
+            why(fn [d] () fails Error {
+                try fs.create_dir(d);
+            }) == Option.some(ErrorKind.already_exists),
+        );
+        assert(
+            why(fn [f] () fails Error {
+                try fs.write(f, [0xff_u8].span());
+            }).is_none(),
+        );
+        assert(
+            why(fn [f] () fails Error -> String {
+                return try fs.read_to_string(f);
+            }) == Option.some(ErrorKind.not_text),
+        );
+        assert(
+            why(fn [d] () fails Error {
+                try fs.remove_dir(d);
+            }) == Option.some(ErrorKind.not_empty),
+        );
+        assert(
+            why(fn [f] () fails Error -> File {
+                return try File.create_new(f);
+            }) == Option.some(ErrorKind.already_exists),
+        );
+        assert(
+            why(fn [d] () fails Error -> Vec[u8] {
+                return try fs.read(d);
+            }) == Option.some(ErrorKind.is_a_directory),
+        );
+        assert(
+            why(fn [f] () fails Error {
+                try fs.create_dir_all(path.join(f, "x").as_str());
+            }) == Option.some(ErrorKind.not_a_directory),
+        );
+        assert(
+            why(fn () fails Error {
+                try fs.remove_file("a\0b");
+            }) == Option.some(ErrorKind.not_found),
+        );
+        fs.remove_dir_all(d) catch _ => trap("it can be removed");
+        return;
+    };
+    trap("it is not there");
+}
+
+fn tree(dir: str) fails Error effects [alloc, io, trap] {
+    try fs.create_dir_all(path.join(dir, "x/y/z").as_str());
+    try fs.create_dir_all(path.join(dir, "x/y").as_str());
+    for name in ["c", "a", "b"] {
+        try fs.write(path.join(dir, name).as_str(), name.repeat(3).as_str());
+    }
+    let all: Vec[DirEntry] = try fs.read_dir(dir);
+    let names: Vec[str] = all.iter().map(fn (e: &DirEntry) -> str in e {
+        return e.name.as_str();
+    }).collect();
+    assert(
+        names.join(" ").as_str() == "a b c x" and all[3].is_dir() and all[0].is_file() and all[
+            0,
+        ].len() == 3,
+    );
+    try fs.rename(all[0].path.as_str(), path.join(dir, "x/d").as_str());
+    assert(
+        (try fs.read_to_string(path.join(dir, "x/d").as_str())).as_str() == "aaa" and not fs.exists(
+            all[0].path.as_str(),
+        ),
+    );
+    assert(fs.is_dir(dir) and fs.is_file(all[1].path.as_str()));
+    let age: Duration = time.unix_time().saturating_sub(
+        (try fs.metadata(all[1].path.as_str())).modified(),
+    );
+    assert(age.as_secs() < 100);
+}
+
+@test
+fn directories() effects [alloc, io, trap] {
+    let dir: String = place("directories");
+    tree(dir.as_str()) catch e {
+        std.io.println(f"{e}");
+        trap("this works");
+    };
+    fs.remove_dir_all(dir.as_str()) catch _ => trap("it can be removed");
+}
+
+@test
+fn paths() effects [alloc, trap] {
+    assert(
+        path.join("a", "b").as_str() == "a/b" and path.join(
+            "a/",
+            "b",
+        ).as_str() == "a/b" and path.join("a", "/b").as_str() == "/b",
+    );
+    assert(
+        path.file_name("/x/y.tar.gz") == Option.some("y.tar.gz") and path.file_name(
+            "x/",
+        ) == Option.some("x"),
+    );
+    assert(path.file_name("/").is_none() and path.file_name("a/..").is_none());
+    assert(
+        path.extension("/x/y.tar.gz") == Option.some("gz") and path.extension(".profile").is_none(),
+    );
+    assert(
+        path.file_stem("/x/y.tar.gz") == Option.some("y.tar") and path.file_stem(
+            ".profile",
+        ) == Option.some(".profile"),
+    );
+    assert(
+        path.parent("/x/y") == Option.some("/x") and path.parent("/x") == Option.some(
+            "/",
+        ) and path.parent("/").is_none(),
+    );
+    assert(
+        path.parent("x") == Option.some("") and path.with_extension(
+            "a/b.c",
+            "d",
+        ).as_str() == "a/b.d",
+    );
+    assert(
+        path.components("/a//b/./c/") == Vec.from(["/", "a", "b", "c"]) and path.is_absolute("/a"),
+    );
+    assert(
+        path.normalize("/a/./b/../../../c").as_str() == "/c" and path.normalize(
+            "../a/..",
+        ).as_str() == "..",
+    );
+    assert(path.normalize("a/..").as_str() == "." and path.normalize("a//b/").as_str() == "a/b");
+}
+
+@test
+fn around_the_program() effects [alloc, io, trap] {
+    assert(env.var("OPOKA_HAS_NO_SUCH_VARIABLE").is_none() and env.var("A=B").is_none());
+    let here: String = env.current_dir() catch _ => trap("there is one");
+    assert(fs.is_dir(here.as_str()));
+    let start: Instant = Instant.now();
+    assert(
+        start.elapsed().as_millis() < 100_000 and env.args().len() < 9 and Instant.now() >= start,
+    );
+    // 2025 has begun, and 2100 has not.
+    let seconds: u64 = time.unix_time().as_secs();
+    assert(seconds > 1_735_689_600 and seconds < 4_102_444_800);
+}
+
+@test
+fn much_output_goes_through_a_buffer() effects [alloc, io, trap] {
+    var out: BufWriter[Stdout] = BufWriter.new(io.stdout());
+    for i in 0..3 {
+        out.write(f"line {i}\n") catch _ => trap("the output is closed");
+    }
+    out.flush() catch _ => trap("the output is closed");
+    // A test may not wait for input, so what is there is not read.
+    let input: BufReader[Stdin] = BufReader.new(io.stdin());
+    let _ = input;
+    var text: BufReader[Span[u8]] = BufReader.new(b"a\r\nb");
+    let first: Option[String] = text.read_line() catch _ => trap("bytes can be read");
+    let second: Option[String] = text.read_line() catch _ => trap("bytes can be read");
+    let third: Option[String] = text.read_line() catch _ => trap("bytes can be read");
+    assert(
+        first == Option.some(String.from("a")) and second == Option.some(
+            String.from("b"),
+        ) and third.is_none(),
+    );
+}

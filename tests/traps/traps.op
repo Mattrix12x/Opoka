@@ -1,0 +1,211 @@
+//! Every way to trap. Each test must stop with the text that its comment gives.
+
+use alloc.boxed.Box;
+use alloc.vec.Vec;
+use core.simd.Simd;
+
+fn i(x: i32) -> i32 {
+    return x;
+}
+
+fn small(x: i7) -> i7 {
+    return x;
+}
+
+fn wide(x: u128) -> u128 {
+    return x;
+}
+
+/// addition overflows
+@test
+fn add() {
+    let _ = i(2147483647) + i(1);
+}
+
+/// addition overflows
+@test
+fn add_of_an_odd_width() {
+    let _ = small(60) + small(4);
+}
+
+/// subtraction overflows
+@test
+fn subtract() {
+    let _ = wide(3) - wide(4);
+}
+
+/// multiplication overflows
+@test
+fn multiply() {
+    let _ = wide(1 << 100) * wide(1 << 28);
+}
+
+/// multiplication overflows
+@test
+fn multiply_an_odd_width() {
+    let _ = small(-8) * small(8) * small(-1);
+}
+
+/// negation overflows
+@test
+fn negate() {
+    let _ = -i(-2147483648);
+}
+
+/// division by zero
+@test
+fn divide() {
+    let _ = i(1) / i(0);
+}
+
+/// division by zero
+@test
+fn remainder() {
+    let _ = wide(1) % wide(0);
+}
+
+/// division overflows
+@test
+fn divide_the_smallest() {
+    let _ = small(-64) / small(-1);
+}
+
+/// division overflows
+@test
+fn remainder_of_the_smallest() {
+    let _ = i(-2147483648) % i(-1);
+}
+
+/// shift by more than the width allows
+@test
+fn shift() {
+    let _ = i(1) << i(32);
+}
+
+/// shift by more than the width allows
+@test
+fn shift_backwards() {
+    let _ = i(1) >> i(-1);
+}
+
+/// shift by more than the width allows
+@test
+fn shift_by_a_wider_count() {
+    let count: u64 = 4294967296;
+    let _ = i(1) << count;
+}
+
+/// shift by more than the width allows
+@test
+fn shift_by_a_wider_negative_count() {
+    let count: i64 = -4294967296;
+    let _ = i(1) >> count;
+}
+
+/// shift by more than the width allows
+@test
+fn shift_by_a_smaller_negative_count() {
+    let count: i8 = -1;
+    let _ = i(1) >> count;
+}
+
+/// index out of bounds
+@test
+fn index() {
+    let a: [u8; 4] = [1, 2, 3, 4];
+    var n: usize = 3;
+    n += 1;
+    let _ = a[n];
+}
+
+/// index out of bounds
+@test
+fn index_a_view() {
+    let a: [u8; 4] = [1, 2, 3, 4];
+    let part: Span[u8] = a.span()[1..3];
+    let _ = part[7];
+}
+
+/// slice out of bounds
+@test
+fn slice() {
+    let a: [u8; 4] = [1, 2, 3, 4];
+    let _ = a.span()[2..5];
+}
+
+/// slice out of bounds
+@test
+fn slice_backwards() {
+    let a: [u8; 4] = [1, 2, 3, 4];
+    var n: usize = 3;
+    n -= 1;
+    let _ = a.span()[3..n];
+}
+
+/// assertion failed
+@test
+fn assertion() {
+    assert(i(1) == i(2));
+}
+
+/// a reason
+@test
+fn explicit() {
+    trap("a reason");
+}
+
+fn half(n: i32) -> i32
+    requires n % 2 == 0
+    ensures result * 2 == n
+{
+    return n == 10 ? 6 : n / 2;
+}
+
+/// requires does not hold: n % 2 == 0
+@test
+fn precondition() {
+    let _ = half(3);
+}
+
+/// ensures does not hold: result * 2 == n
+@test
+fn postcondition() {
+    let _ = half(10);
+}
+
+/// index out of bounds
+@test
+fn index_a_vector() {
+    let v: Vec[u8] = Vec.new();
+    let _ = v[0];
+}
+
+fn forever(n: u64) -> u64 {
+    return n == 0 ? 0 : 1 + forever(n - 1);
+}
+
+/// addition overflows
+@test
+fn deep_in_calls() effects [alloc, trap] {
+    let b: Box[u8] = Box.new(255);
+    assert(forever(1000) == 1000);
+    let _ = *b + 1;
+}
+
+/// addition overflows
+@test
+fn one_lane_is_too_large() {
+    let _ = Simd.from_array([i(1), i(2147483647), i(3)]) + Simd.splat(i(1));
+}
+
+/// subtraction overflows
+@test
+fn one_lane_is_too_small() {
+    let _ = Simd.from_array([5_u8, 3, 9, 7]) - Simd.splat(4_u8);
+}
+
+/// multiplication overflows
+@test
+fn one_product_is_too_large() {
+    let _ = Simd.from_array([5_u8, 30, 9, 7]) * Simd.splat(20_u8);
+}

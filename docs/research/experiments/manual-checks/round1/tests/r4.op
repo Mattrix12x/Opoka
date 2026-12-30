@@ -1,0 +1,9 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    var v: alloc.vec.Vec[i32] = alloc.vec.Vec.new();
+    v.push(3);
+    v.push(8);
+    extend(&mut v);
+    let expected: [i32; 4] = [3, 8, 6, 4];
+    assert(v.span() == expected.span());
+}

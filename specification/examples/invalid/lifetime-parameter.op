@@ -1,0 +1,4 @@
+// expect: Opoka has no lifetime parameters
+fn first(items: &'a Span[u8]) -> &'a u8 {
+    return &items[0];
+}

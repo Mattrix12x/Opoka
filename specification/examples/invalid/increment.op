@@ -1,0 +1,6 @@
+// expect: Opoka has no increment operator
+fn bump(n: u32) -> u32 {
+    var m: u32 = n;
+    m++;
+    return m;
+}

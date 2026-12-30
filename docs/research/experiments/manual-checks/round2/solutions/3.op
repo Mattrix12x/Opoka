@@ -1,0 +1,32 @@
+ref struct Fields {
+    rest: Option[str],
+}
+
+fn fields(line: str) effects [] -> Fields in line {
+    return Fields(rest: Option.some(line));
+}
+
+impl Iterator for Fields {
+    type Item = str;
+
+    fn next(&mut self) -> Option[str] in *self {
+        let text: str = self.rest orelse return Option.none;
+        var start: usize = 0;
+        var end: usize = 0;
+        var behind: usize = 0;
+        if text.starts_with("\"") {
+            start = 1;
+            end = 1 + (text[1..text.len()].find("\"") orelse text.len() - 1);
+            behind = end < text.len() ? end + 1 : end;
+        } else {
+            end = text.find(",") orelse text.len();
+            behind = end;
+        }
+        if behind < text.len() {
+            self.rest = Option.some(text[behind + 1..text.len()]);
+        } else {
+            self.rest = Option.none;
+        }
+        return Option.some(text[start..end]);
+    }
+}

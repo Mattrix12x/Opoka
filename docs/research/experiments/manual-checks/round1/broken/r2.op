@@ -1,0 +1,22 @@
+use alloc.vec.Vec;
+
+@derive(PartialEq, Format)
+enum ParseError {
+    bad_digit(at: usize),
+}
+
+fn parse(text: str) fails ParseError -> u32 {
+    var value: u32 = 0;
+    for (i, c) in text.chars().enumerate() {
+        value = value * 10 + (c.to_digit(10) orelse fail ParseError.bad_digit(at: i));
+    }
+    return value;
+}
+
+fn parse_all(text: str) fails ParseError -> Vec[u32] {
+    var all: Vec[u32] = Vec.new();
+    for part in text.split(',') {
+        all.push(parse(part));
+    }
+    return all;
+}

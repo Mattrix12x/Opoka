@@ -1,0 +1,197 @@
+//! What a look at the lines of the compiler that no test reached has brought up.
+
+use alloc.map.HashSet;
+
+@test
+fn results_with_their_overflow() {
+    assert(i8.MIN.overflowing_div(-1) == (i8.MIN, true));
+    assert((-7_i8).overflowing_div(2) == (-3, false));
+    assert(i8.MIN.overflowing_rem(-1) == (0, true));
+    assert(200_u8.overflowing_rem(7) == (4, false));
+    assert(i128.MIN.overflowing_div(-1) == (i128.MIN, true));
+    assert(i8.MIN.overflowing_neg() == (i8.MIN, true));
+    assert(5_u16.overflowing_neg() == (0xfffb, true));
+}
+
+@test
+fn characters_are_numbers() {
+    assert(u8.try_from('a') == Option.some(97));
+    assert(u8.try_from('ā').is_none());
+    assert(u16.try_from('ā') == Option.some(0x101));
+    assert(char.MAX == '\u{10ffff}');
+    let c: char = 'x';
+    assert(u32.from(c) == 0x78);
+}
+
+@test
+fn constants_of_floats() {
+    assert(f32.MAX > 3.4e38 and f32.MIN < -3.4e38 and f64.MAX > 1.7e308 and f64.MIN < -1.7e308);
+    assert(1.0_f64 + f64.EPSILON > 1.0 and 1.0_f64 + f64.EPSILON / 2.0 == 1.0);
+    assert(1.0_f32 + f32.EPSILON > 1.0 and 1.0_f32 + f32.EPSILON / 2.0 == 1.0);
+}
+
+@derive(Clone, PartialEq, Eq, Hash, Format)
+struct All {
+    name: String,
+    pair: (u8, String),
+    wide: u128,
+    list: Vec[(u16, bool)],
+    parts: [(u8, char); 2],
+}
+
+@derive(PartialEq, Eq, Hash)
+ref struct Looks {
+    a: &u128,
+    b: str,
+    c: Span[u8],
+}
+
+@test
+fn tuples_have_what_their_parts_have() effects [alloc, trap] {
+    let a = All(
+        name: String.from("a"),
+        pair: (1, String.from("b")),
+        wide: 1_u128 << 100,
+        list: Vec.from([(1, true)]),
+        parts: [(1, 'x'), (2, 'y')],
+    );
+    let b: All = a.clone();
+    assert(a == b);
+    var s: HashSet[All] = HashSet.new();
+    assert(s.insert(a));
+    assert(s.contains(&b));
+    let d: (u8, String, (bool, u128)) = Default.default();
+    assert(d == (0, String.new(), (false, 0)));
+    let t: (u8, (bool, u32)) = Default.default();
+    assert(t == (0, (false, 0)) and t.clone() == t);
+    var looks: HashSet[Looks] = HashSet.new();
+    let (n, bytes) = (1_u128 << 90, [1_u8, 2, 3]);
+    assert(looks.insert(Looks(a: &n, b: "b", c: bytes[0..2])));
+    assert(looks.contains(&Looks(a: &(1 << 90), b: "b", c: [1, 2].span())));
+    assert(not looks.contains(&Looks(a: &(1 << 90), b: "b", c: [1, 3].span())));
+}
+
+@derive(PartialEq, Copy, Clone)
+enum Shape {
+    dot,
+    line(u8, bool),
+    box((u8, u8)),
+}
+
+fn kind(s: Option[Shape], n: u32) -> u32 {
+    match (s, n) {
+        (Option.some(Shape.line(1 | 2 | 7..=9, true)), _) => {
+            return 1;
+        }
+        (Option.some(Shape.dot | Shape.box((0, _) | (_, 0))), 0 | 5) => {
+            return 2;
+        }
+        (Option.some(Shape.line(_, true | false) | Shape.box(_)) | Option.none, 0..=3 | 8) => {
+            return 3;
+        }
+        _ => {
+            return 4;
+        }
+    }
+}
+
+@test
+fn choices_inside_of_patterns() {
+    assert(
+        kind(Option.some(Shape.line(8, true)), 100) == 1 and kind(
+            Option.some(Shape.line(3, true)),
+            2,
+        ) == 3,
+    );
+    assert(kind(Option.some(Shape.dot), 5) == 2 and kind(Option.some(Shape.dot), 1) == 4);
+    assert(
+        kind(Option.some(Shape.box((3, 0))), 0) == 2 and kind(
+            Option.some(Shape.box((3, 1))),
+            0,
+        ) == 3,
+    );
+    assert(kind(Option.none, 8) == 3 and kind(Option.none, 9) == 4);
+}
+
+trait Counted {
+    fn count(&self, most: u32) -> u32
+        requires most > 0
+        ensures result <= most;
+}
+
+struct Three {
+    n: u32,
+}
+
+impl Counted for Three {
+    fn count(&self, most: u32) -> u32 {
+        return self.n.min(most);
+    }
+}
+
+@test
+fn what_a_trait_promises_holds() {
+    let t = Three(n: 3);
+    let d: &dyn Counted = &t;
+    assert(t.count(2) == 2 and d.count(9) == 3);
+}
+
+static ONE: [u16; 2] = [1, 2];
+
+static TWO: [u16; 2] = [3, 4];
+
+const LISTS: [static &[u16; 2]; 2] = [&ONE, &TWO];
+
+const VIEWS: [static Span[u8]; 3] = [b"abc", b"", b"d"];
+
+static SEVEN: (u8, static str) = (7, "seven");
+
+const DEEP: Option[static &(u8, static str)] = Option.some(&SEVEN);
+
+static TABLE: [static str; 3] = ["a", "", "ccc"];
+
+@test
+fn constants_point_to_constants() {
+    assert(
+        LISTS[1][0] == 3 and VIEWS[0].len() == 3 and VIEWS[1].is_empty() and VIEWS[2][0] == b'd',
+    );
+    let (n, name) = *(DEEP orelse trap("it is there"));
+    assert(n == 7 and name == "seven" and TABLE[2].len() == 3);
+}
+
+@test
+fn places_in_views_are_changed_while_the_index_is_calculated() {
+    var a: [u32; 4] = [1, 2, 3, 4];
+    var v: SpanMut[u32] = a.span_mut();
+    var i: usize = 1;
+    v[i] += v[i + 1];
+    i += 1;
+    v[i] = v[i - 1] * v[i];
+    assert(a == [1, 5, 15, 4]);
+}
+
+/// A method can take an object of its own trait.
+trait Beast {
+    fn power(&self) -> u32;
+
+    fn beats(&self, other: &dyn Beast) -> bool {
+        return self.power() > other.power();
+    }
+}
+
+struct Wolf {
+    age: u32,
+}
+
+impl Beast for Wolf {
+    fn power(&self) -> u32 {
+        return self.age * 2;
+    }
+}
+
+@test
+fn objects_meet_objects() {
+    let (a, b) = (Wolf(age: 3), Wolf(age: 2));
+    let d: &dyn Beast = &b;
+    assert(a.beats(d) and not d.beats(&a) and not d.beats(d));
+}

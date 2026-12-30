@@ -1,0 +1,553 @@
+{
+ "kind": "count",
+ "machine": {
+  "date": "2026-12-27",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "processors": 2,
+  "system": "6.18.44-fc-v5705",
+  "tools": {
+   "opc": "opc 0.1.0 for Opoka 0.1",
+   "gcc": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+   "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+   "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+   "zig": "0.17.1"
+  }
+ },
+ "data": {
+  "bodies": {
+   "Opoka": {
+    "instructions": 1750294393
+   },
+   "Opoka, not optimised": {
+    "instructions": 5210305786
+   },
+   "C, gcc -O2": {
+    "instructions": 2760294710
+   },
+   "C, clang -O3": {
+    "instructions": 2660294804
+   },
+   "Rust": {
+    "instructions": 1800468532
+   },
+   "Rust, with checks": {
+    "instructions": 1800468532
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 1770741799
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 1806189110
+   },
+   "C, gcc -O0": {
+    "instructions": 14705328028
+   },
+   "Rust, not optimised": {
+    "instructions": 16870470086
+   }
+  },
+  "calls": {
+   "Opoka": {
+    "instructions": 9259456301
+   },
+   "Opoka, not optimised": {
+    "instructions": 19033975215
+   },
+   "C, gcc -O2": {
+    "instructions": 6515742141
+   },
+   "C, clang -O3": {
+    "instructions": 8884508330
+   },
+   "Rust": {
+    "instructions": 8839992970
+   },
+   "Rust, with checks": {
+    "instructions": 12951705051
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 9698091062
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 13953493049
+   },
+   "C, gcc -O0": {
+    "instructions": 15566018521
+   },
+   "Rust, not optimised": {
+    "instructions": 22403824561
+   }
+  },
+  "crc": {
+   "Opoka": {
+    "instructions": 1311302622
+   },
+   "Opoka, not optimised": {
+    "instructions": 29471319597
+   },
+   "C, gcc -O2": {
+    "instructions": 1602738172
+   },
+   "C, clang -O3": {
+    "instructions": 1302237562
+   },
+   "Rust": {
+    "instructions": 1301312149
+   },
+   "Rust, with checks": {
+    "instructions": 1301312149
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 1311746963
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 1313197116
+   },
+   "C, gcc -O0": {
+    "instructions": 3815327999
+   },
+   "Rust, not optimised": {
+    "instructions": 9105489570
+   }
+  },
+  "mandelbrot": {
+   "Opoka": {
+    "instructions": 2059433793
+   },
+   "Opoka, not optimised": {
+    "instructions": 3065384143
+   },
+   "C, gcc -O2": {
+    "instructions": 2261782141
+   },
+   "C, clang -O3": {
+    "instructions": 2064530070
+   },
+   "Rust": {
+    "instructions": 1934246299
+   },
+   "Rust, with checks": {
+    "instructions": 1934247325
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 1933519251
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 1934968082
+   },
+   "C, gcc -O0": {
+    "instructions": 3369944665
+   },
+   "Rust, not optimised": {
+    "instructions": 10579289484
+   }
+  },
+  "matrix": {
+   "Opoka": {
+    "instructions": 1701837939
+   },
+   "Opoka, not optimised": {
+    "instructions": 29634063682
+   },
+   "C, gcc -O2": {
+    "instructions": 2023697661
+   },
+   "C, clang -O3": {
+    "instructions": 1522324923
+   },
+   "Rust": {
+    "instructions": 1520809844
+   },
+   "Rust, with checks": {
+    "instructions": 1520809844
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 2778856138
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 4290801606
+   },
+   "C, gcc -O0": {
+    "instructions": 16550949601
+   },
+   "Rust, not optimised": {
+    "instructions": 65713057398
+   }
+  },
+  "numbers": {
+   "Opoka": {
+    "instructions": 2533626615
+   },
+   "Opoka, not optimised": {
+    "instructions": 3579262079
+   },
+   "C, gcc -O2": {
+    "instructions": 1807264446
+   },
+   "C, clang -O3": {
+    "instructions": 2714091465
+   },
+   "Rust": {
+    "instructions": 2713765884
+   },
+   "Rust, with checks": {
+    "instructions": 2991203209
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 2717528595
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 3180110556
+   },
+   "C, gcc -O0": {
+    "instructions": 3513348478
+   },
+   "Rust, not optimised": {
+    "instructions": 7690654847
+   }
+  },
+  "shapes": {
+   "Opoka": {
+    "instructions": 2902059087
+   },
+   "Opoka, not optimised": {
+    "instructions": 4808510859
+   },
+   "C, gcc -O2": {
+    "instructions": 2501261898
+   },
+   "C, clang -O3": {
+    "instructions": 2901461799
+   },
+   "Rust": {
+    "instructions": 2901641753
+   },
+   "Rust, with checks": {
+    "instructions": 2901641753
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 3501785695
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 3302238980
+   },
+   "C, gcc -O0": {
+    "instructions": 6001686485
+   },
+   "Rust, not optimised": {
+    "instructions": 9120098577
+   }
+  },
+  "sieve": {
+   "Opoka": {
+    "instructions": 696005308
+   },
+   "Opoka, not optimised": {
+    "instructions": 4033652146
+   },
+   "C, gcc -O2": {
+    "instructions": 436237833
+   },
+   "C, clang -O3": {
+    "instructions": 522827886
+   },
+   "Rust": {
+    "instructions": 460224813
+   },
+   "Rust, with checks": {
+    "instructions": 461495446
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 583455930
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 605654558
+   },
+   "C, gcc -O0": {
+    "instructions": 912989301
+   },
+   "Rust, not optimised": {
+    "instructions": 5613673814
+   }
+  },
+  "sort": {
+   "Opoka": {
+    "instructions": 1125185712
+   },
+   "Opoka, not optimised": {
+    "instructions": 6484505966
+   },
+   "C, gcc -O2": {
+    "instructions": 1090433436
+   },
+   "C, clang -O3": {
+    "instructions": 977878903
+   },
+   "Rust": {
+    "instructions": 1083789527
+   },
+   "Rust, with checks": {
+    "instructions": 1202565592
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 1393553775
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 1691448363
+   },
+   "C, gcc -O0": {
+    "instructions": 1849154758
+   },
+   "Rust, not optimised": {
+    "instructions": 14396106443
+   }
+  },
+  "table": {
+   "Opoka": {
+    "instructions": 739618268
+   },
+   "Opoka, not optimised": {
+    "instructions": 2753774306
+   },
+   "C, gcc -O2": {
+    "instructions": 703363912
+   },
+   "C, clang -O3": {
+    "instructions": 747082211
+   },
+   "Rust": {
+    "instructions": 707255453
+   },
+   "Rust, with checks": {
+    "instructions": 724214044
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 727027176
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 747982328
+   },
+   "C, gcc -O0": {
+    "instructions": 1310607547
+   },
+   "Rust, not optimised": {
+    "instructions": 2857354714
+   }
+  },
+  "text": {
+   "Opoka": {
+    "instructions": 2105065350
+   },
+   "Opoka, not optimised": {
+    "instructions": 12092236155
+   },
+   "C, gcc -O2": {
+    "instructions": 4112174280
+   },
+   "C, clang -O3": {
+    "instructions": 3933390081
+   },
+   "Rust": {
+    "instructions": 2125424432
+   },
+   "Rust, with checks": {
+    "instructions": 2419467160
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 1187397324
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 1777267341
+   },
+   "C, gcc -O0": {
+    "instructions": 4702651792
+   },
+   "Rust, not optimised": {
+    "instructions": 9614365951
+   }
+  },
+  "tokens": {
+   "Opoka": {
+    "instructions": 1840862375
+   },
+   "Opoka, not optimised": {
+    "instructions": 8501554722
+   },
+   "C, gcc -O2": {
+    "instructions": 1915937100
+   },
+   "C, clang -O3": {
+    "instructions": 1736485358
+   },
+   "Rust": {
+    "instructions": 1334174535
+   },
+   "Rust, with checks": {
+    "instructions": 1418974662
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 1582146373
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 1640637490
+   },
+   "C, gcc -O0": {
+    "instructions": 7354980326
+   },
+   "Rust, not optimised": {
+    "instructions": 8377382951
+   }
+  },
+  "trees": {
+   "Opoka": {
+    "instructions": 804688218
+   },
+   "Opoka, not optimised": {
+    "instructions": 1490061963
+   },
+   "C, gcc -O2": {
+    "instructions": 793640248
+   },
+   "C, clang -O3": {
+    "instructions": 803952676
+   },
+   "Rust": {
+    "instructions": 857623596
+   },
+   "Rust, with checks": {
+    "instructions": 873718018
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 830539856
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 877669295
+   },
+   "C, gcc -O0": {
+    "instructions": 895706493
+   },
+   "Rust, not optimised": {
+    "instructions": 1559451198
+   }
+  },
+  "lines": {
+   "Opoka": {
+    "instructions": 865587064
+   },
+   "Opoka, not optimised": {
+    "instructions": 7675401652
+   },
+   "C, gcc -O2": {
+    "instructions": 2408014320
+   },
+   "C, clang -O3": {
+    "instructions": 2404014077
+   },
+   "Rust": {
+    "instructions": 1497296979
+   },
+   "Rust, with checks": {
+    "instructions": 1497296979
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 484347142
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 1030712853
+   },
+   "C, gcc -O0": {
+    "instructions": 2412014239
+   },
+   "Rust, not optimised": {
+    "instructions": 3567394738
+   }
+  },
+  "order": {
+   "Opoka": {
+    "instructions": 1299956957
+   },
+   "Opoka, not optimised": {
+    "instructions": 14870937873
+   },
+   "C, gcc -O2": {
+    "instructions": 2864672181
+   },
+   "C, clang -O3": {
+    "instructions": 2778502358
+   },
+   "Rust": {
+    "instructions": 1410600176
+   },
+   "Rust, with checks": {
+    "instructions": 1410600176
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 2302353147
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 3735936478
+   },
+   "C, gcc -O0": {
+    "instructions": 3849884538
+   },
+   "Rust, not optimised": {
+    "instructions": 27809843456
+   }
+  },
+  "threads": {
+   "Opoka": {
+    "instructions": 5742258187
+   },
+   "Opoka, not optimised": {
+    "instructions": 7223726690
+   },
+   "C, gcc -O2": {
+    "instructions": 4775520029
+   },
+   "C, clang -O3": {
+    "instructions": 5738448753
+   },
+   "Rust": {
+    "instructions": 5731844371
+   },
+   "Rust, with checks": {
+    "instructions": 7150460131
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 5736755702
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 6214094600
+   },
+   "C, gcc -O0": {
+    "instructions": 5322465644
+   },
+   "Rust, not optimised": {
+    "instructions": 15009269126
+   }
+  },
+  "words": {
+   "Opoka": {
+    "instructions": 1210750375
+   },
+   "Opoka, not optimised": {
+    "instructions": 12194036778
+   },
+   "Rust": {
+    "instructions": 2409168677
+   },
+   "Rust, with checks": {
+    "instructions": 2419287988
+   },
+   "Zig, ReleaseFast": {
+    "instructions": 1094996254
+   },
+   "Zig, ReleaseSafe": {
+    "instructions": 2061234065
+   },
+   "Rust, not optimised": {
+    "instructions": 11269157447
+   }
+  }
+ }
+}

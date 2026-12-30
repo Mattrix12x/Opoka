@@ -1,0 +1,242 @@
+//! Generic code, traits, closures and trait objects.
+
+use alloc.boxed.Box;
+use alloc.string.String;
+use alloc.vec.Vec;
+
+trait Animal {
+    fn name(&self) -> static str;
+
+    fn legs(&self) -> u32 {
+        return 4;
+    }
+
+    fn describe(&self) effects [alloc, trap] -> String {
+        return String.format(f"{self.name()} with {self.legs()} legs");
+    }
+}
+
+struct Dog {
+}
+
+struct Bird {
+    wings: u32,
+}
+
+impl Animal for Dog {
+    fn name(&self) -> static str {
+        return "dog";
+    }
+}
+
+impl Animal for Bird {
+    fn name(&self) -> static str {
+        return "bird";
+    }
+
+    fn legs(&self) -> u32 {
+        return 4 - self.wings;
+    }
+}
+
+fn total_legs(animals: Span[Box[dyn Animal]]) -> u32 {
+    var n: u32 = 0;
+    for a in animals {
+        n += a.legs();
+    }
+    return n;
+}
+
+fn generic_name[A: Animal](a: &A) -> static str {
+    return a.name();
+}
+
+@test
+fn trait_objects() effects [alloc, trap] {
+    var zoo: Vec[Box[dyn Animal]] = Vec.new();
+    zoo.push(Box.new(Dog()));
+    zoo.push(Box.new(Bird(wings: 2)));
+    assert(total_legs(zoo.span()) == 6);
+    let first: &dyn Animal = &*zoo[0];
+    assert(first.describe().as_str() == "dog with 4 legs");
+    assert(generic_name(&Bird(wings: 0)) == "bird");
+}
+
+fn apply[F: Fn(i32) effects [E] -> i32, effect E](f: &F, x: i32) effects [E] -> i32 {
+    return f(f(x));
+}
+
+fn repeat[F: FnMut()](n: u32, f: &mut F) {
+    for _ in 0..n {
+        f();
+    }
+}
+
+fn once[F: FnOnce() -> String](f: F) -> String {
+    return f();
+}
+
+fn double(x: i32) -> i32 {
+    return x * 2;
+}
+
+fn pick(which: bool) -> fn(i32) -> i32 {
+    return which ? double : fn (x: i32) -> i32 {
+        return x + 100;
+    };
+}
+
+fn borrowed(f: &fn(i32) -> i32) -> i32 {
+    return f(1);
+}
+
+@test
+fn closures() effects [alloc, trap] {
+    let add: i32 = 10;
+    assert(
+        apply(
+            &fn [add] (x: i32) -> i32 {
+                return x + add;
+            },
+            1,
+        ) == 21,
+    );
+    assert(apply(&double, 3) == 12);
+    var total: u32 = 0;
+    repeat(5, &mut fn [&mut total] () {
+        *total += 3;
+    });
+    assert(total == 15);
+    let text: String = String.from("moved");
+    let back: String = once(fn [text] () -> String {
+        return text;
+    });
+    assert(back.as_str() == "moved");
+    assert(pick(true)(4) == 8 and pick(false)(4) == 104);
+    assert(borrowed(&double) == 2);
+    assert(
+        borrowed(&fn [add] (x: i32) -> i32 {
+            return x - add;
+        }) == -9,
+    );
+}
+
+struct Stack[T, const N: usize] {
+    items: [Option[T]; N],
+    used: usize,
+}
+
+impl[T: Copy, const N: usize] Stack[T, N] {
+    const EMPTY: usize = 0;
+
+    fn new() -> Stack[T, N] {
+        return Stack(items: [Option.none; N], used: Stack[T, N].EMPTY);
+    }
+
+    fn push(&mut self, item: T) -> bool {
+        if self.used == N {
+            return false;
+        }
+        self.items[self.used] = Option.some(item);
+        self.used += 1;
+        return true;
+    }
+
+    fn pop(&mut self) -> Option[T] {
+        if self.used == 0 {
+            return Option.none;
+        }
+        self.used -= 1;
+        return self.items[self.used].take();
+    }
+}
+
+@test
+fn constant_parameters() {
+    var s: Stack[u16, 3] = Stack.new();
+    assert(s.push(1) and s.push(2) and s.push(3) and not s.push(4));
+    assert(s.pop() == Option.some(3) and s.pop() == Option.some(2));
+    var bools: Stack[bool, 1] = Stack.new();
+    assert(bools.pop().is_none());
+}
+
+struct Fibonacci {
+    a: u64,
+    b: u64,
+}
+
+impl Iterator for Fibonacci {
+    type Item = u64;
+
+    fn next(&mut self) -> Option[u64] {
+        let x: u64 = self.a;
+        self.a = self.b;
+        self.b += x;
+        return Option.some(x);
+    }
+}
+
+@test
+fn iterators() {
+    var sum: u64 = 0;
+    for x in Fibonacci(a: 0, b: 1).take(10) {
+        sum += x;
+    }
+    assert(sum == 88);
+    let even: u64 = Fibonacci(a: 0, b: 1).take(20).filter(fn (x: &u64) -> bool {
+        return *x % 2 == 0;
+    }).map(fn (x: u64) -> u64 {
+        return x * 10;
+    }).fold(0, fn (a: u64, x: u64) -> u64 {
+        return a + x;
+    });
+    assert(even == 34 * 10 + 2 * 10 + 8 * 10 + 144 * 10 + 610 * 10 + 2584 * 10);
+    let words: str = "one two three";
+    assert(words.split(' ').count() == 3);
+    var longest: str = "";
+    for w in words.split(' ') {
+        if w.len() > longest.len() {
+            longest = w;
+        }
+    }
+    assert(longest == "three");
+    assert(
+        [3, 1, 2].span().iter().all(fn (x: &i64) -> bool {
+            return *x > 0;
+        }),
+    );
+    for (i, c) in "añb".chars().enumerate() {
+        assert(i != 1 or c == 'ñ');
+    }
+}
+
+@test
+fn library_types() effects [alloc, trap] {
+    var v: Vec[i32] = Vec.new();
+    let unsorted: [i32; 6] = [5, 3, 9, 1, 7, 3];
+    for x in unsorted.span() {
+        v.push(*x);
+    }
+    v.span_mut().sort();
+    assert(v.span() == [1, 3, 3, 5, 7, 9].span());
+    v.insert(2, 4);
+    assert(v.remove(0) == 1 and v[1] == 4 and v.len() == 6);
+    v[0] = 30;
+    assert(v[0..2] == [30, 4].span());
+    var s: String = String.new();
+    s.push('é');
+    s.push_str("tude");
+    assert(s.len() == 6 and s.as_str().chars().count() == 5);
+    assert(s.pop() == Option.some('e') and s.as_str() == "étud");
+    assert("  a b ".trim() == "a b" and "abc".find("bc") == Option.some(1));
+    let n: i64 = "-123".parse() catch _ => 0;
+    assert(n == -123);
+}
+
+@test
+fn borrowed_options_are_copied() {
+    let v: [u32; 3] = [4, 5, 6];
+    let first: Option[u32] = v.span().first().copied();
+    assert(first == Option.some(4) and v.span().get(9).copied().is_none());
+    assert((v.span().last().copied() orelse 0) == 6);
+}

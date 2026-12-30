@@ -1,0 +1,4 @@
+// expect: hint: closures are written `fn [captures] (params)
+fn bump_all(values: SpanMut[i32]) {
+    values.for_each(|v| *v += 1);
+}

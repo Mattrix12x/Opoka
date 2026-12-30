@@ -1,0 +1,6 @@
+@test
+fn hidden_test() {
+    let numbers: [i32; 6] = [1, 5, 9, 10, -3, 2];
+    assert(sum_between(numbers.span(), 1, 10) == 16);
+    assert(sum_between(numbers.span(), 50, 60) == 0);
+}

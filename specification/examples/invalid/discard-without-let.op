@@ -1,0 +1,8 @@
+// expect: hint: a value is discarded with `let _ = ..;`
+fn next() -> u32 {
+    return 1;
+}
+
+fn skip() {
+    _ = next();
+}

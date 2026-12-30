@@ -1,0 +1,347 @@
+//! Inline assembly (SYN-25, HW-3) for x86-64 and, in the second half, for AArch64: what goes in, what
+//! comes out, and that nothing else changes.
+
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.task;
+
+@test
+@cfg(arch("x86_64"))
+fn sizes() effects [io, trap] {
+    var a: u8 = 0;
+    var b: u16 = 0;
+    var c: u32 = 0;
+    var d: u64 = 0;
+    unsafe("these only move and add numbers in their own registers") {
+        asm("mov {0}, {1}; add {0}, 3", out(reg) a, in(reg) 250_u8);
+        asm("mov {0}, {1}; add {0}, 3", out(reg) b, in(reg) 65_000_u16);
+        asm("mov {0}, {1}; add {0}, 3", out(reg) c, in(reg) 4_000_000_000_u32);
+        asm("mov {0}, {1}; add {0}, 3", out(reg) d, in(reg) 1_u64 << 40);
+    }
+    assert(a == 253 and b == 65_003 and c == 4_000_000_003 and d == (1 << 40) + 3);
+    // Parts of a register by a letter.
+    var e: u64 = 0x1122_3344_5566_7788;
+    unsafe("this swaps two bytes of its own register") {
+        asm("xchg {0:l}, {0:h}; mov {1:e}, {0:e}", inout(reg_abcd) e, lateout(reg) d);
+    }
+    assert(e == 0x1122_3344_5566_8877 and d == 0x5566_8877);
+}
+
+@test
+@cfg(arch("x86_64"))
+fn floats() effects [io, trap] {
+    var x: f64 = 2.0;
+    var y: f32 = 0.0;
+    unsafe("these calculate in vector registers") {
+        asm("sqrtsd {0}, {0}; mulsd {0}, {1}", inout(xmm_reg) x, in(xmm_reg) 10.0);
+        asm(
+            "addss {0}, {1}; movss {2}, {0}",
+            in(xmm_reg) 1.5_f32,
+            in("xmm9") 0.25_f32,
+            lateout(xmm_reg) y,
+        );
+    }
+    assert(x == 2.0.sqrt() * 10.0 and y == 1.75);
+}
+
+@test
+@cfg(arch("x86_64"))
+fn memory_and_loops() effects [io, trap] {
+    let numbers: [u32; 5] = [3, 1, 4, 1, 5];
+    var sum: u32 = 0;
+    var left: usize = numbers.len();
+    var p: Ptr[u32] = numbers.span().ptr();
+    unsafe("this reads the five numbers and no more") {
+        asm(
+            "2:\n add {0}, [{1}]\n add {1}, 4\n dec {2}\n jnz 2b",
+            inout(reg) sum,
+            inout(reg) p,
+            inout(reg) left,
+            options(nostack, readonly),
+        );
+    }
+    assert(sum == 14 and left == 0 and p.addr() == numbers.span().ptr().addr() + 20);
+    var out: [u8; 4] = [0; 4];
+    unsafe("this writes the four bytes") {
+        asm("mov dword ptr [{0}], {1}", in(reg) PtrMut.from(&mut out), in(reg) 0x0403_0201_u32);
+    }
+    assert(out[0] == 1 and out[1] == 2 and out[2] == 3 and out[3] == 4);
+}
+
+@test
+@cfg(arch("x86_64"))
+fn pure_results_and_exact_registers() {
+    var low: u64 = 0;
+    var high: u64 = 0;
+    unsafe("mul gives the whole product of two numbers in rax and rdx") {
+        asm(
+            "mul {0}",
+            in(reg) u64.MAX,
+            in("rax") u64.MAX,
+            lateout("rax") low,
+            lateout("rdx") high,
+            options(pure, nomem, nostack),
+        );
+    }
+    assert(low == 1 and high == u64.MAX - 1);
+}
+
+/// Uses every register that operands can have at once, and changes some more.
+@test
+@cfg(arch("x86_64"))
+fn every_register() effects [io, trap] {
+    var a: [u64; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+    let kept: u64 = opaque(77);
+    var total: u64 = 0;
+    for round in 0..3_u64 {
+        unsafe("this doubles each number, and one goes through the stack") {
+            asm(
+                "push {0}\n add {0}, {0}\n add {1}, {1}\n add {2}, {2}\n add {3}, {3}\n add {4}, {4}\n add {5}, {5}\n add {6}, {6}\n add {7}, {7}\n add {8}, {8}\n add {9}, {9}\n add {10}, {10}\n add {11}, {11}\n add {12}, {12}\n add {13}, {13}\n add qword ptr [rsp], 1\n pop {0}",
+                inout(reg) a[0],
+                inout(reg) a[1],
+                inout(reg) a[2],
+                inout(reg) a[3],
+                inout(reg) a[4],
+                inout(reg) a[5],
+                inout(reg) a[6],
+                inout(reg) a[7],
+                inout(reg) a[8],
+                inout(reg) a[9],
+                inout(reg) a[10],
+                inout(reg) a[11],
+                inout(reg) a[12],
+                inout(reg) a[13],
+            );
+            asm(
+                "xor eax, eax; xor ecx, ecx; xor r11d, r11d; xorps xmm3, xmm3",
+                out("rax"),
+                out("ecx"),
+                lateout("r11"),
+                out("xmm3"),
+                options(nomem),
+            );
+        }
+        total += round + a[0];
+    }
+    assert(a[0] == 4 and total == 2 + 3 + 4 + 3 and kept == 77);
+    for i in 1..a.len() {
+        assert(a[i] == u64.from(8 * (i + 1)));
+    }
+}
+
+@inline(never)
+fn opaque(x: u64) -> u64 {
+    return x;
+}
+
+/// The stack is aligned where a block starts, whichever registers had to be saved before.
+@test
+@cfg(arch("x86_64"))
+fn the_stack_is_aligned() effects [io, trap] {
+    var none: usize = 1;
+    var one: usize = 1;
+    var two: usize = 1;
+    unsafe("these only look at the stack pointer") {
+        asm("mov {0}, rsp; and {0}, 15", out(reg) none);
+        asm("mov {0}, rsp; and {0}, 15", out("rbx") one);
+        asm("mov {0}, rsp; and {0}, 15", out("rbx") two, out("r12"));
+    }
+    assert(none == 0 and one == 0 and two == 0);
+}
+
+@test
+@cfg(arch("aarch64"))
+fn sizes() effects [io, trap] {
+    var a: u8 = 0;
+    var b: u16 = 0;
+    var c: u32 = 0;
+    var d: u64 = 0;
+    unsafe("these only move and add numbers in their own registers") {
+        asm("add {0}, {1}, #3", out(reg) a, in(reg) 250_u8);
+        asm("add {0}, {1}, #3", out(reg) b, in(reg) 65_000_u16);
+        asm("add {0}, {1}, #3", out(reg) c, in(reg) 4_000_000_000_u32);
+        asm("add {0}, {1}, #3", out(reg) d, in(reg) 1_u64 << 40);
+    }
+    assert(a == 253 and b == 65_003 and c == 4_000_000_003 and d == (1 << 40) + 3);
+    // Parts of a register by a letter.
+    var e: u64 = 0x1122_3344_5566_7788;
+    unsafe("this swaps two halves of its own register, and gives the lower one") {
+        asm("ror {0}, {0}, #32; mov {1:w}, {0:w}", inout(reg) e, lateout(reg) d);
+    }
+    assert(e == 0x5566_7788_1122_3344 and d == 0x1122_3344);
+}
+
+@test
+@cfg(arch("aarch64"))
+fn floats() effects [io, trap] {
+    var x: f64 = 2.0;
+    var y: f32 = 0.0;
+    unsafe("these calculate in vector registers") {
+        asm("fsqrt {0}, {0}; fmul {0}, {0}, {1}", inout(vreg) x, in(vreg) 10.0);
+        asm("fadd {2}, {0}, {1}", in(vreg) 1.5_f32, in("v9") 0.25_f32, lateout(vreg) y);
+    }
+    assert(x == 2.0.sqrt() * 10.0 and y == 1.75);
+}
+
+@test
+@cfg(arch("aarch64"))
+fn memory_and_loops() effects [io, trap] {
+    let numbers: [u32; 5] = [3, 1, 4, 1, 5];
+    var sum: u32 = 0;
+    var left: usize = numbers.len();
+    var p: Ptr[u32] = numbers.span().ptr();
+    unsafe("this reads the five numbers and no more") {
+        asm(
+            "2:\n ldr w9, [{1}], #4\n add {0}, {0}, w9\n subs {2}, {2}, #1\n b.ne 2b",
+            inout(reg) sum,
+            inout(reg) p,
+            inout(reg) left,
+            out("x9"),
+            options(nostack, readonly),
+        );
+    }
+    assert(sum == 14 and left == 0 and p.addr() == numbers.span().ptr().addr() + 20);
+    var out: [u8; 4] = [0; 4];
+    unsafe("this writes the four bytes") {
+        asm("str {1}, [{0}]", in(reg) PtrMut.from(&mut out), in(reg) 0x0403_0201_u32);
+    }
+    assert(out[0] == 1 and out[1] == 2 and out[2] == 3 and out[3] == 4);
+}
+
+@test
+@cfg(arch("aarch64"))
+fn pure_results_and_exact_registers() {
+    var low: u64 = 0;
+    var high: u64 = 0;
+    unsafe("these give the lower and the upper half of the product") {
+        asm(
+            "umulh x1, {0}, x0; mul x0, {0}, x0",
+            in(reg) u64.MAX,
+            in("x0") u64.MAX,
+            lateout("x0") low,
+            lateout("x1") high,
+            options(pure, nomem, nostack),
+        );
+    }
+    assert(low == 1 and high == u64.MAX - 1);
+}
+
+/// Uses many registers at once, also those that have to be saved, and changes some more.
+@test
+@cfg(arch("aarch64"))
+fn every_register() effects [io, trap] {
+    var a: [u64; 24] = [0; 24];
+    for i in 0..a.len() {
+        a[i] = u64.from(i + 1);
+    }
+    let kept: u64 = opaque(77);
+    let half: f64 = 0.5;
+    var total: u64 = 0;
+    for round in 0..3_u64 {
+        unsafe("this doubles each number, and one goes through the stack") {
+            asm(
+                "str {0}, [sp, #-16]!\n add {0}, {0}, {0}\n add {1}, {1}, {1}\n add {2}, {2}, {2}\n add {3}, {3}, {3}\n add {4}, {4}, {4}\n add {5}, {5}, {5}\n add {6}, {6}, {6}\n add {7}, {7}, {7}\n add {8}, {8}, {8}\n add {9}, {9}, {9}\n add {10}, {10}, {10}\n add {11}, {11}, {11}\n add {12}, {12}, {12}\n add {13}, {13}, {13}\n add {14}, {14}, {14}\n add {15}, {15}, {15}\n add {16}, {16}, {16}\n add {17}, {17}, {17}\n add {18}, {18}, {18}\n add {19}, {19}, {19}\n add {20}, {20}, {20}\n add {21}, {21}, {21}\n add {22}, {22}, {22}\n add {23}, {23}, {23}\n ldr {0}, [sp], #16\n add {0}, {0}, #1",
+                inout(reg) a[0],
+                inout(reg) a[1],
+                inout(reg) a[2],
+                inout(reg) a[3],
+                inout(reg) a[4],
+                inout(reg) a[5],
+                inout(reg) a[6],
+                inout(reg) a[7],
+                inout(reg) a[8],
+                inout(reg) a[9],
+                inout(reg) a[10],
+                inout(reg) a[11],
+                inout(reg) a[12],
+                inout(reg) a[13],
+                inout(reg) a[14],
+                inout(reg) a[15],
+                inout(reg) a[16],
+                inout(reg) a[17],
+                inout(reg) a[18],
+                inout(reg) a[19],
+                inout(reg) a[20],
+                inout(reg) a[21],
+                inout(reg) a[22],
+                inout(reg) a[23],
+            );
+            asm(
+                "mov x0, #0; mov x21, #0; mov x30, #0; movi v3.2d, #0; movi v8.2d, #0; movi v15.2d, #0",
+                out("x0"),
+                out("x21"),
+                out("x30"),
+                lateout("v3"),
+                out("v8"),
+                out("d15"),
+                options(nomem),
+            );
+        }
+        total += round + a[0];
+    }
+    assert(a[0] == 4 and total == 2 + 3 + 4 + 3 and kept == 77 and half + half == 1.0);
+    for i in 1..a.len() {
+        assert(a[i] == u64.from(8 * (i + 1)));
+    }
+}
+
+/// The stack is aligned where a block starts, whichever registers had to be saved before.
+@test
+@cfg(arch("aarch64"))
+fn the_stack_is_aligned() effects [io, trap] {
+    var none: usize = 1;
+    var one: usize = 1;
+    unsafe("these only look at the stack pointer") {
+        asm("mov {0}, sp; and {0}, {0}, #15", out(reg) none);
+        asm("mov {0}, sp; and {0}, {0}, #15", out("x20") one);
+    }
+    assert(none == 0 and one == 0);
+}
+
+@cfg(arch("x86_64"))
+fn pause(n: &mut u32) effects [alloc, suspend, trap] {
+    *n += 1;
+    await task.yield_now();
+}
+
+@cfg(arch("x86_64"))
+fn machine(n: u64) effects [alloc, io, suspend, trap] -> u64 {
+    var pauses: u32 = 0;
+    var a: u64 = n;
+    var b: u64 = 0;
+    await pause(&mut pauses);
+    unsafe("this only calculates") {
+        asm("add {0}, 5; mov {1}, {0}; neg {1}", inout(reg) a, out(reg) b);
+    }
+    await pause(&mut pauses);
+    unsafe("this only calculates") {
+        asm("lea {0}, [{1} + {1}*2]", lateout(reg) a, in(reg) b);
+    }
+    await pause(&mut pauses);
+    return a.wrapping_add(b);
+}
+
+@test
+@cfg(arch("x86_64"))
+fn machine_code_between_pauses() effects [alloc, block, io, trap] {
+    task.run(fn () {
+        assert(await machine(7) == 0_u64.wrapping_sub(48));
+    });
+}
+
+/// With `noio`, assembly can be used where not even `io` is allowed (HW-3).
+@cfg(arch("x86_64"))
+fn flags() effects [] -> u64 {
+    var flags: u64 = 0;
+    unsafe("this only reads the flags of the processor, by way of the stack") {
+        asm("pushfq", "pop {0}", out(reg) flags, options(noio));
+    }
+    return flags;
+}
+
+@test
+@cfg(arch("x86_64"))
+fn quiet() {
+    // Bit 1 is always set.
+    assert((flags() & 2) != 0);
+}

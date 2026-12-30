@@ -1,0 +1,9 @@
+// expect: hint: values are constructed with named arguments
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn origin() -> Point {
+    return Point { x: 0, y: 0 };
+}

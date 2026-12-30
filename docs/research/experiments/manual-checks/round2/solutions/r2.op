@@ -1,0 +1,23 @@
+use alloc.string.String;
+
+struct Person {
+    name: String,
+    nick: Option[String],
+}
+
+/// Gives a person another name, and returns the old one.
+fn rename(p: &mut Person, name: String) -> String {
+    return core.mem.replace(&mut p.name, name);
+}
+
+/// What a person is called: the nick if there is one, or else the name.
+fn called(p: &Person) -> str in p {
+    match &p.nick {
+        Option.some(n) => {
+            return n.as_str();
+        }
+        Option.none => {
+            return p.name.as_str();
+        }
+    }
+}

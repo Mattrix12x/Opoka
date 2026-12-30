@@ -1,0 +1,20 @@
+[package]
+name = "opoka-syntax"
+description = "Lexer, table-driven LL(1) parser and canonical printer for OP-Text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-diag.workspace = true
+opoka-target.workspace = true
+opoka-tree.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

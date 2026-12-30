@@ -1,0 +1,214 @@
+//! Messages about what a program does, for whoever runs it.
+//!
+//!     log.info(f"listening at {address}");
+//!     log.with("user", &id).with("ms", &time).warn(f"slow answer");
+//!
+//! A message has a level. `set_level` says which ones are written; at first these are `info` and above. A message
+//! that is not written is not even put together. They go to standard error, one line each, unless the program
+//! chooses another place with `send_to`.
+
+use core.fmt.Args;
+use core.fmt.Format;
+use core.fmt.Formatter;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use std.io;
+use std.sync.OnceLock;
+
+/// How much a message matters. The first one matters most.
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+pub enum Level {
+    error,
+    warn,
+    info,
+    debug,
+    trace,
+}
+
+impl Level {
+    pub fn name(self) effects [] -> static str {
+        match self {
+            Level.error => {
+                return "error";
+            }
+            Level.warn => {
+                return "warning";
+            }
+            Level.info => {
+                return "info";
+            }
+            Level.debug => {
+                return "debug";
+            }
+            Level.trace => {
+                return "trace";
+            }
+        }
+    }
+
+    fn number(self) effects [] -> u8 {
+        match self {
+            Level.error => {
+                return 0;
+            }
+            Level.warn => {
+                return 1;
+            }
+            Level.info => {
+                return 2;
+            }
+            Level.debug => {
+                return 3;
+            }
+            Level.trace => {
+                return 4;
+            }
+        }
+    }
+}
+
+impl Format for Level {
+    fn format(&self, out: &mut Formatter) {
+        out.write_str(self.name());
+    }
+}
+
+/// Something that belongs to a message, with its name.
+@derive(Clone, PartialEq, Eq)
+pub struct Field {
+    pub name: static str,
+    pub value: String,
+}
+
+/// A message.
+@derive(Clone, PartialEq, Eq)
+pub struct Record {
+    pub level: Level,
+    pub message: String,
+    pub fields: Vec[Field],
+}
+
+/// `warning: slow answer user=7 ms=1200`.
+impl Format for Record {
+    fn format(&self, out: &mut Formatter) {
+        out.write_str(self.level.name());
+        out.write_str(": ");
+        out.write_str(self.message.as_str());
+        for field in &self.fields {
+            out.write_str(" ");
+            out.write_str(field.name);
+            out.write_str("=");
+            out.write_str(field.value.as_str());
+        }
+    }
+}
+
+/// What takes the messages.
+pub type Sink = fn(&Record) effects [alloc, block, io, trap];
+
+static LEVEL: Atomic[u8] = Atomic.new(2);
+
+static SINK: OnceLock[Sink] = OnceLock.new();
+
+/// Which messages are written: those of this level and those that matter more.
+pub fn set_level(level: Level) effects [] {
+    LEVEL.store(level.number(), Ordering.relaxed);
+}
+
+/// Whether messages of a level are written.
+pub fn is_on(level: Level) effects [] -> bool {
+    return level.number() <= LEVEL.load(Ordering.relaxed);
+}
+
+/// Gives all messages from now on to a function. A program does this once, before the first message.
+pub fn send_to(sink: Sink) effects [block, trap] {
+    SINK.set(sink) catch _ => trap("the log has a sink already");
+}
+
+/// A message that will get some fields.
+pub struct Fields {
+    all: Vec[Field],
+}
+
+/// Begins a message with a field.
+pub fn with[T: Format](name: static str, value: &T) effects [alloc, trap] -> Fields {
+    return Fields(all: Vec.new()).with(name, value);
+}
+
+impl Fields {
+    pub fn with[T: Format](self, name: static str, value: &T) effects [alloc, trap] -> Fields {
+        var all: Vec[Field] = self.all;
+        all.push(Field(name: name, value: String.format(f"{value}")));
+        return Fields(all: all);
+    }
+
+    pub fn write[effect E](
+        self,
+        level: Level,
+        message: Args[E],
+    ) effects [alloc, block, io, trap, E] {
+        if not is_on(level) {
+            return;
+        }
+        let r: Record = Record(level: level, message: String.format(message), fields: self.all);
+        match SINK.get() {
+            Option.some(sink) => {
+                (*sink)(&r);
+            }
+            Option.none => {
+                // One write for the line, so that those of several threads do not mix.
+                let line: String = String.format(f"{r}\n");
+                io.eprint(f"{line}");
+            }
+        }
+    }
+
+    pub fn error[effect E](self, message: Args[E]) effects [alloc, block, io, trap, E] {
+        self.write(Level.error, message);
+    }
+
+    pub fn warn[effect E](self, message: Args[E]) effects [alloc, block, io, trap, E] {
+        self.write(Level.warn, message);
+    }
+
+    pub fn info[effect E](self, message: Args[E]) effects [alloc, block, io, trap, E] {
+        self.write(Level.info, message);
+    }
+
+    pub fn debug[effect E](self, message: Args[E]) effects [alloc, block, io, trap, E] {
+        self.write(Level.debug, message);
+    }
+
+    pub fn trace[effect E](self, message: Args[E]) effects [alloc, block, io, trap, E] {
+        self.write(Level.trace, message);
+    }
+}
+
+pub fn write[effect E](level: Level, message: Args[E]) effects [alloc, block, io, trap, E] {
+    Fields(all: Vec.new()).write(level, message);
+}
+
+/// The program could not do something that it had to do.
+pub fn error[effect E](message: Args[E]) effects [alloc, block, io, trap, E] {
+    write(Level.error, message);
+}
+
+/// Something is not as it should be, and the program goes on.
+pub fn warn[effect E](message: Args[E]) effects [alloc, block, io, trap, E] {
+    write(Level.warn, message);
+}
+
+/// What the program does.
+pub fn info[effect E](message: Args[E]) effects [alloc, block, io, trap, E] {
+    write(Level.info, message);
+}
+
+/// What helps to find a mistake.
+pub fn debug[effect E](message: Args[E]) effects [alloc, block, io, trap, E] {
+    write(Level.debug, message);
+}
+
+/// Every step.
+pub fn trace[effect E](message: Args[E]) effects [alloc, block, io, trap, E] {
+    write(Level.trace, message);
+}

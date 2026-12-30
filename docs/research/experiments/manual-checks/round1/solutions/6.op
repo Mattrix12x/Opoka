@@ -1,0 +1,93 @@
+use alloc.boxed.Box;
+use alloc.vec.Vec;
+
+struct Branch {
+    key: i64,
+    left: Option[Box[Branch]],
+    right: Option[Box[Branch]],
+}
+
+struct Tree {
+    root: Option[Box[Branch]],
+}
+
+fn put(place: &mut Option[Box[Branch]], key: i64) effects [alloc, trap] -> bool {
+    match place {
+        Option.some(b) => {
+            if key < b.key {
+                return put(&mut b.left, key);
+            }
+            if key > b.key {
+                return put(&mut b.right, key);
+            }
+            return false;
+        }
+        Option.none => {
+        }
+    }
+    *place = Option.some(Box.new(Branch(key: key, left: Option.none, right: Option.none)));
+    return true;
+}
+
+fn has(place: &Option[Box[Branch]], key: i64) -> bool {
+    match place {
+        Option.some(b) => {
+            if key == b.key {
+                return true;
+            }
+            return has(key < b.key ? &b.left : &b.right, key);
+        }
+        Option.none => {
+            return false;
+        }
+    }
+}
+
+fn deep(place: &Option[Box[Branch]]) -> usize {
+    match place {
+        Option.some(b) => {
+            let left: usize = deep(&b.left);
+            let right: usize = deep(&b.right);
+            return 1 + (left > right ? left : right);
+        }
+        Option.none => {
+            return 0;
+        }
+    }
+}
+
+fn collect(place: &Option[Box[Branch]], out: &mut Vec[i64]) effects [alloc, trap] {
+    match place {
+        Option.some(b) => {
+            collect(&b.left, &mut *out);
+            out.push(b.key);
+            collect(&b.right, &mut *out);
+        }
+        Option.none => {
+        }
+    }
+}
+
+impl Tree {
+    fn new() effects [] -> Tree {
+        return Tree(root: Option.none);
+    }
+
+    fn insert(&mut self, key: i64) effects [alloc, trap] -> bool {
+        return put(&mut self.root, key);
+    }
+
+    fn contains(&self, key: i64) -> bool {
+        return has(&self.root, key);
+    }
+
+    fn depth(&self) -> usize {
+        return deep(&self.root);
+    }
+
+    fn in_order(&self) effects [alloc, trap] -> Vec[i64] {
+        var out: Vec[i64] = Vec.new();
+        collect(&self.root, &mut out);
+        return out;
+    }
+}

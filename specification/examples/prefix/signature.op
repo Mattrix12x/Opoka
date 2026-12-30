@@ -1,0 +1,2 @@
+// next: '*', IDENT, '[' or 'self'
+fn first(items: Span[u16]) fails ParseError effects [io] -> &u16 in

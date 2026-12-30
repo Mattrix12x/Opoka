@@ -1,0 +1,4 @@
+// expect: hint: the parts of a signature come in this order
+fn name(id: u32) -> String effects [alloc] {
+    return lookup(id);
+}

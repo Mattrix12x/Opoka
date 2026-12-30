@@ -1,0 +1,115 @@
+use std.io;
+
+/// `old` was at a position, and `new` is there now. Positions count characters.
+struct Change {
+    at: usize,
+    old: Vec[char],
+    new: Vec[char],
+}
+
+struct Editor {
+    text: Vec[char],
+    past: Vec[Change],
+    future: Vec[Change],
+}
+
+fn swap(text: &mut Vec[char], at: usize, old: usize, new: Span[char]) effects [alloc, trap] {
+    let rest: Vec[char] = text.split_off(at + old);
+    text.truncate(at);
+    text.extend(new.iter().copied());
+    text.extend(rest);
+}
+
+impl Editor {
+    fn change(&mut self, at: usize, count: usize, new: Vec[char]) effects [alloc, trap] -> bool {
+        if at > self.text.len() or count > self.text.len() - at {
+            return false;
+        }
+        let old: Vec[char] = self.text[at..at + count].to_vec();
+        swap(&mut self.text, at, count, new.span());
+        self.past.push(Change(at: at, old: old, new: new));
+        self.future.clear();
+        return true;
+    }
+
+    fn undo(&mut self) effects [alloc, trap] -> bool {
+        let c: Change = self.past.pop() orelse return false;
+        swap(&mut self.text, c.at, c.new.len(), c.old.span());
+        self.future.push(c);
+        return true;
+    }
+
+    fn redo(&mut self) effects [alloc, trap] -> bool {
+        let c: Change = self.future.pop() orelse return false;
+        swap(&mut self.text, c.at, c.old.len(), c.new.span());
+        self.past.push(c);
+        return true;
+    }
+
+    fn shown(&self) effects [alloc, trap] -> String {
+        return self.text.iter().copied().collect();
+    }
+
+    fn replace(&mut self, old: str, new: str) effects [alloc, trap] -> usize {
+        let text: String = self.shown();
+        var count: usize = 0;
+        var rest: str = text.as_str();
+        loop {
+            let (_, after) = rest.split_once(old) orelse break;
+            count += 1;
+            rest = after;
+        }
+        if count > 0 {
+            let all: Vec[char] = text.replace(old, new).chars().collect();
+            let length: usize = self.text.len();
+            let _ = self.change(0, length, all);
+        }
+        return count;
+    }
+}
+
+fn number(text: str) -> usize {
+    return text.parse() catch _ => usize.MAX;
+}
+
+fn main() effects [alloc, io, trap] {
+    let input: String = io.read_text() catch _ => trap("no input");
+    var e: Editor = Editor(text: Vec.new(), past: Vec.new(), future: Vec.new());
+    for line in input.lines() {
+        let (command, rest) = line.split_once(' ') orelse (line, "");
+        match command {
+            "add" => {
+                let end: usize = e.text.len();
+                let _ = e.change(end, 0, rest.chars().collect());
+            }
+            "insert" => {
+                let (at, text) = rest.split_once(' ') orelse (rest, "");
+                if not e.change(number(at), 0, text.chars().collect()) {
+                    io.println("error: position");
+                }
+            }
+            "delete" => {
+                let (at, count) = rest.split_once(' ') orelse (rest, "");
+                if not e.change(number(at), number(count), Vec.new()) {
+                    io.println("error: position");
+                }
+            }
+            "replace" => {
+                let (old, new) = rest.split_once(' ') orelse (rest, "");
+                io.println(f"{e.replace(old, new)}");
+            }
+            "undo" => {
+                if not e.undo() {
+                    io.println("error: nothing to undo");
+                }
+            }
+            "redo" => {
+                if not e.redo() {
+                    io.println("error: nothing to redo");
+                }
+            }
+            "show" => io.println(f"[{e.shown()}]"),
+            _ => {}
+        }
+    }
+}

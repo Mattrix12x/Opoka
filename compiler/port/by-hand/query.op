@@ -1,0 +1,34 @@
+//# keys
+//# calls
+//# query_with_program
+/// Runs `work` on a program made of the library and the modules given.
+pub fn query_with_program[T, F: FnOnce(&Program) effects [alloc, trap] -> T](modules: static Span[Input], build2: &Build, work: F) effects [alloc, trap] -> T {
+return with_program(modules, build2, fn [work] (p: &Program) effects [alloc, trap] -> T {
+p.cx.evaluator.set(Option.some(length));
+return work(p);
+});
+}
+
+//# query_check
+/// What is wrong with the modules that `which` chooses, with their tests.
+pub fn query_check[F: Fn(str) effects [alloc, trap] -> bool](modules: static Span[Input], build2: &Build, which: F) effects [alloc, trap] -> QueryFound {
+let build3: Build = build2.with_tests(true);
+return query_with_program(modules, &build3, fn [which] (p: &Program) effects [alloc, trap] -> QueryFound {
+p.check(fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+own_check(p, fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+constants_check(p, fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+check_frames(p, fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+p.cx.check_cycles(&fn [p, &which] (m: usize) effects [alloc, trap] -> bool { return not p.cx.modules[m].library and which(p.cx.modules[m].path); });
+return QueryFound(problems: types_problems(p), checked: Vec[String].new());
+});
+}
+
+//# use
+opc.types.Input
+opc.types.Program
+opc.types.CxSource
+opc.target.Build
+opc.own.own_check
+opc.types.types_problems
+opc.types.with_program
+opc.interp.length

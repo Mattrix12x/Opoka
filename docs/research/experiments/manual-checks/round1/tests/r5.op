@@ -1,0 +1,8 @@
+@test
+fn hidden_test() {
+    let two: [u32; 2] = [1, 2];
+    let three: [u32; 3] = [4294967295, 4294967295, 4294967295];
+    let none: [u32; 0] = [];
+    assert(average(two.span()) == 1.5 and average(three.span()) == 4294967295.0);
+    assert(average(none.span()) == 0.0);
+}

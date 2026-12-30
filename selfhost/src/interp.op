@@ -1,0 +1,5746 @@
+//! Written by `compiler/port` from `opoka-interp`.
+
+use alloc.btree.BTreeMap;
+use alloc.deque.VecDeque;
+use alloc.map.HashMap;
+use alloc.rc.Rc;
+use alloc.vec.IntoIter;
+use core.cell.Ref;
+use core.cell.RefCell;
+use core.cell.RefMut;
+use core.cmp.Ordering;
+use core.default.make;
+use core.mem;
+use core.range.Range;
+use core.span.Items;
+use core.str.Chars;
+use opc.mir.AtomicOp;
+use opc.mir.Call;
+use opc.mir.Constant;
+use opc.mir.Instance;
+use opc.mir.LayoutLayout;
+use opc.mir.LayoutShape;
+use opc.mir.Layouts;
+use opc.mir.LocalDecl;
+use opc.mir.Mir;
+use opc.mir.MirBlock;
+use opc.mir.MirCallee;
+use opc.mir.MirConvert;
+use opc.mir.MirLocal;
+use opc.mir.MirPlace;
+use opc.mir.MirStmt;
+use opc.mir.MirStmtKind;
+use opc.mir.NoLayout;
+use opc.mir.Operand;
+use opc.mir.Pos;
+use opc.mir.Proj;
+use opc.mir.Rvalue;
+use opc.mir.Term;
+use opc.mir.Trap;
+use opc.mir.describe;
+use opc.mir.int_of;
+use opc.mir.is_object;
+use opc.mir.lower_name_of;
+use opc.mir.ready;
+use opc.mir.table;
+use opc.support;
+use opc.support.Instant;
+use opc.target.Arch;
+use opc.tree.ATTR_NAME;
+use opc.tree.FN_ATTRS;
+use opc.tree.Node;
+use opc.types.Arg;
+use opc.types.BinOp;
+use opc.types.Const;
+use opc.types.Cx;
+use opc.types.CxSource;
+use opc.types.Def;
+use opc.types.DefId;
+use opc.types.DefKind;
+use opc.types.Field;
+use opc.types.HirOp;
+use opc.types.Int;
+use opc.types.Program;
+use opc.types.Res;
+use opc.types.Ty;
+use opc.types.TyKind;
+use opc.types.Types;
+
+@derive(PartialEq, Clone)
+pub enum InterpOutcome {
+    returned,
+    failed,
+    stopped(MachineStop),
+}
+
+pub fn main_of(p: &Program, module2: str) effects [alloc, trap] -> Option[DefId] {
+let m2: usize = (p.cx.modules.iter().position(fn [module2] (m: &CxSource) -> bool {
+return m.path == module2;
+}) orelse return Option.none);
+return p.cx.all().find(fn [p, m2] (d: &DefId) -> bool {
+return (((p.cx.def(*d).module == m2) and (p.cx.def(*d).kind == DefKind.fn_)) and p.cx.def(*d).parent.is_none()) and (p.cx.def(*d).name == "main");
+});
+}
+
+pub fn tests_of(p: &Program, module2: str) effects [alloc, trap] -> Vec[DefId] {
+return marked(p, module2, "test");
+}
+
+pub fn marked(p: &Program, module2: str, attribute2: str) effects [alloc, trap] -> Vec[DefId] {
+let m2: usize = p.cx.modules.iter().position(fn [module2] (m: &CxSource) -> bool {
+return m.path == module2;
+}) orelse {
+return Vec[DefId].new();
+};
+let is_test = fn [p, m2, attribute2] (d: &DefId) -> bool {
+let def = p.cx.def(*d);
+return ((def.module == m2) and (def.kind == DefKind.fn_)) and def.node.list(FN_ATTRS).iter().any(fn [attribute2] (a: &Node) -> bool {
+return a.text(ATTR_NAME) == Option.some(attribute2);
+});
+};
+return p.cx.all().filter(fn [&is_test] (x: &DefId) -> bool {
+return is_test(x);
+}).collect[Vec[DefId]]();
+}
+
+pub struct Ran {
+    pub outcome: InterpOutcome,
+    pub several: bool,
+    pub steps: u64,
+}
+
+pub fn run(p: &Program, function2: DefId, host: &mut dyn Host, fuel: u64, order2: u64) effects [alloc, trap] -> Ran {
+return run_within(p, function2, &mut *host, Limits(fuel: fuel, order: order2, until: Option.none));
+}
+
+@derive(Clone, Copy)
+pub struct Limits {
+    pub fuel: u64,
+    pub order: u64,
+    pub until: Option[Instant],
+}
+
+impl Default for Limits {
+fn default() effects [alloc, trap] -> Limits {
+return Limits(fuel: u64.MAX, order: 0, until: Option.none);
+}
+
+}
+
+pub fn run_within(p: &Program, function2: DefId, host: &mut dyn Host, limits: Limits) effects [alloc, trap] -> Ran {
+let layouts: Layouts = Layouts.new(&*p.cx);
+var m: MachineMachine = MachineMachine.new(p, &layouts, &mut *host);
+let (part, part2, part3): (u64, u64, Option[Instant]) = (limits.fuel, limits.order, limits.until);
+m.fuel = part;
+m.order = part2;
+m.until = part3;
+let i: Instance = Instance.fn_(function2, Vec[Arg].new());
+let started: Result[(), MachineStop] = match p.cx.absolute(TABLE_INTERP_1.span()) {
+Option.some((Res.def(keep), _)) if p.cx.absolute(TABLE_INTERP_2.span()).is_some() => m.keep_arguments(&Instance.fn_(keep, Vec[Arg].new())),
+_ => Result.ok(()),
+};
+var got: Result[(u64, bool), MachineStop];
+match started {
+Result.ok(x) => {
+let _ = x;
+got = m.evaluate(&i);
+}
+Result.err(e) => {
+got = Result.err(e);
+}
+}
+var got2: Result[InterpOutcome, MachineStop];
+match got {
+Result.ok(x2) => {
+let (at2, failed) = x2;
+var result: Result[InterpOutcome, MachineStop];
+label once loop {
+if not failed {
+result = Result.ok(InterpOutcome.returned);
+break once;
+}
+let error2: Ty = (p.cx.sig(function2).ty.fails_ orelse trap("it failed"));
+let error3: Ty = p.cx.types.plain(error2);
+var report2: DefId;
+match p.cx.absolute(TABLE_INTERP_3.span()) {
+Option.some((Res.def(report3), _)) => {
+report2 = report3;
+}
+_ => {
+result = Result.ok(InterpOutcome.failed);
+break once;
+}
+}
+(m.call_with(&Instance.fn_(report2, Vec[Arg].from([Arg.ty(error3)])), at2).get() catch e3 { result = Result.err(e3); break once; });
+result = Result.ok(InterpOutcome.failed);
+break;
+}
+got2 = result;
+}
+Result.err(e2) => {
+got2 = Result.err(e2);
+}
+}
+let done: Result[InterpOutcome, MachineStop] = got2;
+let (several, steps): (bool, u64) = (m.several, m.steps);
+var outcome2: InterpOutcome;
+match done {
+Result.ok(o) => {
+outcome2 = o;
+}
+Result.err(MachineStop.trap_(what, place: place2, about: about2)) => {
+var text2: String = String.format(f"trap: {what}\n  at {place2}\n");
+for x3 in about2.calls.iter().map(fn (c: &String) -> String {
+return String.format(f"  called from {c}\n");
+}) {
+text2.push_str(x3.as_str());
+}
+match &about2.sides {
+Option.some(s) => {
+text2.push_str(String.format(f"  left:  {s.0}\n  right: {s.1}\n").as_str());
+}
+_ => {
+}
+}
+let _ = host.write(2, text2.as_bytes());
+outcome2 = InterpOutcome.stopped(MachineStop.trap_(what: what, place: place2, about: about2));
+}
+Result.err(s2) => {
+outcome2 = InterpOutcome.stopped(s2);
+}
+}
+return Ran(outcome: outcome2, several: several, steps: steps);
+}
+
+static TABLE_INTERP_1: [static str; 3] = ["std", "sys", "keep_arguments"];
+
+static TABLE_INTERP_2: [static str; 3] = ["std", "env", "args"];
+
+static TABLE_INTERP_3: [static str; 3] = ["std", "rt", "report_failure"];
+
+pub const ORDERS: u64 = 64;
+
+pub const ORDER_STEPS: u64 = 50_000_000;
+
+pub fn wrong_order(p: &Program, test: DefId, fuel: u64, orders: u64) effects [alloc, trap] -> Option[(u64, InterpOutcome)] {
+var left: u64 = ORDER_STEPS;
+for order2 in 1_u64..orders {
+let ran: Ran = run(p, test, &mut Nobody(), fuel, order2);
+if ran.outcome != InterpOutcome.returned {
+return Option.some((order2, ran.outcome));
+}
+left = (left.checked_sub(ran.steps) orelse return Option.none);
+}
+return Option.none;
+}
+
+pub struct Nobody {
+}
+
+impl Host for Nobody {
+fn write(&mut self, unused0: i32, bytes2: Span[u8]) effects [alloc, trap] -> i64 {
+return i64.truncate(bytes2.len());
+}
+
+fn read(&mut self, unused0: i32, unused1: usize) effects [alloc, trap] -> Option[Vec[u8]] {
+return Option.some(Vec[u8].new());
+}
+
+}
+
+pub struct Nowhere {
+}
+
+impl Host for Nowhere {
+fn write(&mut self, unused0: i32, unused1: Span[u8]) effects [alloc, trap] -> i64 {
+return -1;
+}
+
+fn read(&mut self, unused0: i32, unused1: usize) effects [alloc, trap] -> Option[Vec[u8]] {
+return Option.none;
+}
+
+}
+
+pub fn length(p: &Program, d: DefId) effects [alloc, trap] -> Result[u64, String] {
+let layouts: Layouts = Layouts.new(&*p.cx);
+var host: Nowhere = Nowhere();
+var m: MachineMachine = MachineMachine.new(p, &layouts, &mut host);
+m.fuel = COMPILE_TIME_FUEL;
+var got: Result[(u64, bool), String];
+match m.evaluate(&Instance.value(d, Vec[Arg].new())) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(interp_explain(&e));
+}
+}
+let at2: u64 = (got.get() catch e2 => return Result.err(e2)).0;
+var got2: Result[u64, MemoryWrong];
+match m.memory().read(at2, 8) {
+Result.ok(x2) => {
+got2 = Result.ok(u64.truncate(x2));
+}
+Result.err(e3) => {
+got2 = Result.err(e3);
+}
+}
+var got3: Result[u64, String];
+match got2 {
+Result.ok(x3) => {
+got3 = Result.ok(x3);
+}
+Result.err(e4) => {
+got3 = Result.err(e4.n0);
+}
+}
+return got3;
+}
+
+pub const COMPILE_TIME_FUEL: u64 = 100_000_000;
+
+pub fn interp_explain(s: &MachineStop) effects [alloc, trap] -> String {
+return match s {
+MachineStop.trap_(what, place: place2, about: _) => String.format(f"it traps: {what} at {place2}"),
+MachineStop.undefined(what: what2, function: function2) => String.format(f"undefined behaviour: {what2} in {function2}"),
+MachineStop.exit(status) => String.format(f"it ends the program with status {status}"),
+MachineStop.fuel => String.from("it takes too many steps"),
+MachineStop.unsupported(message, place: place3) if place3.is_empty() => message.clone(),
+MachineStop.unknown(what: what3, place: place4) => String.format(f"{what3} (at {place4})"),
+MachineStop.stuck(threads) => String.format(f"every thread waits for another one: {threads.join("; ")}"),
+MachineStop.unsupported(message: message2, place: place5) => String.format(f"{message2} (at {place5})"),
+};
+}
+
+@derive(PartialEq, Clone)
+pub enum AddressesOrigin {
+    number,
+    function(Instance),
+    literal(Vec[u8], u64),
+    static_(DefId, u64),
+    passing,
+}
+
+@derive(PartialEq, Clone, Copy)
+pub enum Points {
+    anywhere,
+    to(Ty),
+    many(Ty, u64),
+    running,
+}
+
+pub struct Code {
+    pub name: String,
+    pub number: u32,
+    pub library: bool,
+    pub frame: u64,
+    pub gaps: Rc[Vec[u64]],
+    pub params: Vec[(u64, u64)],
+    pub lends: Vec[Option[Lends]],
+    pub ret: (u64, u64),
+    pub error: Option[(u64, u64)],
+    pub blocks: Vec[CodeBlock],
+}
+
+pub struct CodeBlock {
+    pub stmts: Vec[Do],
+    pub term: CodeEnd,
+    pub places: Vec[Pos],
+}
+
+@derive(Clone, Copy)
+pub enum CodeStep {
+    add(u64),
+    follow(fat: bool, align: u64, raw: bool),
+    element(u64, u64),
+}
+
+@derive(Clone, Copy)
+pub struct Lends {
+    pub exclusive: bool,
+    pub size: u64,
+    pub view: bool,
+}
+
+@derive(Clone)
+pub struct CodeAt {
+    pub offset: u64,
+    pub steps: Vec[CodeStep],
+    pub bits: Option[(u32, u32)],
+}
+
+@derive(PartialEq, Clone, Copy)
+pub enum Num {
+    int(Int),
+    float(u8),
+    raw,
+}
+
+@derive(Clone)
+pub enum Val {
+    const_(u128),
+    at(CodeAt, u64, Num, Valid),
+}
+
+@derive(PartialEq, Clone, Copy)
+pub enum Valid {
+    all,
+    bool,
+    char,
+}
+
+pub enum Do {
+    copy(to: CodeAt, value: Val, size: u64),
+    borrow(to: CodeAt, of: CodeAt, fat: bool, whole: Option[(u64, u64)], lends: Option[Lends]),
+    trust(to: CodeAt, a: Val, size: u64, align: u64, lends: Option[Lends]),
+    binary(to: CodeAt, op: BinOp, a: Val, b: Val, num: Num, checked: Option[Trouble], size: u64),
+    overflowing(op: BinOp, a: Val, b: Val, int: Int, value: CodeAt, overflow: CodeAt),
+    neg(to: CodeAt, a: Val, num: Num, checked: Option[Trouble], size: u64),
+    not_(to: CodeAt, a: Val, num: Num, size: u64),
+    convert(to: CodeAt, how: MirConvert, a: Val, from: Num, into: Num, size: u64),
+    number(to: CodeAt, a: Val, place: String),
+    pointer(to: CodeAt, a: Val),
+    math(to: CodeAt, op: HirOp, a: Val, num: Num, size: u64),
+    new(to: CodeAt, parts: Vec[(u64, u64, Val)], tag: Option[(u64, u128)], null: Option[u64]),
+    bits(to: CodeAt, parts: Vec[(u32, u32, Val)], size: u64),
+    repeat(to: CodeAt, value: Val, size: u64, count: u64),
+    constants(to: CodeAt, from: MemoryAddress, size: u64, count: u64),
+    variant(to: CodeAt, of: CodeAt, tags: Tags),
+    pair(to: CodeAt, a: Val, b: Val, view: Option[(u64, u64)], lends: Option[Lends]),
+    half(to: CodeAt, a: Val, second: bool),
+    size_of(to: CodeAt, a: Val, fixed: Option[u64], align: bool),
+    offset(to: CodeAt, p: Val, n: Val, size: u64),
+    copy_memory(to: Val, from: Val, count: Val, size: u64, align: u64),
+    fill_memory(to: Val, byte: Val, count: Val, size: u64, align: u64),
+    assert_(cond: Val, trouble: Trouble, sides: Option[Box[Sides]]),
+    store(p: Val, v: Val, size: u64),
+    load(to: CodeAt, p: Val, size: u64),
+    atomic_store(p: Val, v: Val, size: u64, order: Val),
+    atomic_load(to: CodeAt, p: Val, size: u64, order: Val),
+    atomic(to: CodeAt, op: AtomicOp, p: Val, v: Val, int: Int, size: u64, order: Val),
+    exchange_if(to: CodeAt, p: Val, a: Val, b: Val, size: u64, success: Val, failure: Val),
+    fence(Val),
+    yield,
+    asm_(String),
+    feature(to: CodeAt, place: String),
+}
+
+@derive(Clone)
+pub enum Tags {
+    tag(u64, Vec[u128]),
+    pointer(u64, u32),
+}
+
+@derive(Clone)
+pub struct Trouble {
+    pub what: String,
+    pub place: String,
+}
+
+pub enum CodeEnd {
+    goto(u32),
+    switch(Val, Vec[(u128, u32)], u32),
+    call(who: Who, args: Vec[(Val, u64)], to: CodeAt, next: Option[u32], fail_: Option[(CodeAt, u32)]),
+    drop(of: CodeAt, what: What, next: u32),
+    return_,
+    fail_,
+    trap_(Trouble, Option[Val]),
+    unreachable,
+}
+
+pub enum What {
+    known(u32),
+    object,
+}
+
+pub enum Who {
+    known(u32),
+    host(String, String),
+    virtual(u32),
+    pointer(Val),
+    callable(Val),
+}
+
+pub ref struct Translate {
+    pub m: &mut MachineMachine,
+    pub mir: Rc[Mir],
+    pub offsets: Vec[u64],
+}
+
+pub type CodeAnswer[ref T] = Result[T, MachineStop];
+
+pub fn translate(m: &mut MachineMachine, mir: Rc[Mir], number2: u32) effects [alloc, trap] -> CodeAnswer[Code] {
+var offsets: Vec[u64] = Vec[u64].new();
+var gaps: Vec[u64] = Vec[u64].new();
+var frame2: u64 = 0_u64;
+let lent2: Vec[bool] = code_lent(&*mir);
+for (l, lent3) in mir.locals.iter().zip(lent2.into_iter()) {
+let layout: Rc[LayoutLayout] = (m.layout(l.ty).get() catch e => return Result.err(e));
+frame2 = frame2.next_multiple_of(layout.align.max(1));
+if lent3 and offsets.last().is_some() and (gaps.last() != Option.some(&frame2.wrapping_sub(GAP_SIZE))) {
+gaps.push(frame2);
+frame2 = (frame2 + GAP_SIZE).next_multiple_of(layout.align.max(1));
+}
+offsets.push(frame2);
+frame2 += layout.size;
+if lent3 {
+gaps.push(frame2);
+frame2 += GAP_SIZE;
+}
+}
+let place2 = fn [&offsets, &mir] (m2: &mut MachineMachine, i: usize) -> Result[(u64, u64), MachineStop] {
+return Result.ok((offsets[i], (m2.layout(mir.locals[i].ty).get() catch e2 => return Result.err(e2)).size));
+};
+let ret: (u64, u64) = (place2(m, 0).get() catch e3 => return Result.err(e3));
+var all2: Result[Vec[(u64, u64)], MachineStop];
+label once loop {
+var list2: Vec[(u64, u64)] = Vec[(u64, u64)].new();
+for x in 1_usize..=mir.params {
+match place2(m, x) {
+Result.ok(v) => {
+list2.push(v);
+}
+Result.err(e4) => {
+all2 = Result.err(e4);
+break once;
+}
+}
+}
+all2 = Result.ok(list2);
+break;
+}
+let params2: Vec[(u64, u64)] = (all2.get() catch e5 => return Result.err(e5));
+var all3: Result[Vec[Option[Lends]], MachineStop];
+label once2 loop {
+var list3: Vec[Option[Lends]] = Vec[Option[Lends]].new();
+for x2 in 1_usize..=mir.params {
+match lending(&*m, mir.locals[x2].ty) {
+Result.ok(v2) => {
+list3.push(v2);
+}
+Result.err(e6) => {
+all3 = Result.err(e6);
+break once2;
+}
+}
+}
+all3 = Result.ok(list3);
+break;
+}
+let lends2: Vec[Option[Lends]] = (all3.get() catch e7 => return Result.err(e7));
+var got: Option[Result[(u64, u64), MachineStop]];
+match mir.error {
+Option.some(x3) => {
+got = Option.some(place2(m, usize.from(x3)));
+}
+Option.none => {
+got = Option.none;
+}
+}
+let error2: Option[(u64, u64)] = (support.option_transpose(got).get() catch e9 => return Result.err(e9));
+var t: Translate = Translate(m: m, mir: mir.clone(), offsets: offsets);
+var blocks: Vec[CodeBlock] = Vec[CodeBlock].new();
+for (i2, b) in mir.blocks.iter().enumerate() {
+let (stmts_, places_): (Vec[Do], Vec[Pos]) = (Vec[Do].new(), Vec[Pos].new());
+var stmts: Vec[Do] = stmts_;
+var places2: Vec[Pos] = places_;
+for (j, s) in b.stmts.iter().enumerate() {
+(t.stmt(&s.kind, s.pos, (i2, j), &mut stmts).get() catch e10 => return Result.err(e10));
+places2.resize(stmts.len(), s.pos);
+}
+let term: CodeEnd = (t.term(&b.term, b.pos, &mut stmts).get() catch e11 => return Result.err(e11));
+places2.resize(stmts.len() + 1, b.pos);
+blocks.push(CodeBlock(stmts: stmts, term: term, places: places2));
+}
+let cx = m.layouts.cx;
+let ours = fn [cx] (p: &Pos) -> bool {
+return cx.modules.get(usize.from(p.module)).is_none_or(fn (m3: &CxSource) -> bool {
+return m3.library;
+});
+};
+var list4: Vec[&Pos] = Vec.new();
+for x4 in blocks.iter() {
+for x5 in &x4.places {
+list4.push(x5);
+}
+}
+let library2: bool = list4.into_iter().all(fn [&ours] (x6: &Pos) -> bool {
+return ours(x6);
+});
+return Result.ok(Code(name: mir.name.clone(), number: number2, library: library2, frame: frame2, gaps: Rc[Vec[u64]].new(gaps), params: params2, lends: lends2, ret: ret, error: error2, blocks: blocks));
+}
+
+pub fn lending(m: &MachineMachine, t: Ty) effects [alloc, trap] -> CodeAnswer[Option[Lends]] {
+let value: (Ty, bool, bool) = match &*m.layouts.cx.types.kind(t) {
+TyKind.ref_(e) => (*e, false, false),
+TyKind.ref_mut(e2) => (*e2, true, false),
+TyKind.span(e3) => (*e3, false, true),
+TyKind.span_mut(e4) => (*e4, true, true),
+TyKind.str => return Result.ok(Option.some(Lends(exclusive: false, size: 1, view: true))),
+_ => return Result.ok(Option.none),
+};
+let (e5, exclusive, view2) = value;
+if exclusive ? m.layouts.is_of_device(e5) : m.layouts.changes_when_shared(e5) {
+return Result.ok(Option.none);
+}
+return Result.ok(Option.some(Lends(exclusive: exclusive, size: (m.layout(e5).get() catch e6 => return Result.err(e6)).size, view: view2)));
+}
+
+pub fn code_lent(mir: &Mir) effects [alloc, trap] -> Vec[bool] {
+var lent2: Vec[bool] = Vec[bool].filled(mir.locals.len(), false);
+var list2: Vec[&MirStmt] = Vec.new();
+for x in mir.blocks.iter() {
+for x2 in &x.stmts {
+list2.push(x2);
+}
+}
+for s in list2.into_iter() {
+match &s.kind {
+MirStmtKind.assign(_, Rvalue.ref_(_, p) | Rvalue.address(p)) => {
+if not p.steps.iter().any(fn (s2: &(Proj, Ty)) -> bool {
+return s2.0 is Proj.deref;
+}) {
+lent2[usize.from(p.local)] = true;
+}
+}
+_ => {
+}
+}
+}
+return lent2;
+}
+
+pub fn num(k2: &TyKind) effects [alloc, trap] -> Num {
+return match k2 {
+TyKind.float(n) => Num.float(*n),
+k3 => int_of(k3).map(fn (x: Int) -> Num {
+return Num.int(x);
+}) orelse Num.raw,
+};
+}
+
+pub type LoansLoan = u32;
+
+pub const ANY: LoansLoan = LoansLoan.MAX;
+
+@derive(Clone, Copy, Default)
+pub struct Way {
+    pub loan: LoansLoan,
+    pub raw: bool,
+}
+
+@derive(Default)
+pub struct Record {
+    pub of: LoansLoan,
+    pub index: u32,
+    pub from: u64,
+    pub to: u64,
+    pub exclusive: bool,
+    pub of_raw: bool,
+    pub held: bool,
+    pub over: bool,
+    pub lost: Vec[(u64, u64)],
+    pub site: Site,
+}
+
+@derive(Default)
+pub struct Lists {
+    pub exclusive: Vec[LoansLoan],
+    pub shared: Vec[LoansLoan],
+}
+
+@derive(Default)
+pub struct LoansLoans {
+    pub all: Vec[Record],
+    pub free: Vec[LoansLoan],
+    pub lists: Vec[Lists],
+    pub site: Site,
+    pub conflict: Option[(static str, Site)],
+    pub limit: usize,
+}
+
+pub const FEW: usize = 64;
+
+pub fn meets(a: (u64, u64), b: (u64, u64)) effects [alloc, trap] -> bool {
+return (a.0 < b.1) and (b.0 < a.1);
+}
+
+pub fn loans_kind(r: &Record) effects [alloc, trap] -> static str {
+return r.exclusive ? "an exclusive borrow" : "a shared borrow";
+}
+
+pub fn add(list2: &mut Vec[(u64, u64)], new_: (u64, u64)) effects [alloc, trap] {
+var new: (u64, u64) = new_;
+list2.retain(fn [&mut new] (x: &(u64, u64)) -> bool {
+let apart2: bool = (x.1 < new.0) or (new.1 < x.0);
+if not apart2 {
+*new = (new.0.min(x.0), new.1.max(x.1));
+}
+return apart2;
+});
+list2.push(new);
+}
+
+pub trait Host {
+fn write(&mut self, fd: i32, bytes2: Span[u8]) effects [alloc, trap] -> i64;
+
+fn read(&mut self, fd: i32, count2: usize) effects [alloc, trap] -> Option[Vec[u8]];
+
+fn system(&mut self, unused0: Request) effects [alloc, trap] -> Result[Reply, u32] {
+return Result.err(NOT_PERMITTED);
+}
+
+}
+
+pub ref enum Request {
+    open(path: Span[u8], flags: u32),
+    close(i32),
+    seek(fd: i32, offset: i64, from: u32),
+    remove_file(Span[u8]),
+    remove_directory(Span[u8]),
+    make_directory(Span[u8]),
+    rename(from: Span[u8], to: Span[u8]),
+    facts(path: Span[u8], follow: bool),
+    names(Span[u8]),
+    variable(Span[u8]),
+    current_directory,
+    arguments,
+    date,
+    random(usize),
+}
+
+pub enum Reply {
+    number(u64),
+    bytes(Vec[u8]),
+    list(Vec[Vec[u8]]),
+    facts(size: u64, mode: u32, modified: (u64, u32)),
+}
+
+pub const NOT_PERMITTED: u32 = 1;
+
+pub const NOT_FOUND: u32 = 2;
+
+pub const CALLS: usize = 8;
+
+@derive(PartialEq, Clone, Default)
+pub struct About {
+    pub sides: Option[(String, String)],
+    pub calls: Vec[String],
+}
+
+@derive(PartialEq, Clone)
+pub enum MachineStop {
+    trap_(what: String, place: String, about: Box[About]),
+    undefined(what: String, function: String),
+    exit(i32),
+    fuel,
+    unsupported(message: String, place: String),
+    unknown(what: String, place: String),
+    stuck(threads: Vec[String]),
+}
+
+pub const MACHINE_DEPTH: usize = 100_000;
+
+pub const FUNCTIONS: u64 = 0x7f00_0000_0000_0000;
+
+pub struct MachineFunction {
+    pub instance: Instance,
+    pub code: Option[Rc[Code]],
+}
+
+pub struct MachineFrame {
+    pub code: Rc[Code],
+    pub base: MemoryAddress,
+    pub block: u32,
+    pub at: usize,
+    pub to: MemoryAddress,
+    pub next: Option[u32],
+    pub fail_: Option[(MemoryAddress, u32)],
+    pub ways: (Way, Way),
+    pub held: Vec[LoansLoan],
+    pub from: Site,
+}
+
+pub ref struct MachineMachine {
+    pub program: &Program,
+    pub layouts: &Layouts,
+    pub host: &mut dyn Host,
+    pub memory: MemoryMemory,
+    pub functions: Vec[MachineFunction],
+    pub numbers: HashMap[Instance, u32],
+    pub literals: HashMap[Vec[u8], MemoryAddress],
+    pub statics: HashMap[DefId, Option[MemoryAddress]],
+    pub constants: HashMap[Instance, Option[MemoryAddress]],
+    pub tables: HashMap[(Ty, Ty), MemoryAddress],
+    pub threads: Vec[Thread],
+    pub now: usize,
+    pub errors: HashMap[usize, MemoryAddress],
+    pub several: bool,
+    pub order: u64,
+    pub dice: Option[Dice],
+    pub news: bool,
+    pub lowest: i64,
+    pub turn: u64,
+    pub slept: u64,
+    pub waits: u64,
+    pub fuel: u64,
+    pub until: Option[Instant],
+    pub steps: u64,
+    pub constant_depth: u32,
+}
+
+pub type MachineAnswer[ref T] = Result[T, MachineStop];
+
+pub fn machine_mask(v: u128, size2: u64) effects [alloc, trap] -> u128 {
+return (size2 >= 16) ? v : (v & ((1 << (8 * size2)) - 1));
+}
+
+pub const MACHINE_FAILED: u128 = u128.from(u64.MAX);
+
+pub fn machine_unknown(v: u128) effects [alloc, trap] -> LoansLoan {
+return is_ours(u64.truncate(v)) ? ANY : 0;
+}
+
+pub fn foreign(name2: str, place2: str) effects [alloc, trap] -> MachineStop {
+return MachineStop.unsupported(message: String.format(f"the interpreter cannot call the foreign function `{name2}`; `--native` runs the program as machine code, which can"), place: String.from(place2));
+}
+
+pub fn to_f64(bits: u128, n: u8) effects [alloc, trap] -> f64 {
+return (n == 32) ? f64.round_from(f32.from_bits(u32.truncate(bits))) : f64.from_bits(u64.truncate(bits));
+}
+
+pub fn from_f64(v: f64, n: u8) effects [alloc, trap] -> u128 {
+return (n == 32) ? u128.from(f32.round_from(v).to_bits()) : u128.from(v.to_bits());
+}
+
+pub enum Next {
+    block(u32),
+    enter(MachineFrame),
+    leave(bool),
+    wait(ThreadsState, u32),
+}
+
+pub enum Fault {
+    stop(MachineStop),
+    wrong(MemoryWrong),
+}
+
+@derive(Default)
+pub struct Allocation {
+    pub generation: u8,
+    pub live: bool,
+    pub align: u64,
+    pub data: Vec[u8],
+    pub state: Vec[u8],
+    pub gaps: Rc[Vec[u64]],
+    pub shadow: RefCell[Option[Shadow]],
+    pub loans: Vec[LoansLoan],
+    pub lent: bool,
+}
+
+@derive(Default)
+pub struct MemoryMemory {
+    pub table: Vec[Allocation],
+    pub free: Vec[u32],
+    pub used: u64,
+    pub order: RefCell[OrderOrder],
+    pub watching: bool,
+    pub race: RefCell[Option[Race]],
+    pub loans: RefCell[LoansLoans],
+}
+
+pub const MOST_MEMORY: u64 = 1 << 30;
+
+pub type MemoryAddress = u64;
+
+pub struct MemoryWrong {
+    pub n0: String,
+}
+
+pub type MemoryAnswer[ref T] = Result[T, MemoryWrong];
+
+pub const EMPTY: u8 = 0;
+
+pub const WRITTEN: u8 = 1;
+
+pub const GAP: u8 = 2;
+
+pub const GAP_SIZE: u64 = 32;
+
+pub const INDEX: u32 = 24;
+
+pub const GENERATIONS: u8 = 1 << 6;
+
+pub const MARK: u64 = 0b01;
+
+pub fn is_ours(a: MemoryAddress) effects [alloc, trap] -> bool {
+return (a >> 62) == MARK;
+}
+
+pub fn memory_start(a: MemoryAddress) effects [alloc, trap] -> MemoryAddress {
+return (a >> 32) << 32;
+}
+
+pub fn unwritten(state: u8) effects [alloc, trap] -> MemoryWrong {
+return MemoryWrong(n0: String.from((state == GAP) ? "an access is outside of the variable that the pointer was made of" : "memory is read that nobody has written"));
+}
+
+pub fn misaligned(address2: MemoryAddress, align: u64) effects [alloc, trap] -> MemoryWrong {
+return MemoryWrong(n0: String.format(f"an address is no multiple of {align}, which the type needs, but {address2 % align} more"));
+}
+
+pub fn fill(state: SpanMut[u8]) effects [alloc, trap] -> MemoryAnswer[()] {
+if state.contains(&GAP) {
+return Result.err(unwritten(GAP));
+}
+state.fill(WRITTEN);
+return Result.ok(());
+}
+
+pub fn calculate(op2: BinOp, a: u128, b: u128, i: Int) effects [alloc, trap] -> (u128, bool) {
+let signed2: bool = i.signed();
+let (x, y): (i128, i128) = (i128.truncate(a), i128.truncate(b));
+var value: (u128, bool);
+match (op2, signed2) {
+(BinOp.add, true) => {
+let (v, o) = x.overflowing_add(y);
+value = (u128.truncate(v), o);
+}
+(BinOp.sub, true) => {
+let (v2, o2) = x.overflowing_sub(y);
+value = (u128.truncate(v2), o2);
+}
+(BinOp.mul, true) => {
+let (v3, o3) = x.overflowing_mul(y);
+value = (u128.truncate(v3), o3);
+}
+(BinOp.div, true) => {
+let (v4, o4) = x.overflowing_div(y);
+value = (u128.truncate(v4), o4);
+}
+(BinOp.rem, true) => {
+let (v5, o5) = x.overflowing_rem(y);
+return (u128.truncate(v5), o5 or ((y == (-1)) and (x == i.min())));
+}
+(BinOp.add, false) => {
+value = a.overflowing_add(b);
+}
+(BinOp.sub, false) => {
+value = a.overflowing_sub(b);
+}
+(BinOp.mul, false) => {
+value = a.overflowing_mul(b);
+}
+(BinOp.div, false) => {
+value = (a / b, false);
+}
+(BinOp.rem, false) => {
+value = (a % b, false);
+}
+(BinOp.and_, _) => {
+value = (a & b, false);
+}
+(BinOp.or_, _) => {
+value = (a | b, false);
+}
+(BinOp.xor, _) => {
+value = (a ^ b, false);
+}
+(BinOp.shl, _) => {
+return (i.wrap(a << (u32.truncate(b) & 127)), false);
+}
+(BinOp.shr, true) => {
+value = (u128.truncate(x >> (u32.truncate(b) & 127)), false);
+}
+(BinOp.shr, false) => {
+value = (a >> (u32.truncate(b) & 127), false);
+}
+_ => {
+trap("internal error: entered unreachable code: {}");
+}
+}
+let (exact2, beyond) = value;
+let v6: u128 = i.wrap(exact2);
+return (v6, beyond or (v6 != exact2));
+}
+
+pub fn number_compare(op2: BinOp, a: u128, b: u128, signed2: bool) effects [alloc, trap] -> bool {
+let order2: Ordering = signed2 ? i128.truncate(a).cmp(&i128.truncate(b)) : a.cmp(&b);
+return number_holds(op2, Option.some(order2));
+}
+
+pub fn number_holds(op2: BinOp, order2: Option[Ordering]) effects [alloc, trap] -> bool {
+return match op2 {
+BinOp.eq => order2 == Option.some(Ordering.equal),
+BinOp.ne => order2 != Option.some(Ordering.equal),
+BinOp.lt => order2 == Option.some(Ordering.less),
+BinOp.le => order2 is Option.some(Ordering.less | Ordering.equal),
+BinOp.gt => order2 == Option.some(Ordering.greater),
+_ => order2 is Option.some(Ordering.greater | Ordering.equal),
+};
+}
+
+pub fn clamp(v: f64, i: Int) effects [alloc, trap] -> u128 {
+if v.is_nan() {
+return 0;
+}
+let v2: f64 = v.trunc();
+return i.signed() ? ((v2 <= f64.round_from(i.min())) ? u128.truncate(i.min()) : ((v2 >= f64.round_from(i.max())) ? i.max() : u128.truncate(i128.saturate(v2)))) : ((v2 <= 0.0) ? 0 : ((v2 >= f64.round_from(i.max())) ? i.max() : u128.saturate(v2)));
+}
+
+@derive(PartialEq, Clone, Default)
+pub struct Clock {
+    pub n0: Vec[u32],
+}
+
+@derive(PartialEq, Clone, Copy, Default)
+pub struct Moment {
+    pub thread: u32,
+    pub time: u32,
+}
+
+@derive(Clone, Default)
+pub struct View {
+    pub known: Clock,
+    pub fenced: Clock,
+    pub fence: u64,
+}
+
+@derive(Default)
+pub struct Knowledge {
+    pub now: View,
+    pub found: View,
+    pub released: View,
+}
+
+@derive(Clone)
+pub struct OrderStored {
+    pub value: u128,
+    pub by: Moment,
+    pub view: View,
+    pub loads: Clock,
+    pub number: u64,
+}
+
+pub struct Atom {
+    pub size: u32,
+    pub loads: Clock,
+    pub stores: Clock,
+    pub values: VecDeque[OrderStored],
+}
+
+pub const ORDER_KEPT: usize = 12;
+
+pub type Site = u64;
+
+@derive(Clone, Copy, Default)
+pub struct OrderCell {
+    pub write: Moment,
+    pub read: Moment,
+    pub written_at: Site,
+    pub read_at: Site,
+}
+
+pub const MANY: u32 = u32.MAX;
+
+pub struct Shadow {
+    pub unit: u32,
+    pub size: u64,
+    pub cells: Vec[OrderCell],
+    pub many: Vec[Clock],
+    pub atoms: BTreeMap[u64, Atom],
+}
+
+@derive(PartialEq, Clone, Copy)
+pub enum OrderOrdering {
+    relaxed,
+    acquire,
+    release,
+    acq_rel,
+    seq_cst,
+}
+
+pub struct Race {
+    pub mine: static str,
+    pub theirs: static str,
+    pub thread: u32,
+    pub site: Option[Site],
+}
+
+@derive(Clone)
+pub struct Dice {
+    pub n0: u64,
+}
+
+pub struct OrderOrder {
+    pub threads: Vec[Knowledge],
+    pub now: usize,
+    pub site: Site,
+    pub fences: View,
+    pub count: u64,
+    pub dice: Option[Dice],
+}
+
+impl Default for OrderOrder {
+fn default() effects [alloc, trap] -> OrderOrder {
+return OrderOrder.new(Option.none);
+}
+
+}
+
+pub type OrderFound[ref T] = Result[T, Race];
+
+@derive(Clone)
+pub struct Sides {
+    pub n0: (Val, Ty),
+    pub n1: (Val, Ty),
+}
+
+pub const LONGEST: usize = 300;
+
+pub fn compared[F1: Fn(DefId) effects [alloc, trap] -> String](mir: &Mir, name2: F1, block: usize, before: usize, cond: &Operand) effects [alloc, trap] -> Option[(&Operand, &Operand)] in mir {
+var p: &MirPlace;
+match cond {
+Operand.copy(p2) | Operand.move(p2) => {
+p = p2;
+}
+_ => {
+return Option.none;
+}
+}
+if not p.steps.is_empty() {
+return Option.none;
+}
+let of = fn [p] (to: &MirPlace) -> bool {
+return (to.local == p.local) and to.steps.is_empty();
+};
+for (i, s) in mir.blocks[block].stmts.span()[0..before].iter().enumerate().rev() {
+match &s.kind {
+MirStmtKind.assign(to2, Rvalue.binary(op2, a, b)) if (of(to2) and (op2 is BinOp.eq | BinOp.ne | BinOp.lt | BinOp.le | BinOp.gt | BinOp.ge)) => {
+return Option.some((a, b));
+}
+MirStmtKind.assign(to3, Rvalue.not_(o) | Rvalue.use_(o)) if of(to3) => {
+return compared(mir, name2, block, i, o);
+}
+MirStmtKind.assign(to4, _) if of(to4) => {
+return Option.none;
+}
+_ => {
+
+}
+}
+}
+var list2: Vec[&Box[Call]] = Vec.new();
+for x in mir.blocks.iter() {
+let value: Option[&Box[Call]] = match &x.term {
+Term.call(c) if ((c.next == Option.some(u32.truncate(block))) and of(&c.dest)) => Option.some(c),
+_ => Option.none,
+};
+match value {
+Option.some(x2) => {
+list2.push(x2);
+}
+Option.none => {
+}
+}
+}
+var calls2 = list2.into_iter();
+let c2 = (calls2.next() orelse return Option.none);
+var f: &DefId;
+match &c2.callee {
+MirCallee.direct(Instance.fn_(f2, _) | Instance.provided(f2, _, _)) => {
+f = f2;
+}
+_ => {
+return Option.none;
+}
+}
+var a2: &Operand;
+var b2: &Operand;
+match (c2.args.span(), calls2.next()) {
+(list3, Option.none) if list3.len() == 2 => {
+let a3 = &list3[0];
+let b3 = &list3[1];
+a2 = a3;
+b2 = b3;
+}
+_ => {
+return Option.none;
+}
+}
+return (name2(*f).as_str() is "eq" | "ne" | "lt" | "le" | "gt" | "ge") ? Option.some((a2, b2)) : Option.none;
+}
+
+pub fn shorten(a: String, b: String) effects [alloc, trap] -> (String, String) {
+let same: usize = a.chars().zip(b.chars()).take_while(fn (p0: &(char, char)) -> bool {
+let (x, y) = p0;
+return x == y;
+}).count();
+let cut = fn [same] (s: String) -> String {
+let skip: usize = ((same > 60) and (s.chars().count() > LONGEST)) ? (same - 40) : 0;
+var t: String = s.chars().skip(skip).take(LONGEST).collect[String]();
+if skip > 0 {
+t.insert(0, '…');
+}
+if s.chars().count() > (skip + LONGEST) {
+t.push('…');
+}
+return t;
+};
+return (cut(a), cut(b));
+}
+
+@derive(Default)
+pub struct Thread {
+    pub stack: Vec[MachineFrame],
+    pub state: ThreadsState,
+    pub result: MemoryAddress,
+    pub asked: bool,
+    pub detached: bool,
+    pub rank: i64,
+    pub new_from: Option[usize],
+}
+
+pub enum ThreadsState {
+    ready,
+    asleep(Sleep),
+    joins(thread: usize, value: MemoryAddress, to: MemoryAddress),
+    ended,
+}
+
+impl Default for ThreadsState {
+    fn default() effects [] -> ThreadsState {
+        return ThreadsState.ready;
+    }
+}
+
+pub struct Sleep {
+    pub at: Option[MemoryAddress],
+    pub until: Option[u64],
+    pub to: MemoryAddress,
+    pub late: (u128, u64, u32),
+    pub number: u64,
+}
+
+pub enum Pause {
+    turn,
+    returned(bool),
+}
+
+pub enum ThreadsCalled {
+    gives(u128, u64),
+    waits(ThreadsState),
+}
+
+pub type ThreadsAnswer[ref T] = Result[T, MachineStop];
+
+pub const TURN: u64 = 2000;
+
+pub const MOST_THREADS: usize = 4096;
+
+pub const THREADS_STEP: u64 = 10;
+
+pub const SECOND: u64 = 1_000_000_000;
+
+pub const AGAIN: u32 = 11;
+
+pub const TIMED_OUT: u32 = 110;
+
+pub const FUTEX_WAIT: u32 = 0;
+
+pub const FUTEX_WAKE: u32 = 1;
+
+pub const FUTEX_PRIVATE: u32 = 128;
+
+pub const PROCESSORS_ONLINE: u32 = 84;
+
+pub const CLOCK_MONOTONIC: u32 = 1;
+
+pub fn wrong(what: str) effects [alloc, trap] -> Fault {
+return Fault.wrong(MemoryWrong(n0: String.from(what)));
+}
+
+impl MachineMachine {
+pub fn origin(&self, a: MemoryAddress) effects [alloc, trap] -> AddressesOrigin {
+if not is_ours(a) {
+return AddressesOrigin.number;
+}
+match self.instance_at(a) {
+Option.some(i) => {
+return AddressesOrigin.function(i.clone());
+}
+_ => {
+}
+}
+let first: u64 = memory_start(a);
+match self.static_at(first) {
+Option.some(d) => {
+return AddressesOrigin.static_(d, a - first);
+}
+_ => {
+}
+}
+return self.literal_at(first).map(fn [a, first] (b: Span[u8]) -> AddressesOrigin {
+return AddressesOrigin.literal(b.to_vec(), a - first);
+}) orelse AddressesOrigin.passing;
+}
+
+pub fn size_of(&self, ty2: Ty) effects [alloc, trap] -> Option[u64] {
+let ty3: Ty = self.layouts.cx.types.plain(ty2);
+return self.layouts.of(ty3).ok().filter(fn [self, ty3] (unused0: &Rc[LayoutLayout]) -> bool {
+return self.layouts.has_addresses(ty3);
+}).map(fn (l: Rc[LayoutLayout]) -> u64 {
+return l.size;
+});
+}
+
+pub fn addresses(&self, at2: MemoryAddress, ty2: Ty) effects [alloc, trap] -> Result[BTreeMap[u64, (MemoryAddress, Points)], MemoryWrong] {
+var found: BTreeMap[u64, (u64, Points)] = BTreeMap[u64, (u64, Points)].new();
+(self.collect(at2, 0, ty2, &mut found).get() catch e => return Result.err(e));
+return Result.ok(found);
+}
+
+pub fn collect(&self, at2: MemoryAddress, offset: u64, ty2: Ty, found: &mut BTreeMap[u64, (MemoryAddress, Points)]) effects [alloc, trap] -> Result[(), MemoryWrong] {
+let types = &self.layouts.cx.types;
+let ty3: Ty = types.plain(ty2);
+if not self.layouts.has_addresses(ty3) {
+return Result.ok(());
+}
+let unknown2 = fn (unused0: NoLayout) -> MemoryWrong {
+return MemoryWrong(n0: String.from("a part of a value has no size that is known"));
+};
+var got: Result[Rc[LayoutLayout], MemoryWrong];
+match self.layouts.of(ty3) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(unknown2(e));
+}
+}
+let l: Rc[LayoutLayout] = (got.get() catch e2 => return Result.err(e2));
+let word2 = fn [self, at2, offset] (k2: u64) -> Result[u64, MemoryWrong] {
+var got2: Result[u64, MemoryWrong];
+match self.memory().read((at2 + offset) + k2, 8) {
+Result.ok(x2) => {
+got2 = Result.ok(u64.truncate(x2));
+}
+Result.err(e3) => {
+got2 = Result.err(e3);
+}
+}
+return got2;
+};
+var parts2: Vec[(u64, Ty)] = Vec[(u64, Ty)].new();
+var variant2 = fn [&mut parts2, self, ty3] (v: u32, offsets: Span[u64]) {
+parts2.extend(offsets.iter().copied().zip(self.layouts.part_types(ty3, v).unwrap_or_default().into_iter()));
+};
+var points: Option[Points];
+match (&*types.kind(ty3), &l.shape) {
+(TyKind.fn_(_) | TyKind.ptr(_) | TyKind.ptr_mut(_), _) if (l.size == 8) => {
+points = Option.some(Points.anywhere);
+}
+(TyKind.ref_(e4), _) if (l.size == 8) => {
+points = Option.some(Points.to(*e4));
+}
+(TyKind.str, _) => {
+points = Option.some(Points.many(types.int(Int.u(8)), (word2(8).get() catch e5 => return Result.err(e5))));
+}
+(TyKind.span(e6), _) => {
+points = Option.some(Points.many(*e6, (word2(8).get() catch e7 => return Result.err(e7))));
+}
+(TyKind.array(e8, Const.value(_)), LayoutShape.array(stride, count: count2)) => {
+parts2.extend((0_u64..(*count2)).map(fn [stride, e8] (i: u64) -> (u64, Ty) {
+return (i * (*stride), *e8);
+}));
+points = Option.none;
+}
+(_, LayoutShape.parts(o)) => {
+variant2(0, o.span());
+points = Option.none;
+}
+(_, LayoutShape.tagged(tag, tags, variants)) => {
+let t: u128 = (self.memory().read(at2 + offset, *tag).get() catch e9 => return Result.err(e9));
+match tags.iter().position(fn [t] (x3: &u128) -> bool {
+return (*x3) == t;
+}) {
+Option.some(v2) => {
+variant2(u32.truncate(v2), variants[v2].span());
+}
+_ => {
+}
+}
+points = Option.none;
+}
+(_, LayoutShape.nullable(payload, parts: o2, pointer)) => {
+if (word2(*pointer).get() catch e10 => return Result.err(e10)) != 0 {
+variant2(*payload, o2.span());
+}
+points = Option.none;
+}
+_ => {
+points = Option.some(Points.running);
+}
+}
+match points {
+Option.some(p) => {
+let _ = found.entry(offset).or_insert(((word2(0).get() catch e11 => return Result.err(e11)), p));
+}
+_ => {
+}
+}
+for (k3, t2) in parts2 {
+(self.collect(at2, offset + k3, t2, found).get() catch e12 => return Result.err(e12));
+}
+return Result.ok(());
+}
+
+pub fn new(program: &Program, layouts: &Layouts, host: &mut dyn Host) effects [alloc, trap] -> MachineMachine in [program, layouts, host, *layouts] {
+return MachineMachine(program: program, layouts: layouts, host: &mut *host, memory: MemoryMemory.default(), functions: Vec[MachineFunction].new(), numbers: HashMap[Instance, u32].new(), literals: HashMap[Vec[u8], u64].new(), statics: HashMap[DefId, Option[u64]].new(), constants: HashMap[Instance, Option[u64]].new(), tables: HashMap[(Ty, Ty), u64].new(), threads: Vec[Thread].new(), now: 0, errors: HashMap[usize, u64].new(), several: false, order: 0, dice: Option.none, news: false, lowest: 0, turn: 0, slept: 0, waits: 0, fuel: u64.MAX, until: Option.none, steps: 0, constant_depth: 0);
+}
+
+pub fn confused(&self, what: str) effects [alloc, trap] -> MachineStop {
+return MachineStop.unsupported(message: String.format(f"the compiler made code that makes no sense: {what}"), place: String.new());
+}
+
+pub fn layout(&self, t: Ty) effects [alloc, trap] -> MachineAnswer[Rc[LayoutLayout]] {
+var got: Result[Rc[LayoutLayout], MachineStop];
+match self.layouts.of(t) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(_) => {
+got = Result.err(MachineStop.unsupported(message: String.format(f"`{self.layouts.cx.show(t)}` has no size that is known, or it is larger than memory"), place: String.new()));
+}
+}
+return got;
+}
+
+pub fn function(&mut self, i: Instance) effects [alloc, trap] -> u32 {
+match self.numbers.get(&i) {
+Option.some(n) => {
+return *n;
+}
+_ => {
+}
+}
+let n2: u32 = u32.truncate(self.functions.len());
+self.functions.push(MachineFunction(instance: i.clone(), code: Option.none));
+let _ = self.numbers.insert(i, n2);
+return n2;
+}
+
+pub fn address_of(&mut self, i: Instance) effects [alloc, trap] -> MemoryAddress {
+return FUNCTIONS + (16 * u64.from(self.function(i)));
+}
+
+pub fn function_at(&self, a: u128) effects [alloc, trap] -> MachineAnswer[u32] {
+let n: u64 = u64.truncate(a).wrapping_sub(FUNCTIONS) / 16;
+if (u64.truncate(a) < FUNCTIONS) or (n >= u64.from(self.functions.len())) {
+return Result.err(self.undefined(String.from("something is called that is not a function")));
+}
+return Result.ok(u32.truncate(n));
+}
+
+pub fn code(&mut self, n: u32) effects [alloc, trap] -> MachineAnswer[Rc[Code]] {
+match &self.functions[usize.from(n)].code {
+Option.some(c) => {
+return Result.ok(c.clone());
+}
+_ => {
+}
+}
+let i: Instance = self.functions[usize.from(n)].instance.clone();
+match &i {
+Instance.fn_(d, _) => {
+if self.layouts.cx.is_foreign(*d) {
+return Result.err(foreign(self.layouts.cx.def(*d).name, ""));
+}
+}
+_ => {
+}
+}
+var got: Result[Mir, MachineStop];
+match ready(self.program, self.layouts, &i) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(MachineStop.unsupported(message: e.message, place: describe(self.layouts.cx, e.pos)));
+}
+}
+let mir: Mir = (got.get() catch e2 => return Result.err(e2));
+let c2: Rc[Code] = Rc[Code].new((translate(self, Rc[Mir].new(mir), n).get() catch e3 => return Result.err(e3)));
+self.functions[usize.from(n)].code = Option.some(c2.clone());
+return Result.ok(c2);
+}
+
+pub fn literal(&mut self, bytes2: Span[u8]) effects [alloc, trap] -> MachineAnswer[u128] {
+var at2: u64;
+match self.literals.get(bytes2) {
+Option.some(a) => {
+at2 = *a;
+}
+Option.none => {
+let a2: u64 = (self.room(u64.from(bytes2.len()), 1).get() catch e => return Result.err(e));
+self.memory.quietly(fn [a2, bytes2] (m: &mut MemoryMemory) {
+match m.bytes_mut(a2, u64.from(bytes2.len())) {
+Result.ok(to) => {
+to.copy_from(bytes2);
+}
+_ => {
+}
+}
+});
+let _ = self.literals.insert(bytes2.to_vec(), a2);
+at2 = a2;
+}
+}
+return Result.ok(u128.from(at2) | (u128.from(bytes2.len()) << 64));
+}
+
+pub fn room(&mut self, size2: u64, align: u64) effects [alloc, trap] -> MachineAnswer[MemoryAddress] {
+let message = fn () -> String {
+return String.format(f"this needs more memory than the {MOST_MEMORY} bytes that the interpreter has");
+};
+var got: Result[u64, MachineStop];
+match self.memory.quietly(fn [size2, align] (m: &mut MemoryMemory) -> Option[u64] {
+return m.allocate(size2, align);
+}) {
+Option.some(x) => {
+got = Result.ok(x);
+}
+Option.none => {
+got = Result.err(MachineStop.unsupported(message: message(), place: String.new()));
+}
+}
+return got;
+}
+
+pub fn frame(&mut self, code: &Code, place2: str) effects [alloc, trap] -> MachineAnswer[MemoryAddress] {
+var got: Result[u64, MachineStop];
+match self.memory.allocate(code.frame, 16) {
+Option.some(x) => {
+got = Result.ok(x);
+}
+Option.none => {
+got = Result.err(MachineStop.trap_(what: String.from("stack exhausted"), place: String.from(place2), about: Box[About].new(About.default())));
+}
+}
+let new: u64 = (got.get() catch e2 => return Result.err(e2));
+self.memory.separate(new, &code.gaps);
+return Result.ok(new);
+}
+
+pub fn static_address(&mut self, d: DefId) effects [alloc, trap] -> MachineAnswer[MemoryAddress] {
+match self.statics.get(&d) {
+Option.some(Option.some(a)) => {
+return Result.ok(*a);
+}
+Option.some(Option.none) => {
+return Result.err(MachineStop.unsupported(message: String.format(f"the value of `{self.layouts.cx.path(d)}` depends on itself"), place: String.new()));
+}
+Option.none => {
+
+}
+}
+let _ = self.statics.insert(d, Option.none);
+let a2: u64 = (self.evaluate(&Instance.value(d, Vec[Arg].new())).get() catch e => return Result.err(e)).0;
+let _ = self.statics.insert(d, Option.some(a2));
+return Result.ok(a2);
+}
+
+pub fn constant(&mut self, i: &Instance) effects [alloc, trap] -> MachineAnswer[MemoryAddress] {
+match self.constants.get(i) {
+Option.some(Option.some(a)) => {
+return Result.ok(*a);
+}
+Option.some(Option.none) => {
+return Result.err(MachineStop.unsupported(message: String.format(f"the value of `{lower_name_of(self.program, i)}` depends on itself"), place: String.new()));
+}
+Option.none => {
+
+}
+}
+let _ = self.constants.insert(i.clone(), Option.none);
+let a2: u64 = (self.evaluate(i).get() catch e => return Result.err(e)).0;
+let _ = self.constants.insert(i.clone(), Option.some(a2));
+return Result.ok(a2);
+}
+
+pub fn memory_bytes(&mut self, a: MemoryAddress, size2: u64) effects [alloc, trap] -> MachineAnswer[Vec[u8]] {
+var got2: Result[Vec[u8], MachineStop];
+match self.memory.quietly(fn [a, size2] (m: &mut MemoryMemory) -> Result[Vec[u8], MemoryWrong] {
+var got: Result[Vec[u8], MemoryWrong];
+match m.raw(a, size2) {
+Result.ok(x) => {
+got = Result.ok(x.to_vec());
+}
+Result.err(e) => {
+got = Result.err(e);
+}
+}
+return got;
+}) {
+Result.ok(x2) => {
+got2 = Result.ok(x2);
+}
+Result.err(e2) => {
+got2 = Result.err(self.undefined(e2.n0));
+}
+}
+return got2;
+}
+
+pub fn memory(&self) effects [alloc, trap] -> &MemoryMemory in self {
+return &self.memory;
+}
+
+pub fn instance_at(&self, a: MemoryAddress) effects [alloc, trap] -> Option[&Instance] in self {
+var got: Option[&Instance];
+match self.function_at(u128.from(a)).ok() {
+Option.some(x) => {
+got = Option.some(&self.functions[usize.from(x)].instance);
+}
+Option.none => {
+got = Option.none;
+}
+}
+return got;
+}
+
+pub fn literal_at(&self, a: MemoryAddress) effects [alloc, trap] -> Option[Span[u8]] in self {
+var found: Option[(&Vec[u8], &u64)] = Option.none;
+label once loop {
+for x in self.literals.iter() {
+let l = &x;
+if (*l.1) == a {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+return found.map(fn (l2: (&Vec[u8], &u64)) -> Span[u8] {
+return l2.0.span();
+});
+}
+
+pub fn static_at(&self, a: MemoryAddress) effects [alloc, trap] -> Option[DefId] {
+var found: Option[(&DefId, &Option[u64])] = Option.none;
+label once loop {
+for x in self.statics.iter() {
+let s = &x;
+if (*s.1) == Option.some(a) {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+return found.map(fn (s2: (&DefId, &Option[u64])) -> DefId {
+return *s2.0;
+});
+}
+
+pub fn table(&mut self, me: Ty, object: Ty) effects [alloc, trap] -> MachineAnswer[MemoryAddress] {
+match self.tables.get(&(me, object)) {
+Option.some(a) => {
+return Result.ok(*a);
+}
+_ => {
+}
+}
+let l: Rc[LayoutLayout] = (self.layout(me).get() catch e => return Result.err(e));
+let (drop, methods) = table(self.layouts, me, object);
+var words: Vec[u64] = Vec[u64].from([drop.map(fn [&mut self] (i: Instance) -> u64 {
+return self.address_of(i);
+}) orelse 0, l.size, l.align]);
+words.extend(methods.into_iter().map(fn [&mut self] (i2: Instance) -> u64 {
+return self.address_of(i2);
+}));
+let a2: u64 = (self.room(8 * u64.from(words.len()), 8).get() catch e2 => return Result.err(e2));
+for (i3, w) in words.into_iter().enumerate() {
+var got: Result[(), MachineStop];
+match self.memory.quietly(fn [a2, i3, w] (m: &mut MemoryMemory) -> Result[(), MemoryWrong] {
+return m.write(a2 + (8 * u64.from(i3)), 8, u128.from(w));
+}) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e3) => {
+got = Result.err(self.undefined(e3.n0));
+}
+}
+(got.get() catch e4 => return Result.err(e4));
+}
+let _ = self.tables.insert((me, object), a2);
+return Result.ok(a2);
+}
+
+pub fn undefined(&self, what: String) effects [alloc, trap] -> MachineStop {
+return MachineStop.undefined(what: what, function: String.new());
+}
+
+pub fn evaluate(&mut self, i: &Instance) effects [alloc, trap] -> MachineAnswer[(MemoryAddress, bool)] {
+let n: u32 = self.function(i.clone());
+let code: Rc[Code] = (self.code(n).get() catch e => return Result.err(e));
+let to: u64 = (self.room(code.ret.1.max(1), 16).get() catch e2 => return Result.err(e2));
+let error2: u64 = (self.room((code.error.map(fn (e3: (u64, u64)) -> u64 {
+return e3.1;
+}) orelse 0).max(1), 16).get() catch e4 => return Result.err(e4));
+let constant2: bool = i is Instance.value(_, _);
+let base: u64 = constant2 ? (self.room(code.frame, 16).get() catch e7 => return Result.err(e7)) : (self.frame(&*code, code.name.as_str()).get() catch e8 => return Result.err(e8));
+if constant2 {
+self.memory.separate(base, &code.gaps);
+}
+self.constant_depth += (constant2 ? 1 : 0);
+let watched: bool = constant2 and self.memory.watch(false);
+let done: Result[bool, MachineStop] = self.go(MachineFrame.new(code, base, to, Option.none, Option.some((error2, 0_u32))));
+self.constant_depth -= (constant2 ? 1 : 0);
+if constant2 {
+let _ = self.memory.watch(watched);
+}
+let failed: bool = (done.get() catch e9 => return Result.err(e9));
+return Result.ok(failed ? (error2, true) : (to, false));
+}
+
+pub fn call_with(&mut self, i: &Instance, word2: MemoryAddress) effects [alloc, trap] -> MachineAnswer[()] {
+let n: u32 = self.function(i.clone());
+let code: Rc[Code] = (self.code(n).get() catch e => return Result.err(e));
+let to: u64 = (self.room(16, 16).get() catch e2 => return Result.err(e2));
+let base: u64 = (self.frame(&*code, code.name.as_str()).get() catch e3 => return Result.err(e3));
+var got: Result[(), MachineStop];
+match self.memory.write(base + code.params[0].0, 8, u128.from(word2)) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e4) => {
+got = Result.err(self.undefined(e4.n0));
+}
+}
+(got.get() catch e5 => return Result.err(e5));
+var got2: Result[(), MachineStop];
+match self.go(MachineFrame.new(code, base, to, Option.none, Option.none)) {
+Result.ok(_) => {
+got2 = Result.ok(());
+}
+Result.err(e6) => {
+got2 = Result.err(e6);
+}
+}
+return got2;
+}
+
+pub fn call_with_numbers(&mut self, i: &Instance, numbers2: Span[u128]) effects [alloc, trap] -> MachineAnswer[()] {
+let n: u32 = self.function(i.clone());
+let code: Rc[Code] = (self.code(n).get() catch e => return Result.err(e));
+let to: u64 = (self.room(16, 16).get() catch e2 => return Result.err(e2));
+let base: u64 = (self.frame(&*code, code.name.as_str()).get() catch e3 => return Result.err(e3));
+for ((at2, size2), v) in code.params.iter().zip(numbers2.iter()) {
+var got: Result[(), MachineStop];
+match self.memory.write(base + (*at2), *size2, *v) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e4) => {
+got = Result.err(self.undefined(e4.n0));
+}
+}
+(got.get() catch e5 => return Result.err(e5));
+}
+var got2: Result[(), MachineStop];
+match self.go(MachineFrame.new(code, base, to, Option.none, Option.none)) {
+Result.ok(_) => {
+got2 = Result.ok(());
+}
+Result.err(e6) => {
+got2 = Result.err(e6);
+}
+}
+return got2;
+}
+
+pub fn run(&mut self, t: &mut Thread) effects [alloc, trap] -> MachineAnswer[Pause] {
+var frame2: MachineFrame = (t.stack.pop() orelse trap("a thread has a function that runs until it ends"));
+loop {
+let code: Rc[Code] = frame2.code.clone();
+let block = &code.blocks[usize.from(frame2.block)];
+let several: bool = (self.threads.len() > 1) and (self.constant_depth == 0);
+if frame2.at == 0 {
+let spent: u64 = u64.from(block.stmts.len()) + 1;
+self.steps += spent;
+if self.fuel < spent {
+return Result.err(MachineStop.fuel);
+}
+self.fuel -= spent;
+if self.memory.loans.get_mut().is_full() {
+var list2: Vec[&MachineFrame] = Vec.new();
+for x in self.threads.iter() {
+for x2 in &x.stack {
+list2.push(x2);
+}
+}
+let frames = t.stack.iter().chain([&frame2].into_iter()).chain(list2.into_iter());
+var list3: Vec[u32] = Vec.new();
+for x3 in frames {
+for x4 in [x3.ways.0.loan, x3.ways.1.loan] {
+list3.push(x4);
+}
+}
+let others: Vec[u32] = list3;
+self.memory.sweep(others);
+}
+if ((self.steps & 0xf_ffff) < spent) and self.until.is_some_and(fn (t2: Instant) -> bool {
+return Instant.now() > t2;
+}) {
+return Result.err(MachineStop.fuel);
+}
+if several {
+if self.turn == 0 {
+t.stack.push(frame2);
+return Result.ok(Pause.turn);
+}
+self.turn = self.turn.saturating_sub(spent);
+}
+}
+loop {
+match block.stmts.get(frame2.at) {
+Option.some(s) => {
+if several {
+if s.is_shared() and self.gives_way(t) {
+t.stack.push(frame2);
+return Result.ok(Pause.turn);
+}
+self.memory.at(frame2.origin());
+}
+self.memory.loans.get_mut().site = frame2.origin();
+match self.step(s, frame2.base) {
+Result.ok(()) => {
+
+}
+Result.err(f) => {
+return Result.err(self.stopped(f, &frame2, t.stack.span()));
+}
+}
+frame2.at += 1;
+}
+_ => {
+break;
+}
+}
+}
+if several {
+if (block.term is CodeEnd.call(who: Who.host(_, _), ..)) and self.gives_way(t) {
+t.stack.push(frame2);
+return Result.ok(Pause.turn);
+}
+self.memory.at(frame2.origin());
+}
+self.memory.loans.get_mut().site = frame2.origin();
+let done: Next = match self.finish(&block.term, &frame2) {
+Result.ok(d) => d,
+Result.err(f2) => return Result.err(self.stopped(f2, &frame2, t.stack.span())),
+};
+match done {
+Next.block(b) => {
+let (part, part2): (u32, usize) = (b, 0_usize);
+frame2.block = part;
+frame2.at = part2;
+}
+Next.wait(state, b2) => {
+let (part3, part4): (u32, usize) = (b2, 0_usize);
+frame2.block = part3;
+frame2.at = part4;
+t.state = state;
+t.stack.push(frame2);
+return Result.ok(Pause.turn);
+}
+Next.enter(f_) => {
+var f3: MachineFrame = f_;
+f3.from = frame2.origin();
+if t.stack.len() >= MACHINE_DEPTH {
+return Result.err(MachineStop.trap_(what: String.from("stack exhausted"), place: code.name.clone(), about: Box[About].new(About.default())));
+}
+t.stack.push(core.mem.replace(&mut frame2, f3));
+}
+Next.leave(failed) => {
+let from: Option[(u64, u64)] = failed ? code.error : Option.some(code.ret);
+let to: Option[u64] = failed ? frame2.fail_.map(fn (f5: (u64, u32)) -> u64 {
+return f5.0;
+}) : Option.some(frame2.to);
+self.memory.loans.get_mut().end(frame2.held.span());
+let way: Way = failed ? frame2.ways.1 : frame2.ways.0;
+var moved2: Result[(), MemoryWrong];
+match (from, to) {
+(Option.some((at2, size2)), Option.some(to2)) => {
+var got: Result[(), MemoryWrong];
+match self.memory.used(to2, size2, way, true) {
+Result.ok(x5) => {
+let _ = x5;
+got = self.memory.copy(to2, frame2.base + at2, size2);
+}
+Result.err(e) => {
+got = Result.err(e);
+}
+}
+var got2: Result[(), MemoryWrong];
+match got {
+Result.ok(x6) => {
+let _ = x6;
+got2 = self.memory.release(frame2.base);
+}
+Result.err(e2) => {
+got2 = Result.err(e2);
+}
+}
+moved2 = got2;
+}
+_ => {
+moved2 = Result.err(MemoryWrong(n0: String.from("a function fails and nothing expects it")));
+}
+}
+var got3: Result[(), MachineStop];
+match moved2 {
+Result.ok(x7) => {
+got3 = Result.ok(x7);
+}
+Result.err(e3) => {
+got3 = Result.err(self.stopped(Fault.wrong(e3), &frame2, t.stack.span()));
+}
+}
+(got3.get() catch e4 => return Result.err(e4));
+let (next, fail_): (Option[u32], Option[(u64, u32)]) = (frame2.next, frame2.fail_);
+let caller: MachineFrame = t.stack.pop() orelse {
+return Result.ok(Pause.returned(failed));
+};
+frame2 = caller;
+match failed ? fail_.map(fn (f6: (u64, u32)) -> u32 {
+return f6.1;
+}) : next {
+Option.some(b3) => {
+let (part5, part6): (u32, usize) = (b3, 0_usize);
+frame2.block = part5;
+frame2.at = part6;
+}
+Option.none => {
+return Result.err(self.stopped(Fault.wrong(MemoryWrong(n0: String.from("a function returns that must not"))), &frame2, t.stack.span()));
+}
+}
+}
+}
+}
+}
+
+pub fn stopped(&self, f: Fault, frame2: &MachineFrame, stack: Span[MachineFrame]) effects [alloc, trap] -> MachineStop {
+match f {
+Fault.stop(MachineStop.trap_(what, place: place2, about: about_)) => {
+var about2: Box[About] = about_;
+var calls2 = stack.iter().rev().filter(fn (f2: & &MachineFrame) -> bool {
+return not f2.code.library;
+});
+about2.calls = Vec[String].new();
+loop {
+var done: bool = false;
+if about2.calls.len() < CALLS {
+match calls2.next() {
+Option.some(f3) => {
+done = true;
+about2.calls.push(self.place(f3.site()));
+}
+_ => {
+}
+}
+}
+if not done {
+break;
+}
+}
+if calls2.next().is_some() {
+about2.calls.push(String.from(".."));
+}
+return MachineStop.trap_(what: what, place: place2, about: about2);
+}
+Fault.stop(s) => {
+return s;
+}
+Fault.wrong(w) => {
+var function2: String = self.place(frame2.site());
+if frame2.origin() != frame2.site() {
+function2.push_str(String.format(f"\n  called from {self.place(frame2.origin())}").as_str());
+}
+match self.memory.race() {
+Option.some(r) => {
+let other: String = (r.thread == 0) ? String.from("the first thread") : String.format(f"thread {r.thread}");
+let value: String = match r.site.filter(fn (s2: &u64) -> bool {
+return (*s2) != 0;
+}) {
+Option.some(s3) => String.format(f"\n  and {other} in {self.place(s3)}"),
+Option.none => String.format(f"\n  and {other}"),
+};
+function2.push_str(value.as_str());
+}
+_ => {
+}
+}
+match self.memory.loans.borrow_mut().conflict.take() {
+Option.some((what2, s4)) => {
+function2.push_str(String.format(f"\n  and {what2} in {self.place(s4)}").as_str());
+}
+_ => {
+}
+}
+return MachineStop.undefined(what: w.n0, function: function2);
+}
+}
+}
+
+pub fn place(&self, s: Site) effects [alloc, trap] -> String {
+let (number2, block, at2): (usize, u64, u64) = (usize.truncate(s >> 40), (s >> 20) & 0xf_ffff_u64, s & 0xf_ffff_u64);
+var code: &Rc[Code];
+match self.functions.get(number2) {
+Option.some(MachineFunction(code: Option.some(code2), ..)) => {
+code = code2;
+}
+_ => {
+return String.from("the beginning");
+}
+}
+var got: Option[&Pos];
+match code.blocks.get(usize.truncate(block)) {
+Option.some(x) => {
+got = x.places.get(usize.truncate(at2));
+}
+Option.none => {
+got = Option.none;
+}
+}
+let pos = got;
+let shown2: String = pos.map(fn [self] (p: &Pos) -> String {
+return describe(self.layouts.cx, *p);
+}).unwrap_or_default();
+return String.format(f"`{code.name}` at {shown2}");
+}
+
+pub fn find(&self, at2: &CodeAt, base: MemoryAddress) effects [alloc, trap] -> Result[(MemoryAddress, u64, Way), Fault] {
+var a: u64 = base + at2.offset;
+var extra: u64 = 0;
+var way: Way = Way.default();
+for s in &at2.steps {
+match s {
+CodeStep.add(n) => {
+a = a.wrapping_add(*n);
+}
+CodeStep.follow(fat, align, raw) => {
+(self.memory.used(a, (*fat) ? 16 : 8, way, false).get() catch e => return Result.err(Fault.from_memory_wrong(e)));
+way = Way(loan: self.memory.loan_at(a), raw: *raw);
+if *fat {
+extra = u64.truncate((self.memory.read(a + 8, 8).get() catch e2 => return Result.err(Fault.from_memory_wrong(e2))));
+}
+a = u64.truncate((self.memory.read(a, 8).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3))));
+if not (a % (*align) == 0) {
+return Result.err(Fault.wrong(misaligned(a, *align)));
+}
+}
+CodeStep.element(index, stride) => {
+let i: u64 = u64.truncate((self.memory.read(base + (*index), 8).get() catch e4 => return Result.err(Fault.from_memory_wrong(e4))));
+a = a.wrapping_add(i.wrapping_mul(*stride));
+}
+}
+}
+return Result.ok((a, extra, way));
+}
+
+pub fn loan_of(&self, v: &Val, base: MemoryAddress) effects [alloc, trap] -> Result[LoansLoan, Fault] {
+let value: u32 = match v {
+Val.const_(_) => 0,
+Val.at(at2, _, _, _) => self.memory.loan_at((self.find(at2, base).get() catch e => return Result.err(e)).0),
+};
+return Result.ok(value);
+}
+
+pub fn way_of(&self, v: &Val, base: MemoryAddress) effects [alloc, trap] -> Result[Way, Fault] {
+return Result.ok(Way(loan: (self.loan_of(v, base).get() catch e => return Result.err(e)), raw: true));
+}
+
+pub fn lend(&mut self, lends2: &Option[Lends], v: u128, held: bool, of: LoansLoan) effects [alloc, trap] -> LoansLoan {
+var l: &Lends;
+match lends2 {
+Option.some(l2) => {
+l = l2;
+}
+_ => {
+return of;
+}
+}
+let size2: u64 = l.view ? u64.truncate(v >> 64).saturating_mul(l.size) : l.size;
+return self.memory.lend(u64.truncate(v), size2, l.exclusive, held, of);
+}
+
+pub fn get(&self, v: &Val, base: MemoryAddress) effects [alloc, trap] -> Result[u128, Fault] {
+match v {
+Val.const_(v2) => {
+return Result.ok(*v2);
+}
+Val.at(at2, size2, num2, valid) => {
+let (a, _, way): (u64, u64, Way) = (self.find(at2, base).get() catch e => return Result.err(e));
+if at2.bits.is_none() and ((*size2) > 16) {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.from("a large value is used as a number"))));
+}
+(self.memory.used(a, *size2, way, false).get() catch e2 => return Result.err(Fault.from_memory_wrong(e2)));
+let v3: u128 = match at2.bits {
+Option.some((first, width)) => (self.read_bits(a, first, width, *num2).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3))),
+Option.none => (self.memory.read(a, *size2).get() catch e4 => return Result.err(Fault.from_memory_wrong(e4))),
+};
+return match valid {
+Valid.bool if (v3 > 1) => Result.err(Fault.wrong(MemoryWrong(n0: String.format(f"a `bool` is {v3}, and not 0 or 1")))),
+Valid.char if ((v3 > 0x10ffff) or (0xd800_u128..0xe000).contains(&v3)) => Result.err(Fault.wrong(MemoryWrong(n0: String.format(f"a `char` is 0x{v3:x}, which is no character")))),
+_ => Result.ok(v3),
+};
+}
+}
+}
+
+pub fn number(&self, v: &Val, base: MemoryAddress, num2: Num) effects [alloc, trap] -> Result[u128, Fault] {
+let bits: u128 = (self.get(v, base).get() catch e => return Result.err(e));
+let value: u128 = match num2 {
+Num.int(i2) => i2.wrap(bits),
+_ => bits,
+};
+return Result.ok(value);
+}
+
+pub fn read_bits(&self, a: MemoryAddress, first: u32, width: u32, num2: Num) effects [alloc, trap] -> Result[u128, MemoryWrong] {
+let (from, to): (u32, u32) = (first / 8_u32, (first + width).div_ceil(8));
+let raw: u128 = (self.memory.read(a + u64.from(from), u64.from(to - from)).get() catch e => return Result.err(e)) >> (first % 8);
+let v: u128 = (width >= 128) ? raw : (raw & ((1 << width) - 1));
+let value: u128 = match num2 {
+Num.int(i2) => i2.wrap(v),
+_ => v,
+};
+return Result.ok(value);
+}
+
+pub fn write_bits(&mut self, a: MemoryAddress, first: u32, width: u32, v: u128) effects [alloc, trap] -> Result[(), MemoryWrong] {
+let (from, to): (u32, u32) = (first / 8_u32, (first + width).div_ceil(8));
+let (at2, size2): (u64, u64) = (a + u64.from(from), u64.from(to - from));
+let all2: u128 = (width >= 128) ? u128.MAX : ((1 << width) - 1);
+let old: u128 = (self.memory.read(at2, size2).get() catch e => return Result.err(e));
+return self.memory.write(at2, size2, (old & (~(all2 << (first % 8)))) | ((v & all2) << (first % 8)));
+}
+
+pub fn put(&mut self, to: &CodeAt, base: MemoryAddress, size2: u64, v: u128) effects [alloc, trap] -> Result[(), Fault] {
+let (a, _, way): (u64, u64, Way) = (self.find(to, base).get() catch e => return Result.err(e));
+(self.memory.used(a, size2, way, true).get() catch e2 => return Result.err(Fault.from_memory_wrong(e2)));
+match to.bits {
+Option.some((first, width)) => {
+return Result.ok((self.write_bits(a, first, width, v).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3))));
+}
+_ => {
+}
+}
+return Result.ok((self.memory.write(a, size2, machine_mask(v, size2)).get() catch e4 => return Result.err(Fault.from_memory_wrong(e4))));
+}
+
+pub fn put_pointer(&mut self, to: &CodeAt, base: MemoryAddress, size2: u64, v: u128, loan: LoansLoan) effects [alloc, trap] -> Result[(), Fault] {
+(self.put(to, base, size2, v).get() catch e => return Result.err(e));
+if loan != 0 {
+let at2: u64 = (self.find(to, base).get() catch e2 => return Result.err(e2)).0;
+self.memory.made_through(at2, loan);
+}
+return Result.ok(());
+}
+
+pub fn store(&mut self, to: MemoryAddress, way: Way, size2: u64, v: &Val, base: MemoryAddress) effects [alloc, trap] -> Result[(), Fault] {
+match v {
+Val.const_(v2) => {
+(self.memory.used(to, size2, way, true).get() catch e => return Result.err(Fault.from_memory_wrong(e)));
+return Result.ok((self.memory.write(to, size2.min(16), *v2).get() catch e2 => return Result.err(Fault.from_memory_wrong(e2))));
+}
+Val.at(at2, _, num2, _) => {
+let (from, _, there): (u64, u64, Way) = (self.find(at2, base).get() catch e3 => return Result.err(e3));
+(self.memory.used(from, size2, there, false).get() catch e4 => return Result.err(Fault.from_memory_wrong(e4)));
+(self.memory.used(to, size2, way, true).get() catch e5 => return Result.err(Fault.from_memory_wrong(e5)));
+match at2.bits {
+Option.some((first, width)) => {
+let v3: u128 = (self.read_bits(from, first, width, *num2).get() catch e6 => return Result.err(Fault.from_memory_wrong(e6)));
+return Result.ok((self.memory.write(to, size2, v3).get() catch e7 => return Result.err(Fault.from_memory_wrong(e7))));
+}
+_ => {
+}
+}
+return Result.ok((self.memory.copy(to, from, size2).get() catch e8 => return Result.err(Fault.from_memory_wrong(e8))));
+}
+}
+}
+
+pub fn step(&mut self, s: &Do, base: MemoryAddress) effects [alloc, trap] -> Result[(), Fault] {
+match s {
+Do.copy(to, value, size: size2) => {
+if to.bits.is_some() {
+let v: u128 = (self.get(value, base).get() catch e => return Result.err(e));
+return self.put(to, base, *size2, v);
+}
+let (a, _, way): (u64, u64, Way) = (self.find(to, base).get() catch e2 => return Result.err(e2));
+return self.store(a, way, *size2, value, base);
+}
+Do.borrow(to: to2, of, fat, whole, lends: lends2) => {
+let (a2, extra, way2): (u64, u64, Way) = (self.find(of, base).get() catch e3 => return Result.err(e3));
+match whole {
+Option.some((size3, align)) => {
+(self.memory.borrowed(a2, *size3, *align).get() catch e4 => return Result.err(Fault.from_memory_wrong(e4)));
+}
+_ => {
+}
+}
+let v2: u128 = (*fat) ? (u128.from(a2) | (u128.from(extra) << 64)) : u128.from(a2);
+let loan: u32 = self.lend(lends2, v2, false, way2.loan);
+return self.put_pointer(to2, base, (*fat) ? 16 : 8, v2, loan);
+}
+Do.trust(to: to3, a: a3, size: size4, align: align2, lends: lends3) => {
+let v3: u128 = (self.get(a3, base).get() catch e5 => return Result.err(e5));
+if u64.truncate(v3) == 0 {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.from("a null pointer becomes a borrow"))));
+}
+(self.memory.borrowed(u64.truncate(v3), *size4, *align2).get() catch e6 => return Result.err(Fault.from_memory_wrong(e6)));
+let of2: u32 = (self.loan_of(a3, base).get() catch e7 => return Result.err(e7));
+let loan2: u32 = self.lend(lends3, v3, false, of2);
+return self.put_pointer(to3, base, 8, v3, loan2);
+}
+Do.binary(to: to4, op: op2, a: a4, b, num: num2, checked, size: size5) => {
+let (x, y): (u128, u128) = ((self.number(a4, base, *num2).get() catch e8 => return Result.err(e8)), (self.number(b, base, *num2).get() catch e9 => return Result.err(e9)));
+var v4: u128;
+match num2 {
+Num.float(n) => {
+v4 = self.floats(*op2, x, y, *n);
+}
+Num.int(i2) if (op2 is BinOp.eq | BinOp.ne | BinOp.lt | BinOp.le | BinOp.gt | BinOp.ge) => {
+v4 = (number_compare(*op2, x, y, i2.signed()) ? 1 : 0);
+}
+Num.int(i3) => {
+if (op2 is BinOp.div | BinOp.rem) and (y == 0) {
+var got: Result[Trouble, MemoryWrong];
+match checked.clone() {
+Option.some(x2) => {
+got = Result.ok(x2);
+}
+Option.none => {
+got = Result.err(MemoryWrong(n0: String.from("a division by zero that was not checked")));
+}
+}
+let t: Trouble = (got.get() catch e11 => return Result.err(Fault.from_memory_wrong(e11)));
+return Result.err(Fault.stop(MachineStop.trap_(what: String.from("division by zero"), place: t.place, about: Box[About].new(About.default()))));
+}
+match (op2, checked) {
+(BinOp.shl | BinOp.shr, Option.some(t2)) => {
+if y >= u128.from(i3.bits()) {
+return Result.err(Fault.stop(MachineStop.trap_(what: String.from("shift by more than the width allows"), place: t2.place.clone(), about: Box[About].new(About.default()))));
+}
+}
+_ => {
+}
+}
+let (v5, over) = calculate(*op2, x, y, *i3);
+match (over, checked) {
+(true, Option.some(t3)) => {
+return Result.err(t3.stop());
+}
+_ => {
+}
+}
+v4 = v5;
+}
+Num.raw => {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.from("arithmetic on something that is not a number"))));
+}
+}
+return self.put(to4, base, *size5, v4);
+}
+Do.overflowing(op: op3, a: a5, b: b2, int, value: value2, overflow) => {
+let (x3, y2): (u128, u128) = ((self.number(a5, base, Num.int(*int)).get() catch e12 => return Result.err(e12)), (self.number(b2, base, Num.int(*int)).get() catch e13 => return Result.err(e13)));
+let (v6, over2) = calculate(*op3, x3, y2, *int);
+(self.put(value2, base, int.size(), v6).get() catch e14 => return Result.err(e14));
+return self.put(overflow, base, 1, (over2 ? 1 : 0));
+}
+Do.neg(to: to5, a: a6, num: num3, checked: checked2, size: size6) => {
+let x4: u128 = (self.number(a6, base, *num3).get() catch e15 => return Result.err(e15));
+var v7: u128;
+match num3 {
+Num.float(32) => {
+v7 = x4 ^ (1 << 31);
+}
+Num.float(_) => {
+v7 = x4 ^ (1 << 63);
+}
+Num.int(i4) => {
+let (v8, over3) = calculate(BinOp.sub, 0, x4, *i4);
+match (over3, checked2) {
+(true, Option.some(t4)) => {
+return Result.err(t4.stop());
+}
+_ => {
+}
+}
+v7 = v8;
+}
+Num.raw => {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.from("arithmetic on something that is not a number"))));
+}
+}
+return self.put(to5, base, *size6, v7);
+}
+Do.not_(to: to6, a: a7, num: num4, size: size7) => {
+let x5: u128 = (self.number(a7, base, *num4).get() catch e16 => return Result.err(e16));
+var v9: u128;
+match num4 {
+Num.int(i5) => {
+v9 = i5.wrap(~x5);
+}
+_ => {
+v9 = x5 ^ 1;
+}
+}
+return self.put(to6, base, *size7, v9);
+}
+Do.number(to: to7, a: a8, place: place2) => {
+let x6: u128 = (self.number(a8, base, Num.raw).get() catch e17 => return Result.err(e17));
+if (self.constant_depth > 0) and is_ours(u64.truncate(x6)) {
+return Result.err(Fault.stop(MachineStop.unknown(what: String.from("it depends on where the program will be in memory"), place: place2.clone())));
+}
+return self.put_pointer(to7, base, 8, x6, ANY);
+}
+Do.pointer(to: to8, a: a9) => {
+let x7: u128 = (self.get(a9, base).get() catch e18 => return Result.err(e18));
+return self.put_pointer(to8, base, 8, x7, ANY);
+}
+Do.convert(to: to9, how, a: a10, from, into, size: size8) => {
+if (*how) == MirConvert.bits {
+let (t5, _, way3): (u64, u64, Way) = (self.find(to9, base).get() catch e19 => return Result.err(e19));
+return self.store(t5, way3, *size8, a10, base);
+}
+let x8: u128 = (self.number(a10, base, *from).get() catch e20 => return Result.err(e20));
+var v10: u128;
+match (how, from, into) {
+(MirConvert.int, _, Num.int(i6)) => {
+v10 = i6.wrap(x8);
+}
+(MirConvert.int_to_float, Num.int(i7), Num.float(n2)) => {
+v10 = match (n2, i7.signed()) {
+(32, true) => u128.from(f32.round_from(i128.truncate(x8)).to_bits()),
+(32, false) => u128.from(f32.round_from(x8).to_bits()),
+(_, true) => u128.from(f64.round_from(i128.truncate(x8)).to_bits()),
+(_, false) => u128.from(f64.round_from(x8).to_bits()),
+};
+}
+(MirConvert.float, Num.float(a11), Num.float(b3)) => {
+v10 = match (a11, b3) {
+(32, 64) => u128.from(f64.round_from(f32.from_bits(u32.truncate(x8))).to_bits()),
+(64, 32) => u128.from(f32.round_from(f64.from_bits(u64.truncate(x8))).to_bits()),
+_ => x8,
+};
+}
+(MirConvert.float_to_int, Num.float(n3), Num.int(i8)) => {
+v10 = clamp(to_f64(x8, *n3), *i8);
+}
+_ => {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.from("a conversion that does not exist"))));
+}
+}
+return self.put(to9, base, *size8, v10);
+}
+Do.math(to: to10, op: op4, a: a12, num: num5, size: size9) => {
+let x9: u128 = (self.number(a12, base, *num5).get() catch e21 => return Result.err(e21));
+var v11: u128;
+match num5 {
+Num.float(n4) => {
+let f: f64 = to_f64(x9, *n4);
+let v12: f64 = match op4 {
+HirOp.abs => f.abs(),
+HirOp.sqrt if ((*n4) == 32) => return self.put(to10, base, *size9, u128.from(f32.from_bits(u32.truncate(x9)).sqrt().to_bits())),
+HirOp.sqrt => f.sqrt(),
+HirOp.floor => f.floor(),
+HirOp.ceil => f.ceil(),
+HirOp.round => f.round(),
+_ => f.trunc(),
+};
+v11 = from_f64(v12, *n4);
+}
+Num.int(i9) => {
+let bits: u128 = (i9.bits() == 128) ? x9 : (x9 & ((1 << i9.bits()) - 1));
+v11 = match op4 {
+HirOp.count_ones => u128.from(bits.count_ones()),
+HirOp.leading_zeros => u128.from(bits.leading_zeros() - (128 - i9.bits())),
+_ => u128.from(bits.trailing_zeros().min(i9.bits())),
+};
+}
+Num.raw => {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.from("arithmetic on something that is not a number"))));
+}
+}
+return self.put(to10, base, *size9, v11);
+}
+Do.new(to: to11, parts: parts2, tag, null) => {
+let (a13, _, way4): (u64, u64, Way) = (self.find(to11, base).get() catch e22 => return Result.err(e22));
+for (offset, size10, v13) in parts2 {
+(self.store(a13 + (*offset), way4, *size10, v13, base).get() catch e23 => return Result.err(e23));
+}
+match tag {
+Option.some((size11, tag2)) => {
+(self.memory.used(a13, *size11, way4, true).get() catch e24 => return Result.err(Fault.from_memory_wrong(e24)));
+(self.memory.write(a13, *size11, *tag2).get() catch e25 => return Result.err(Fault.from_memory_wrong(e25)));
+}
+_ => {
+}
+}
+match null {
+Option.some(pointer) => {
+(self.memory.used(a13 + (*pointer), 8, way4, true).get() catch e26 => return Result.err(Fault.from_memory_wrong(e26)));
+(self.memory.write(a13 + (*pointer), 8, 0).get() catch e27 => return Result.err(Fault.from_memory_wrong(e27)));
+}
+_ => {
+}
+}
+return Result.ok(());
+}
+Do.bits(to: to12, parts: parts3, size: size12) => {
+var whole2: u128 = 0_u128;
+for (first, width, v14) in parts3 {
+let v15: u128 = (self.get(v14, base).get() catch e28 => return Result.err(e28));
+whole2 |= (((*width) >= 128) ? v15 : (v15 & ((1 << (*width)) - 1))) << (*first);
+}
+return self.put(to12, base, *size12, whole2);
+}
+Do.repeat(to: to13, value: value3, size: size13, count: count2) => {
+let (a14, _, way5): (u64, u64, Way) = (self.find(to13, base).get() catch e29 => return Result.err(e29));
+if (*count2) != 0 {
+(self.memory.used(a14, (*size13).saturating_mul(*count2), way5, true).get() catch e30 => return Result.err(Fault.from_memory_wrong(e30)));
+(self.store(a14, way5, *size13, value3, base).get() catch e31 => return Result.err(e31));
+}
+return Result.ok((self.memory.repeat(a14, *size13, *count2).get() catch e32 => return Result.err(Fault.from_memory_wrong(e32))));
+}
+Do.constants(to: to14, from: from2, size: size14, count: count3) => {
+let (a15, _, way6): (u64, u64, Way) = (self.find(to14, base).get() catch e33 => return Result.err(e33));
+if (*count3) != 0 {
+(self.memory.used(a15, (*size14).saturating_mul(*count3), way6, true).get() catch e34 => return Result.err(Fault.from_memory_wrong(e34)));
+(self.memory.copy(a15, *from2, *size14).get() catch e35 => return Result.err(Fault.from_memory_wrong(e35)));
+}
+return Result.ok((self.memory.repeat(a15, *size14, *count3).get() catch e36 => return Result.err(Fault.from_memory_wrong(e36))));
+}
+Do.variant(to: to15, of: of3, tags) => {
+let (a16, _, way7): (u64, u64, Way) = (self.find(of3, base).get() catch e37 => return Result.err(e37));
+var v16: u128;
+match tags {
+Tags.tag(size15, tags2) => {
+(self.memory.used(a16, *size15, way7, false).get() catch e38 => return Result.err(Fault.from_memory_wrong(e38)));
+let tag3: u128 = (self.memory.read(a16, *size15).get() catch e39 => return Result.err(Fault.from_memory_wrong(e39)));
+var got2: Result[usize, MemoryWrong];
+match tags2.iter().position(fn [tag3] (t6: &u128) -> bool {
+return (*t6) == tag3;
+}) {
+Option.some(x10) => {
+got2 = Result.ok(x10);
+}
+Option.none => {
+got2 = Result.err(MemoryWrong(n0: String.format(f"the tag {tag3} names no variant")));
+}
+}
+v16 = u128.from((got2.get() catch e41 => return Result.err(Fault.from_memory_wrong(e41))));
+}
+Tags.pointer(offset2, payload) => {
+(self.memory.used(a16 + (*offset2), 8, way7, false).get() catch e42 => return Result.err(Fault.from_memory_wrong(e42)));
+let there: bool = (self.memory.read(a16 + (*offset2), 8).get() catch e43 => return Result.err(Fault.from_memory_wrong(e43))) != 0;
+v16 = there ? u128.from(*payload) : (1 - u128.from(*payload));
+}
+}
+return self.put(to15, base, 4, v16);
+}
+Do.pair(to: to16, a: a17, b: b4, view: view2, lends: lends4) => {
+let of4: u32 = (self.loan_of(a17, base).get() catch e44 => return Result.err(e44));
+let (a18, b5): (u128, u128) = (machine_mask((self.get(a17, base).get() catch e45 => return Result.err(e45)), 8), machine_mask((self.get(b4, base).get() catch e46 => return Result.err(e46)), 8));
+match view2 {
+Option.some((size16, align3)) => {
+(self.memory.borrowed(u64.truncate(a18), u64.truncate(b5).saturating_mul(*size16), *align3).get() catch e47 => return Result.err(Fault.from_memory_wrong(e47)));
+}
+_ => {
+}
+}
+let loan3: u32 = self.lend(lends4, a18 | (b5 << 64), false, of4);
+return self.put_pointer(to16, base, 16, a18 | (b5 << 64), loan3);
+}
+Do.half(to: to17, a: a19, second) => {
+let v17: u128 = (self.get(a19, base).get() catch e48 => return Result.err(e48));
+let loan4: u32 = (*second) ? 0 : (self.loan_of(a19, base).get() catch e50 => return Result.err(e50));
+return self.put_pointer(to17, base, 8, (*second) ? (v17 >> 64) : v17, loan4);
+}
+Do.size_of(to: to18, a: a20, fixed, align: align4) => {
+var v18: u128;
+match fixed {
+Option.some(n5) => {
+v18 = u128.from(*n5);
+}
+Option.none => {
+let table2: u64 = u64.truncate((self.get(a20, base).get() catch e51 => return Result.err(e51)) >> 64);
+v18 = (self.memory.read(table2 + ((*align4) ? 16 : 8), 8).get() catch e52 => return Result.err(Fault.from_memory_wrong(e52)));
+}
+}
+return self.put(to18, base, 8, v18);
+}
+Do.offset(to: to19, p, n: n6, size: size17) => {
+let loan5: u32 = (self.loan_of(p, base).get() catch e53 => return Result.err(e53));
+let (p2, n7): (u64, u64) = (u64.truncate((self.get(p, base).get() catch e54 => return Result.err(e54))), u64.truncate((self.get(n6, base).get() catch e55 => return Result.err(e55))));
+let to_there: u64 = (self.memory.moved(p2, i64.truncate(n7.wrapping_mul(*size17))).get() catch e56 => return Result.err(Fault.from_memory_wrong(e56)));
+return self.put_pointer(to19, base, 8, u128.from(to_there), loan5);
+}
+Do.copy_memory(to: to20, from: from3, count: count4, size: size18, align: align5) => {
+let (there2, here2): (Way, Way) = ((self.way_of(from3, base).get() catch e57 => return Result.err(e57)), (self.way_of(to20, base).get() catch e58 => return Result.err(e58)));
+let (to21, from4, count5): (u64, u64, u64) = (u64.truncate((self.get(to20, base).get() catch e59 => return Result.err(e59))), u64.truncate((self.get(from3, base).get() catch e60 => return Result.err(e60))), u64.truncate((self.get(count4, base).get() catch e61 => return Result.err(e61))));
+match [to21, from4].into_iter().find(fn [count5, align5] (a21: &u64) -> bool {
+return (count5 > 0) and (not ((*a21) % (*align5) == 0));
+}) {
+Option.some(a22) => {
+return Result.err(Fault.wrong(misaligned(a22, *align5)));
+}
+_ => {
+}
+}
+let size19: u64 = count5.wrapping_mul(*size18);
+(self.memory.used(from4, size19, there2, false).get() catch e62 => return Result.err(Fault.from_memory_wrong(e62)));
+(self.memory.used(to21, size19, here2, true).get() catch e63 => return Result.err(Fault.from_memory_wrong(e63)));
+return Result.ok((self.memory.copy(to21, from4, size19).get() catch e64 => return Result.err(Fault.from_memory_wrong(e64))));
+}
+Do.fill_memory(to: to22, byte, count: count6, size: size20, align: align6) => {
+let way8: Way = (self.way_of(to22, base).get() catch e65 => return Result.err(e65));
+let (to23, byte2, count7): (u64, u8, u64) = (u64.truncate((self.get(to22, base).get() catch e66 => return Result.err(e66))), u8.truncate((self.get(byte, base).get() catch e67 => return Result.err(e67))), u64.truncate((self.get(count6, base).get() catch e68 => return Result.err(e68))));
+if (count7 > 0) and (not (to23 % (*align6) == 0)) {
+return Result.err(Fault.wrong(misaligned(to23, *align6)));
+}
+(self.memory.used(to23, count7.wrapping_mul(*size20), way8, true).get() catch e69 => return Result.err(Fault.from_memory_wrong(e69)));
+(self.memory.bytes_mut(to23, count7.wrapping_mul(*size20)).get() catch e70 => return Result.err(Fault.from_memory_wrong(e70))).fill(byte2);
+return Result.ok(());
+}
+Do.assert_(cond, trouble, sides) => {
+if machine_mask((self.get(cond, base).get() catch e71 => return Result.err(e71)), 1) != 0 {
+return Result.ok(());
+}
+let sides2: Option[(String, String)] = sides.as_ref().and_then(fn [&self, base] (s2: &Box[Sides]) -> Option[(String, String)] {
+return self.sides(&**s2, base);
+});
+return Result.err(Fault.stop(MachineStop.trap_(what: trouble.what.clone(), place: trouble.place.clone(), about: Box[About].new(About(sides: sides2, calls: Vec[String].new())))));
+}
+Do.store(p: p3, v: v19, size: size21) => {
+let way9: Way = (self.way_of(p3, base).get() catch e72 => return Result.err(e72));
+let p4: u64 = u64.truncate((self.get(p3, base).get() catch e73 => return Result.err(e73)));
+return self.store(p4, way9, *size21, v19, base);
+}
+Do.load(to: to24, p: p5, size: size22) => {
+let there3: Way = (self.way_of(p5, base).get() catch e74 => return Result.err(e74));
+let p6: u64 = u64.truncate((self.get(p5, base).get() catch e75 => return Result.err(e75)));
+let (a23, _, way10): (u64, u64, Way) = (self.find(to24, base).get() catch e76 => return Result.err(e76));
+(self.memory.used(p6, *size22, there3, false).get() catch e77 => return Result.err(Fault.from_memory_wrong(e77)));
+(self.memory.used(a23, *size22, way10, true).get() catch e78 => return Result.err(Fault.from_memory_wrong(e78)));
+return Result.ok((self.memory.copy(a23, p6, *size22).get() catch e79 => return Result.err(Fault.from_memory_wrong(e79))));
+}
+Do.atomic_store(p: p7, v: v20, size: size23, order: order2) => {
+let way11: Way = (self.way_of(p7, base).get() catch e80 => return Result.err(e80));
+let (p8, v21, order3): (u64, u128, OrderOrdering) = (u64.truncate((self.get(p7, base).get() catch e81 => return Result.err(e81))), (self.get(v20, base).get() catch e82 => return Result.err(e82)), (self.ordering(order2, base).get() catch e83 => return Result.err(e83)));
+(self.memory.used(p8, *size23, way11, true).get() catch e84 => return Result.err(Fault.from_memory_wrong(e84)));
+return Result.ok((self.memory.store(p8, *size23, order3, v21).get() catch e85 => return Result.err(Fault.from_memory_wrong(e85))));
+}
+Do.atomic_load(to: to25, p: p9, size: size24, order: order4) => {
+let way12: Way = (self.way_of(p9, base).get() catch e86 => return Result.err(e86));
+let (p10, order5): (u64, OrderOrdering) = (u64.truncate((self.get(p9, base).get() catch e87 => return Result.err(e87))), (self.ordering(order4, base).get() catch e88 => return Result.err(e88)));
+(self.memory.used(p10, *size24, way12, false).get() catch e89 => return Result.err(Fault.from_memory_wrong(e89)));
+let v22: u128 = (self.memory.load(p10, *size24, order5, false).get() catch e90 => return Result.err(Fault.from_memory_wrong(e90)));
+return self.put_pointer(to25, base, *size24, v22, machine_unknown(v22));
+}
+Do.fence(order6) => {
+let order7: OrderOrdering = (self.ordering(order6, base).get() catch e91 => return Result.err(e91));
+self.memory.fence(order7);
+return Result.ok(());
+}
+Do.yield => {
+self.turn = 0;
+return Result.ok(());
+}
+Do.atomic(to: to26, op: op5, p: p11, v: v23, int: int2, size: size25, order: order8) => {
+let way13: Way = (self.way_of(p11, base).get() catch e92 => return Result.err(e92));
+let p12: u64 = u64.truncate((self.get(p11, base).get() catch e93 => return Result.err(e93)));
+(self.memory.used(p12, *size25, way13, true).get() catch e94 => return Result.err(Fault.from_memory_wrong(e94)));
+let v24: u128 = (self.get(v23, base).get() catch e95 => return Result.err(e95));
+let order9: OrderOrdering = (self.ordering(order8, base).get() catch e96 => return Result.err(e96));
+let old: u128 = (self.memory.quietly(fn [p12, size25] (m: &mut MemoryMemory) -> Result[u128, MemoryWrong] {
+return m.read(p12, *size25);
+}).get() catch e97 => return Result.err(Fault.from_memory_wrong(e97)));
+var new: u128;
+match op5 {
+AtomicOp.swap => {
+new = v24;
+}
+AtomicOp.add => {
+new = int2.wrap(old.wrapping_add(v24));
+}
+AtomicOp.sub => {
+new = int2.wrap(old.wrapping_sub(v24));
+}
+AtomicOp.and_ => {
+new = old & v24;
+}
+AtomicOp.or_ => {
+new = old | v24;
+}
+AtomicOp.xor => {
+new = old ^ v24;
+}
+AtomicOp.min | AtomicOp.max => {
+let (old2, v25): (u128, u128) = (int2.wrap(old), int2.wrap(v24));
+let less: bool = int2.signed() ? (i128.truncate(v25) < i128.truncate(old2)) : (v25 < old2);
+new = (less == ((*op5) == AtomicOp.min)) ? v25 : old2;
+}
+}
+let _ = (self.memory.exchange(p12, *size25, order9, new).get() catch e98 => return Result.err(Fault.from_memory_wrong(e98)));
+return self.put_pointer(to26, base, *size25, old, machine_unknown(old));
+}
+Do.feature(to: to27, ..) if (self.constant_depth == 0) => {
+return self.put(to27, base, 1, 0);
+}
+Do.feature(place: place3, ..) => {
+return Result.err(Fault.stop(MachineStop.unknown(what: String.from("it depends on the processor that the program runs on"), place: place3.clone())));
+}
+Do.asm_(place4) => {
+return Result.err(Fault.stop(MachineStop.unsupported(message: String.from("the interpreter does not know the processor's instructions; `--native` runs inline assembly"), place: place4.clone())));
+}
+Do.exchange_if(to: to28, p: p13, a: a24, b: b6, size: size26, success, failure) => {
+let way14: Way = (self.way_of(p13, base).get() catch e99 => return Result.err(e99));
+let p14: u64 = u64.truncate((self.get(p13, base).get() catch e100 => return Result.err(e100)));
+let (success2, failure2): (OrderOrdering, OrderOrdering) = ((self.ordering(success, base).get() catch e101 => return Result.err(e101)), (self.ordering(failure, base).get() catch e102 => return Result.err(e102)));
+let old3: u128 = (self.memory.quietly(fn [p14, size26] (m2: &mut MemoryMemory) -> Result[u128, MemoryWrong] {
+return m2.read(p14, *size26);
+}).get() catch e103 => return Result.err(Fault.from_memory_wrong(e103)));
+let same: bool = old3 == machine_mask((self.get(a24, base).get() catch e104 => return Result.err(e104)), *size26);
+(self.memory.used(p14, *size26, way14, same).get() catch e105 => return Result.err(Fault.from_memory_wrong(e105)));
+if same {
+let b7: u128 = (self.get(b6, base).get() catch e106 => return Result.err(e106));
+let _ = (self.memory.exchange(p14, *size26, success2, b7).get() catch e107 => return Result.err(Fault.from_memory_wrong(e107)));
+} else {
+let _ = (self.memory.load(p14, *size26, failure2, true).get() catch e108 => return Result.err(Fault.from_memory_wrong(e108)));
+}
+return self.put_pointer(to28, base, *size26, old3, machine_unknown(old3));
+}
+}
+}
+
+pub fn ordering(&self, v: &Val, base: MemoryAddress) effects [alloc, trap] -> Result[OrderOrdering, Fault] {
+var got: Result[OrderOrdering, Fault];
+match OrderOrdering.of((self.get(v, base).get() catch e => return Result.err(e))) {
+Option.some(x) => {
+got = Result.ok(x);
+}
+Option.none => {
+got = Result.err(Fault.wrong(MemoryWrong(n0: String.from("an ordering that does not exist"))));
+}
+}
+return got;
+}
+
+pub fn floats(&self, op2: BinOp, x: u128, y: u128, n: u8) effects [alloc, trap] -> u128 {
+let order2 = fn [op2] (a: f64, b: f64) -> u128 {
+return (number_holds(op2, a.partial_cmp(&b)) ? 1 : 0);
+};
+if n == 32 {
+let (a2, b2): (f32, f32) = (f32.from_bits(u32.truncate(x)), f32.from_bits(u32.truncate(y)));
+let v: f32 = match op2 {
+BinOp.add => a2 + b2,
+BinOp.sub => a2 - b2,
+BinOp.mul => a2 * b2,
+BinOp.div => a2 / b2,
+BinOp.rem => a2 % b2,
+_ => return order2(f64.round_from(a2), f64.round_from(b2)),
+};
+return u128.from(v.to_bits());
+}
+let (a3, b3): (f64, f64) = (f64.from_bits(u64.truncate(x)), f64.from_bits(u64.truncate(y)));
+let v2: f64 = match op2 {
+BinOp.add => a3 + b3,
+BinOp.sub => a3 - b3,
+BinOp.mul => a3 * b3,
+BinOp.div => a3 / b3,
+BinOp.rem => a3 % b3,
+_ => return order2(a3, b3),
+};
+return u128.from(v2.to_bits());
+}
+
+pub fn finish(&mut self, t: &CodeEnd, frame2: &MachineFrame) effects [alloc, trap] -> Result[Next, Fault] {
+let base: u64 = frame2.base;
+var value: Next;
+match t {
+CodeEnd.goto(b) => {
+value = Next.block(*b);
+}
+CodeEnd.switch(v, cases2, other) => {
+var num2: Num;
+match v {
+Val.at(_, _, n, _) => {
+num2 = *n;
+}
+_ => {
+num2 = Num.raw;
+}
+}
+let v2: u128 = (self.number(v, base, num2).get() catch e => return Result.err(e));
+var found: Option[&(u128, u32)] = Option.none;
+label once2 loop {
+for x in cases2.iter() {
+let c = &x;
+if c.0 == v2 {
+found = Option.some(x);
+break once2;
+}
+}
+break;
+}
+value = Next.block(found.map(fn (c2: &(u128, u32)) -> u32 {
+return c2.1;
+}) orelse (*other));
+}
+CodeEnd.return_ => {
+value = Next.leave(false);
+}
+CodeEnd.fail_ => {
+value = Next.leave(true);
+}
+CodeEnd.unreachable => {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.from("code runs that cannot be reached"))));
+}
+CodeEnd.trap_(t2, message) => {
+var what: String;
+match message {
+Option.some(v3) => {
+let v4: u128 = (self.get(v3, base).get() catch e2 => return Result.err(e2));
+what = String.from_utf8_lossy((self.memory.bytes(u64.truncate(v4), u64.truncate(v4 >> 64)).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3))));
+}
+Option.none => {
+what = t2.what.clone();
+}
+}
+return Result.err(Fault.stop(MachineStop.trap_(what: what, place: t2.place.clone(), about: Box[About].new(About.default()))));
+}
+CodeEnd.drop(of, what: what2, next) => {
+let (a, extra, way): (u64, u64, Way) = (self.find(of, base).get() catch e4 => return Result.err(e4));
+var f: u32;
+match what2 {
+What.known(f2) => {
+f = *f2;
+}
+What.object => {
+let drop: u128 = (self.memory.read(extra, 8).get() catch e5 => return Result.err(Fault.from_memory_wrong(e5)));
+if drop == 0 {
+return Result.ok(Next.block(*next));
+}
+var got: Result[u32, Fault];
+match self.function_at(drop) {
+Result.ok(x2) => {
+got = Result.ok(x2);
+}
+Result.err(e6) => {
+got = Result.err(Fault.stop(e6));
+}
+}
+f = (got.get() catch e7 => return Result.err(e7));
+}
+}
+var got2: Result[Rc[Code], Fault];
+match self.code(f) {
+Result.ok(x3) => {
+got2 = Result.ok(x3);
+}
+Result.err(e8) => {
+got2 = Result.err(Fault.stop(e8));
+}
+}
+let code: Rc[Code] = (got2.get() catch e9 => return Result.err(e9));
+var got3: Result[u64, Fault];
+match self.frame(&*code, frame2.code.name.as_str()) {
+Result.ok(x4) => {
+got3 = Result.ok(x4);
+}
+Result.err(e10) => {
+got3 = Result.err(Fault.stop(e10));
+}
+}
+let new: u64 = (got3.get() catch e11 => return Result.err(e11));
+(self.memory.write(new + code.params[0].0, 8, u128.from(a)).get() catch e12 => return Result.err(Fault.from_memory_wrong(e12)));
+self.memory.made_through(new + code.params[0].0, way.loan);
+let held: Vec[u32] = (self.hold(&*code, new).get() catch e13 => return Result.err(e13));
+let rest: MachineFrame = MachineFrame.new(code, new, base, Option.some(*next), Option.none);
+value = Next.enter(MachineFrame(code: rest.code, base: rest.base, block: rest.block, at: rest.at, to: rest.to, next: rest.next, fail_: rest.fail_, ways: rest.ways, held: held, from: rest.from));
+}
+CodeEnd.call(who, args, to, next: next2, fail_) => {
+var first: Option[(u128, u32)] = Option.none;
+var skip: usize = 0;
+var f3: u32;
+match who {
+Who.known(f4) => {
+f3 = *f4;
+}
+Who.host(name2, place2) => {
+var values: Vec[u128] = Vec[u128].new();
+for (v5, _) in args {
+values.push((self.get(v5, base).get() catch e14 => return Result.err(e14)));
+}
+let (to2, _, way2): (u64, u64, Way) = (self.find(to, base).get() catch e15 => return Result.err(e15));
+if (name2.as_str() is "free" | "realloc") and (values[0] != 0) {
+(self.memory.given_back(u64.truncate(values[0]), (self.way_of(&args[0].0, base).get() catch e16 => return Result.err(e16))).get() catch e17 => return Result.err(Fault.from_memory_wrong(e17)));
+}
+let called: ThreadsCalled = (self.host_call(name2.as_str(), values.span(), to2, place2.as_str()).get() catch e18 => return Result.err(e18));
+var got4: Result[u32, Fault];
+match *next2 {
+Option.some(x5) => {
+got4 = Result.ok(x5);
+}
+Option.none => {
+got4 = Result.err(Fault.wrong(MemoryWrong(n0: String.from("a function returns that must not"))));
+}
+}
+let next3: u32 = (got4.get() catch e20 => return Result.err(e20));
+var value2: Next;
+match called {
+ThreadsCalled.gives(v6, size2) => {
+(self.memory.used(to2, size2, way2, true).get() catch e21 => return Result.err(Fault.from_memory_wrong(e21)));
+(self.memory.write(to2, size2, v6).get() catch e22 => return Result.err(Fault.from_memory_wrong(e22)));
+value2 = Next.block(next3);
+}
+ThreadsCalled.waits(state) => {
+value2 = Next.wait(state, next3);
+}
+}
+return Result.ok(value2);
+}
+Who.virtual(slot2) => {
+let object: u128 = (self.get(&args[0].0, base).get() catch e23 => return Result.err(e23));
+let table2: u64 = u64.truncate(object >> 64);
+first = Option.some((machine_mask(object, 8), (self.loan_of(&args[0].0, base).get() catch e24 => return Result.err(e24))));
+skip = 1;
+let f5: u128 = (self.memory.read((table2 + 24) + (8 * u64.from(*slot2)), 8).get() catch e25 => return Result.err(Fault.from_memory_wrong(e25)));
+var got5: Result[u32, Fault];
+match self.function_at(f5) {
+Result.ok(x6) => {
+got5 = Result.ok(x6);
+}
+Result.err(e26) => {
+got5 = Result.err(Fault.stop(e26));
+}
+}
+f3 = (got5.get() catch e27 => return Result.err(e27));
+}
+Who.pointer(v7) => {
+let f6: u128 = (self.get(v7, base).get() catch e28 => return Result.err(e28));
+var got6: Result[u32, Fault];
+match self.function_at(f6) {
+Result.ok(x7) => {
+got6 = Result.ok(x7);
+}
+Result.err(e29) => {
+got6 = Result.err(Fault.stop(e29));
+}
+}
+f3 = (got6.get() catch e30 => return Result.err(e30));
+}
+Who.callable(v8) => {
+let pair: u128 = (self.get(v8, base).get() catch e31 => return Result.err(e31));
+first = Option.some((machine_mask(pair, 8), (self.loan_of(v8, base).get() catch e32 => return Result.err(e32))));
+var got7: Result[u32, Fault];
+match self.function_at(pair >> 64) {
+Result.ok(x8) => {
+got7 = Result.ok(x8);
+}
+Result.err(e33) => {
+got7 = Result.err(Fault.stop(e33));
+}
+}
+f3 = (got7.get() catch e34 => return Result.err(e34));
+}
+}
+var got8: Result[Rc[Code], Fault];
+match self.code(f3) {
+Result.ok(x9) => {
+got8 = Result.ok(x9);
+}
+Result.err(e35) => {
+got8 = Result.err(Fault.stop(e35));
+}
+}
+let code2: Rc[Code] = (got8.get() catch e36 => return Result.err(e36));
+if code2.params.len() != ((args.len() - skip) + (first.is_some() ? 1 : 0)) {
+return Result.err(Fault.wrong(MemoryWrong(n0: String.format(f"`{code2.name}` is called with {args.len()} arguments"))));
+}
+var got9: Result[u64, Fault];
+match self.frame(&*code2, frame2.code.name.as_str()) {
+Result.ok(x10) => {
+got9 = Result.ok(x10);
+}
+Result.err(e37) => {
+got9 = Result.err(Fault.stop(e37));
+}
+}
+let new2: u64 = (got9.get() catch e38 => return Result.err(e38));
+var params2 = code2.params.iter();
+match first {
+Option.some((v9, loan)) => {
+let at3: u64 = new2 + (params2.next() orelse trap("counted above")).0;
+(self.memory.write(at3, 8, v9).get() catch e39 => return Result.err(Fault.from_memory_wrong(e39)));
+self.memory.made_through(at3, loan);
+}
+_ => {
+}
+}
+for ((v10, size3), (offset, _)) in args.span()[skip..args.len()].iter().zip(params2) {
+(self.store(new2 + (*offset), Way.default(), *size3, v10, base).get() catch e40 => return Result.err(e40));
+}
+let held2: Vec[u32] = (self.hold(&*code2, new2).get() catch e41 => return Result.err(e41));
+let (to3, _, way3): (u64, u64, Way) = (self.find(to, base).get() catch e42 => return Result.err(e42));
+var ways: (Way, Way) = (way3, Way.default());
+var fail_2: Option[(u64, u32)];
+match fail_ {
+Option.some((p, b2)) => {
+let (to4, _, way4): (u64, u64, Way) = (self.find(p, base).get() catch e43 => return Result.err(e43));
+ways.1 = way4;
+fail_2 = Option.some((to4, *b2));
+}
+Option.none => {
+fail_2 = Option.none;
+}
+}
+let rest2: MachineFrame = MachineFrame.new(code2, new2, to3, *next2, fail_2);
+value = Next.enter(MachineFrame(code: rest2.code, base: rest2.base, block: rest2.block, at: rest2.at, to: rest2.to, next: rest2.next, fail_: rest2.fail_, ways: ways, held: held2, from: rest2.from));
+}
+}
+return Result.ok(value);
+}
+
+pub fn hold(&mut self, code: &Code, base: MemoryAddress) effects [alloc, trap] -> Result[Vec[LoansLoan], Fault] {
+var held: Vec[u32] = Vec[u32].new();
+for (lends2, (offset, size2)) in code.lends.iter().zip(code.params.iter()) {
+if lends2.is_some() {
+let at2: u64 = base + (*offset);
+let (v, of): (u128, u32) = ((self.memory.read(at2, *size2).get() catch e => return Result.err(Fault.from_memory_wrong(e))), self.memory.loan_at(at2));
+let loan: u32 = self.lend(lends2, v, true, of);
+if loan != of {
+self.memory.made_through(at2, loan);
+held.push(loan);
+}
+}
+}
+return Result.ok(held);
+}
+
+pub fn host_call(&mut self, name2: str, args: Span[u128], to: MemoryAddress, place2: str) effects [alloc, trap] -> Result[ThreadsCalled, Fault] {
+var given: u128;
+match name2 {
+"malloc" => {
+given = u128.from(self.memory.allocate(u64.truncate(args[0]), 16) orelse 0);
+}
+"aligned_alloc" => {
+given = u128.from(self.memory.allocate(u64.truncate(args[1]), u64.truncate(args[0])) orelse 0);
+}
+"realloc" => {
+given = u128.from((self.memory.reallocate(u64.truncate(args[0]), u64.truncate(args[1]), 16).get() catch e => return Result.err(Fault.from_memory_wrong(e))) orelse 0);
+}
+"free" => {
+(self.memory.release(u64.truncate(args[0])).get() catch e2 => return Result.err(Fault.from_memory_wrong(e2)));
+return Result.ok(ThreadsCalled.gives(0, 0));
+}
+"write" => {
+let bytes2: Span[u8] = (self.memory.bytes(u64.truncate(args[1]), u64.truncate(args[2])).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3)));
+let count2: i64 = self.host.write(i32.truncate(args[0]), bytes2);
+if count2 < 0 {
+(self.fails_(5).get() catch e4 => return Result.err(e4));
+}
+given = u128.from(u64.truncate(count2));
+}
+"read" => {
+match self.host.read(i32.truncate(args[0]), usize.truncate(args[2])) {
+Option.some(bytes3) => {
+let count3: usize = bytes3.len().min(usize.truncate(args[2]));
+(self.memory.bytes_mut(u64.truncate(args[1]), u64.from(count3)).get() catch e5 => return Result.err(Fault.from_memory_wrong(e5))).copy_from(bytes3.span()[0..count3]);
+given = u128.from(count3);
+}
+Option.none => {
+(self.fails_(5).get() catch e6 => return Result.err(e6));
+given = u128.from(u64.MAX);
+}
+}
+}
+"abort" => {
+return Result.err(Fault.stop(MachineStop.exit(134)));
+}
+"exit" => {
+return Result.err(Fault.stop(MachineStop.exit(i32.truncate(args[0]) & 0xff)));
+}
+_ => {
+match (self.file_call(name2, args).get() catch e7 => return Result.err(e7)) {
+Option.some(given2) => {
+return Result.ok(ThreadsCalled.gives(given2, (name2 is "lseek" | "opendir" | "readdir" | "getenv" | "getcwd") ? 8 : 4));
+}
+Option.none => {
+var got: Result[ThreadsCalled, Fault];
+match (self.thread_call(name2, args, to).get() catch e8 => return Result.err(e8)) {
+Option.some(x) => {
+got = Result.ok(x);
+}
+Option.none => {
+got = Result.err(Fault.stop(foreign(name2, place2)));
+}
+}
+return got;
+}
+}
+}
+}
+return Result.ok(ThreadsCalled.gives(given, 8));
+}
+
+pub fn text(&mut self, at2: u128) effects [alloc, trap] -> Result[Vec[u8], Fault] {
+var out: Vec[u8] = Vec[u8].new();
+loop {
+match u8.truncate((self.memory.read(u64.truncate(at2) + u64.from(out.len()), 1).get() catch e => return Result.err(Fault.from_memory_wrong(e)))) {
+0 => {
+return Result.ok(out);
+}
+b => {
+out.push(b);
+}
+}
+}
+}
+
+pub fn lent(&mut self, before: usize, bytes2: Span[u8]) effects [alloc, trap] -> Result[MemoryAddress, Fault] {
+let size2: usize = ((before + bytes2.len()) + 1).next_multiple_of(8);
+var got: Result[u64, Fault];
+match self.room(u64.from(size2), 8) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(Fault.stop(e));
+}
+}
+let at2: u64 = (got.get() catch e2 => return Result.err(e2));
+let to: SpanMut[u8] = (self.memory.bytes_mut(at2, u64.from(size2)).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3)));
+to.fill(0);
+to[before..(before + bytes2.len())].copy_from(bytes2);
+return Result.ok(at2);
+}
+
+pub fn file_call(&mut self, name2: str, args: Span[u128]) effects [alloc, trap] -> Result[Option[u128], Fault] {
+var reply: Result[Reply, u32];
+match name2 {
+"open" => {
+let path: Vec[u8] = (self.text(args[0]).get() catch e => return Result.err(e));
+reply = self.host.system(Request.open(path: path.span(), flags: u32.truncate(args[1])));
+}
+"close" => {
+reply = self.host.system(Request.close(i32.truncate(args[0])));
+}
+"lseek" => {
+reply = self.host.system(Request.seek(fd: i32.truncate(args[0]), offset: i64.truncate(args[1]), from: u32.truncate(args[2])));
+}
+"unlink" | "rmdir" | "mkdir" => {
+let path2: Vec[u8] = (self.text(args[0]).get() catch e2 => return Result.err(e2));
+let value: Request = match name2 {
+"unlink" => Request.remove_file(path2.span()),
+"rmdir" => Request.remove_directory(path2.span()),
+_ => Request.make_directory(path2.span()),
+};
+reply = self.host.system(value);
+}
+"rename" => {
+let (from, to): (Vec[u8], Vec[u8]) = ((self.text(args[0]).get() catch e3 => return Result.err(e3)), (self.text(args[1]).get() catch e4 => return Result.err(e4)));
+reply = self.host.system(Request.rename(from: from.span(), to: to.span()));
+}
+"statx" => {
+let path3: Vec[u8] = (self.text(args[1]).get() catch e5 => return Result.err(e5));
+let reply2: Result[Reply, u32] = self.host.system(Request.facts(path: path3.span(), follow: (u32.truncate(args[2]) & 0x100) == 0));
+match &reply2 {
+Result.ok(Reply.facts(size: size2, mode, modified)) => {
+let at2: u64 = u64.truncate(args[4]);
+(self.memory.write(at2 + 28, 2, u128.from(*mode)).get() catch e6 => return Result.err(Fault.from_memory_wrong(e6)));
+(self.memory.write(at2 + 40, 8, u128.from(*size2)).get() catch e7 => return Result.err(Fault.from_memory_wrong(e7)));
+(self.memory.write(at2 + 112, 8, u128.from(modified.0)).get() catch e8 => return Result.err(Fault.from_memory_wrong(e8)));
+(self.memory.write(at2 + 120, 4, u128.from(modified.1)).get() catch e9 => return Result.err(Fault.from_memory_wrong(e9)));
+}
+_ => {
+}
+}
+reply = reply2;
+}
+"opendir" => {
+let path4: Vec[u8] = (self.text(args[0]).get() catch e10 => return Result.err(e10));
+match self.host.system(Request.names(path4.span())) {
+Result.ok(Reply.list(names2)) => {
+var next: u64 = 0;
+for n in names2.iter().rev() {
+let entry: u64 = (self.lent(8 + 19, n.span()).get() catch e11 => return Result.err(e11));
+(self.memory.write(entry, 8, u128.from(next)).get() catch e12 => return Result.err(Fault.from_memory_wrong(e12)));
+next = entry;
+}
+let directory: u64 = (self.lent(8, b"").get() catch e13 => return Result.err(e13));
+(self.memory.write(directory, 8, u128.from(next)).get() catch e14 => return Result.err(Fault.from_memory_wrong(e14)));
+reply = Result.ok(Reply.number(directory));
+}
+reply3 => {
+reply = reply3;
+}
+}
+}
+"readdir" => {
+let entry2: u128 = (self.memory.read(u64.truncate(args[0]), 8).get() catch e15 => return Result.err(Fault.from_memory_wrong(e15)));
+if entry2 != 0 {
+let next2: u128 = (self.memory.read(u64.truncate(entry2), 8).get() catch e16 => return Result.err(Fault.from_memory_wrong(e16)));
+(self.memory.write(u64.truncate(args[0]), 8, next2).get() catch e17 => return Result.err(Fault.from_memory_wrong(e17)));
+}
+return Result.ok(Option.some((entry2 == 0) ? 0 : (entry2 + 8)));
+}
+"closedir" => {
+return Result.ok(Option.some(0));
+}
+"getentropy" => {
+match self.host.system(Request.random(usize.truncate(args[1]))) {
+Result.ok(Reply.bytes(b)) if (u128.from(b.len()) == args[1]) => {
+(self.memory.bytes_mut(u64.truncate(args[0]), u64.from(b.len())).get() catch e18 => return Result.err(Fault.from_memory_wrong(e18))).copy_from(b.span());
+return Result.ok(Option.some(0));
+}
+Result.err(e19) => {
+reply = Result.err(e19);
+}
+_ => {
+return Result.ok(Option.some(MACHINE_FAILED));
+}
+}
+}
+"getenv" => {
+let name3: Vec[u8] = (self.text(args[0]).get() catch e20 => return Result.err(e20));
+reply = match self.host.system(Request.variable(name3.span())) {
+Result.ok(Reply.bytes(b2)) => return Result.ok(Option.some(u128.from((self.lent(0, b2.span()).get() catch e21 => return Result.err(e21))))),
+_ => return Result.ok(Option.some(0)),
+};
+}
+"getcwd" => {
+match self.host.system(Request.current_directory) {
+Result.ok(Reply.bytes(b3)) if (b3.len() < usize.truncate(args[1])) => {
+(self.memory.bytes_mut(u64.truncate(args[0]), u64.from(b3.len())).get() catch e22 => return Result.err(Fault.from_memory_wrong(e22))).copy_from(b3.span());
+(self.memory.write(u64.truncate(args[0]) + u64.from(b3.len()), 1, 0).get() catch e23 => return Result.err(Fault.from_memory_wrong(e23)));
+return Result.ok(Option.some(args[0]));
+}
+_ => {
+return Result.ok(Option.some(0));
+}
+}
+}
+"clock_gettime" if (args[0] == 0) => {
+match self.host.system(Request.date) {
+Result.ok(Reply.facts(modified: modified2, ..)) => {
+(self.memory.write(u64.truncate(args[1]), 8, u128.from(modified2.0)).get() catch e24 => return Result.err(Fault.from_memory_wrong(e24)));
+(self.memory.write(u64.truncate(args[1]) + 8, 8, u128.from(modified2.1)).get() catch e25 => return Result.err(Fault.from_memory_wrong(e25)));
+}
+_ => {
+}
+}
+return Result.ok(Option.some(0));
+}
+_ => {
+return Result.ok(Option.none);
+}
+}
+var value2: u128;
+match reply {
+Result.ok(Reply.number(n2)) => {
+value2 = u128.from(n2);
+}
+Result.ok(_) => {
+value2 = 0;
+}
+Result.err(e26) => {
+(self.fails_(e26).get() catch e27 => return Result.err(e27));
+value2 = (name2 == "opendir") ? 0 : MACHINE_FAILED;
+}
+}
+return Result.ok(Option.some(value2));
+}
+
+pub fn keep_arguments(&mut self, keep: &Instance) effects [alloc, trap] -> MachineAnswer[()] {
+var words: Vec[Vec[u8]];
+match self.host.system(Request.arguments) {
+Result.ok(Reply.list(words2)) => {
+words = words2;
+}
+_ => {
+return Result.ok(());
+}
+}
+let wrong2 = fn (f: Fault) -> MachineStop {
+return match f {
+Fault.stop(s) => s,
+Fault.wrong(w) => MachineStop.undefined(what: w.n0, function: String.new()),
+};
+};
+let list2: u64 = (self.room((8 * u64.from(words.len())) + 8, 8).get() catch e => return Result.err(e));
+for (i, w2) in words.iter().enumerate() {
+var got: Result[u64, MachineStop];
+match self.lent(0, w2.span()) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e2) => {
+got = Result.err(wrong2(e2));
+}
+}
+let at2: u64 = (got.get() catch e3 => return Result.err(e3));
+var got2: Result[(), MachineStop];
+match self.memory.write(list2 + (8 * u64.from(i)), 8, u128.from(at2)) {
+Result.ok(x2) => {
+got2 = Result.ok(x2);
+}
+Result.err(e4) => {
+got2 = Result.err(wrong2(Fault.from_memory_wrong(e4)));
+}
+}
+(got2.get() catch e5 => return Result.err(e5));
+}
+return self.call_with_numbers(keep, [u128.from(words.len()), u128.from(list2)].span());
+}
+
+pub fn sides(&self, s: &Sides, base: MemoryAddress) effects [alloc, trap] -> Option[(String, String)] {
+let one = fn [self, base] (v: &(Val, Ty)) -> Option[String] {
+var out: String = String.new();
+(self.show_bits(v.1, (self.get(&v.0, base).ok() orelse return Option.none), &mut out).ok() orelse return Option.none);
+return Option.some(out);
+};
+return Option.some(shorten((one(&s.n0) orelse return Option.none), (one(&s.n1) orelse return Option.none)));
+}
+
+pub fn show_bits(&self, t: Ty, v: u128, out: &mut String) effects [alloc, trap] -> Result[(), Fault] {
+let (first, second): (u64, u64) = (u64.truncate(v), u64.truncate(v >> 64));
+let kind2: Rc[TyKind] = self.layouts.cx.types.kind(t);
+match &*kind2 {
+TyKind.bool => {
+(*out).push_str(((v & 1) == 1) ? "true" : "false");
+}
+TyKind.char => {
+(*out).push_str(String.format(f"{support.quoted_char(char.try_from(u32.truncate(v)) orelse '�')}").as_str());
+}
+TyKind.float(32) => {
+(*out).push_str(String.format(f"{support.float_text_f32(f32.from_bits(u32.truncate(v)))}").as_str());
+}
+TyKind.float(_) => {
+(*out).push_str(String.format(f"{support.float_text(f64.from_bits(first))}").as_str());
+}
+TyKind.int(int) => {
+let unused: u32 = 128 - int.bits();
+(*out).push_str((int.signed() ? String.format(f"{i128.truncate(v << unused) >> unused}") : String.format(f"{(v << unused) >> unused}")).as_str());
+}
+TyKind.str => {
+(*out).push_str(String.format(f"{String.from_utf8_lossy((self.memory.bytes(first, second).get() catch e => return Result.err(Fault.from_memory_wrong(e))))}").as_str());
+}
+TyKind.span(e2) | TyKind.span_mut(e2) => {
+(self.show_list(*e2, first, second, out).get() catch e3 => return Result.err(e3));
+}
+TyKind.ref_(e4) | TyKind.ref_mut(e4) if (not is_object(self.layouts.cx, *e4)) => {
+(self.show(*e4, first, out).get() catch e5 => return Result.err(e5));
+}
+TyKind.static_(e6) => {
+(self.show_bits(*e6, v, out).get() catch e7 => return Result.err(e7));
+}
+TyKind.ptr(_) | TyKind.ptr_mut(_) => {
+(*out).push_str(String.format(f"0x{first:x}").as_str());
+}
+_ => {
+(*out).push_str("..");
+}
+}
+return Result.ok(());
+}
+
+pub fn show_list(&self, e: Ty, at2: MemoryAddress, count2: u64, out: &mut String) effects [alloc, trap] -> Result[(), Fault] {
+let size2: u64 = (self.stride(e).get() catch e2 => return Result.err(e2));
+out.push('[');
+for i in 0_u64..count2 {
+if i > 0 {
+(*out).push_str(", ");
+}
+if out.len() > 100_000 {
+(*out).push_str("..");
+break;
+}
+(self.show(e, at2 + (i * size2), out).get() catch e3 => return Result.err(e3));
+}
+out.push(']');
+return Result.ok(());
+}
+
+pub fn stride(&self, t: Ty) effects [alloc, trap] -> Result[u64, Fault] {
+var got: Result[u64, NoLayout];
+match self.layouts.of(t) {
+Result.ok(x) => {
+got = Result.ok(x.size);
+}
+Result.err(e) => {
+got = Result.err(e);
+}
+}
+var got2: Result[u64, Fault];
+match got {
+Result.ok(x2) => {
+got2 = Result.ok(x2);
+}
+Result.err(_) => {
+got2 = Result.err(Fault.wrong(MemoryWrong(n0: String.from("a type without a layout"))));
+}
+}
+return got2;
+}
+
+pub fn show(&self, t: Ty, at2: MemoryAddress, out: &mut String) effects [alloc, trap] -> Result[(), Fault] {
+let cx = self.layouts.cx;
+var got: Result[Rc[LayoutLayout], Fault];
+match self.layouts.of(t) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(_) => {
+got = Result.err(Fault.wrong(MemoryWrong(n0: String.from("a type without a layout"))));
+}
+}
+let layout: Rc[LayoutLayout] = (got.get() catch e2 => return Result.err(e2));
+let kind2: Rc[TyKind] = cx.types.kind(t);
+let parts2 = fn [self, t, at2] (variant2: u32, offsets: Span[u64], out2: &mut String, names2: Vec[String]) -> Result[(), Fault] {
+let types: Vec[Ty] = self.layouts.part_types(t, variant2).unwrap_or_default();
+for (i, (t2, o)) in types.iter().zip(offsets.iter()).enumerate() {
+if i > 0 {
+(*out2).push_str(", ");
+}
+match names2.get(i) {
+Option.some(n) => {
+(*out2).push_str(String.format(f"{n}: ").as_str());
+}
+_ => {
+}
+}
+(self.show(*t2, at2 + (*o), out2).get() catch e3 => return Result.err(e3));
+}
+return Result.ok(());
+};
+match (&*kind2, &layout.shape) {
+(TyKind.tuple(e4), LayoutShape.parts(offsets2)) => {
+out.push('(');
+(parts2(0, offsets2.span(), out, Vec[String].new()).get() catch e5 => return Result.err(e5));
+(*out).push_str((e4.len() == 1) ? ",)" : ")");
+}
+(TyKind.array(e6, Const.value(n2)), _) => {
+(self.show_list(*e6, at2, *n2, out).get() catch e7 => return Result.err(e7));
+}
+(TyKind.adt(d, args), shape2) => {
+let def = cx.def(*d);
+let (name2, path): (String, String) = (String.from(def.name), cx.path(*d));
+let element = fn [args] () -> Option[Ty] {
+return args.first().and_then(fn (x2: &Arg) -> Option[Ty] {
+return x2.ty();
+});
+};
+match (path.as_str(), shape2, element()) {
+("alloc.string.String", LayoutShape.parts(o2), _) => {
+let bytes2: Ty = self.layouts.field_types(*d, 0, args.span())[0];
+var got2: Result[Rc[LayoutLayout], Fault];
+match self.layouts.of(bytes2) {
+Result.ok(x3) => {
+got2 = Result.ok(x3);
+}
+Result.err(_) => {
+got2 = Result.err(Fault.wrong(MemoryWrong(n0: String.new())));
+}
+}
+var of: Vec[u64];
+match (got2.get() catch e9 => return Result.err(e9)).shape.clone() {
+LayoutShape.parts(of2) => {
+of = of2;
+}
+_ => {
+return Result.ok(());
+}
+}
+let (p, n3): (u64, u64) = (u64.truncate((self.memory.read((at2 + o2[0]) + of[0], 8).get() catch e10 => return Result.err(Fault.from_memory_wrong(e10)))), u64.truncate((self.memory.read((at2 + o2[0]) + of[2], 8).get() catch e11 => return Result.err(Fault.from_memory_wrong(e11)))));
+(*out).push_str(String.format(f"{String.from_utf8_lossy((self.memory.bytes(p, n3).get() catch e12 => return Result.err(Fault.from_memory_wrong(e12))))}").as_str());
+}
+("alloc.vec.Vec", LayoutShape.parts(o3), Option.some(e13)) => {
+let (p2, n4): (u64, u64) = (u64.truncate((self.memory.read(at2 + o3[0], 8).get() catch e14 => return Result.err(Fault.from_memory_wrong(e14)))), u64.truncate((self.memory.read(at2 + o3[2], 8).get() catch e15 => return Result.err(Fault.from_memory_wrong(e15)))));
+(self.show_list(e13, p2, n4, out).get() catch e16 => return Result.err(e16));
+}
+("alloc.boxed.Box", LayoutShape.parts(o4), Option.some(e17)) if (not is_object(cx, e17)) => {
+let p3: u64 = u64.truncate((self.memory.read(at2 + o4[0], 8).get() catch e18 => return Result.err(Fault.from_memory_wrong(e18))));
+(self.show(e17, p3, out).get() catch e19 => return Result.err(e19));
+}
+_ => {
+let library2: bool = cx.modules.get(cx.def(*d).module).is_none_or(fn (m: &CxSource) -> bool {
+return m.library;
+});
+let is_enum: bool = def.kind == DefKind.enum_;
+let public2 = fn [cx, d, args] (variant3: u32) -> bool {
+return cx.fields(*d, variant3, args.span()).iter().all(fn (f: &Field) -> bool {
+return f.public;
+});
+};
+(*out).push_str(name2.as_str());
+var value: (u32, Vec[u64]);
+match shape2 {
+LayoutShape.parts(o5) => {
+value = (0_u32, o5.clone());
+}
+LayoutShape.tagged(tag, tags, variants) => {
+let v: u128 = (self.memory.read(at2, *tag).get() catch e20 => return Result.err(Fault.from_memory_wrong(e20)));
+let i2: usize = tags.iter().position(fn [v] (t3: &u128) -> bool {
+return (*t3) == v;
+}) orelse {
+return Result.ok(());
+};
+value = (u32.truncate(i2), variants[i2].clone());
+}
+LayoutShape.nullable(payload, parts: parts3, pointer) => {
+let null: bool = (self.memory.read(at2 + (*pointer), 8).get() catch e21 => return Result.err(Fault.from_memory_wrong(e21))) == 0;
+value = null ? (1_u32 - (*payload), Vec[u64].new()) : (*payload, parts3.clone());
+}
+_ => {
+(*out).push_str("(..)");
+return Result.ok(());
+}
+}
+let (variant4, offsets3) = value;
+if is_enum {
+(*out).push_str(String.format(f".{cx.variants(*d)[usize.from(variant4)].name}").as_str());
+if offsets3.is_empty() {
+return Result.ok(());
+}
+} else if library2 and (not public2(variant4)) {
+(*out).push_str("(..)");
+return Result.ok(());
+}
+let names3: Vec[String] = cx.fields(*d, variant4, args.span()).iter().map(fn (f2: &Field) -> String {
+return f2.name.clone();
+}).filter(fn (n5: &String) -> bool {
+return (not n5.is_empty()) and (not n5.starts_with(fn (c: char) -> bool {
+return c.is_ascii_digit();
+}));
+}).collect[Vec[String]]();
+out.push('(');
+(parts2(variant4, offsets3.span(), out, names3).get() catch e22 => return Result.err(e22));
+out.push(')');
+}
+}
+}
+_ if (layout.size <= 16) => {
+(self.show_bits(t, (self.memory.read(at2, layout.size).get() catch e23 => return Result.err(Fault.from_memory_wrong(e23))), out).get() catch e24 => return Result.err(e24));
+}
+_ => {
+(*out).push_str("..");
+}
+}
+return Result.ok(());
+}
+
+pub fn go(&mut self, first: MachineFrame) effects [alloc, trap] -> ThreadsAnswer[bool] {
+let field: Vec[MachineFrame] = Vec[MachineFrame].from([first]);
+let field2: i64 = i64.MAX / 2;
+let rest: Thread = Thread.default();
+var main: Thread = Thread(stack: field, state: rest.state, result: rest.result, asked: rest.asked, detached: rest.detached, rank: field2, new_from: rest.new_from);
+if self.constant_depth > 0 {
+loop {
+match (self.run(&mut main).get() catch e => return Result.err(e)) {
+Pause.returned(failed) => {
+return Result.ok(failed);
+}
+_ => {
+}
+}
+}
+}
+let order2 = self.order;
+let dice = fn [order2] (n: u64) -> Option[Dice] {
+return (order2 > 0) ? Option.some(Dice(n0: n)) : Option.none;
+};
+let (turns, values): (Option[Dice], Option[Dice]) = (dice(self.order), dice(~self.order));
+self.dice = turns;
+self.memory.alone(values);
+self.threads = Vec[Thread].from([main]);
+self.now = 0;
+let (part, part2): (bool, i64) = (false, 0_i64);
+self.news = part;
+self.lowest = part2;
+self.errors.clear();
+var done: Result[bool, MachineStop];
+label loop_ loop {
+var t: Thread = core.mem.take(&mut self.threads[self.now]);
+self.memory.turn_to(self.now);
+let pause: Result[Pause, MachineStop] = self.run(&mut t);
+self.threads[self.now] = t;
+match pause {
+Result.err(s) => {
+done = Result.err(s);
+break loop_;
+}
+Result.ok(Pause.returned(failed2)) if (self.now == 0) => {
+done = Result.ok(failed2);
+break loop_;
+}
+Result.ok(Pause.returned(_)) => {
+self.threads[self.now].state = ThreadsState.ended;
+}
+Result.ok(Pause.turn) => {
+
+}
+}
+match self.next() {
+Result.err(s2) => {
+done = Result.err(s2);
+break;
+}
+_ => {
+}
+}
+}
+let also: bool = self.threads.len() > 1;
+self.several = self.several or also;
+self.threads.clear();
+self.memory.alone(Option.none);
+return done;
+}
+
+pub fn gives_way(&mut self, t: &mut Thread) effects [alloc, trap] -> bool {
+if core.mem.take(&mut t.asked) {
+return false;
+}
+let news: bool = core.mem.take(&mut self.news);
+var d: &mut Dice;
+match &mut self.dice {
+Option.some(d2) => {
+d = d2;
+}
+_ => {
+return false;
+}
+}
+match self.order % 4 {
+3 if (d.below(50) == 0) => {
+t.rank = self.last();
+t.asked = true;
+}
+3 => {
+t.asked = news;
+}
+_ if news => {
+t.asked = d.below(2) == 0;
+}
+k2 => {
+t.asked = d.below([2_usize, 8, 40][usize.truncate(k2)]) == 0;
+}
+}
+return t.asked;
+}
+
+pub fn last(&mut self) effects [alloc, trap] -> i64 {
+self.lowest -= 1;
+return self.lowest;
+}
+
+pub fn time(&self) effects [alloc, trap] -> u64 {
+return self.slept + (self.steps * THREADS_STEP);
+}
+
+pub fn next(&mut self) effects [alloc, trap] -> ThreadsAnswer[()] {
+self.turn = TURN;
+let tired: bool = not self.threads[self.now].asked;
+if tired {
+self.threads[self.now].rank = self.last();
+let now: usize = self.now;
+for x in self.threads.iter_mut() {
+let t = &x;
+if t.new_from == Option.some(now) {
+x.new_from = Option.none;
+}
+}
+}
+loop {
+let time: u64 = self.time();
+let threads = &self.threads;
+let ready2 = fn [threads, time] (t2: &Thread) -> bool {
+return match &t2.state {
+ThreadsState.ready => true,
+ThreadsState.asleep(s) => s.until.is_some_and(fn [time] (u: u64) -> bool {
+return u <= time;
+}),
+ThreadsState.joins(thread: thread2, ..) => threads[*thread2].state is ThreadsState.ended,
+ThreadsState.ended => false,
+};
+};
+let threads2 = &self.threads;
+var ready3: Vec[usize] = (0_usize..self.threads.len()).filter(fn [threads2, &ready2] (i: &usize) -> bool {
+return ready2(&threads2[*i]);
+}).collect[Vec[usize]]();
+if not ready3.is_empty() {
+if (self.order % 8) >= 4 {
+let all2: Vec[usize] = ready3.clone();
+let threads3 = &self.threads;
+ready3.retain(fn [threads3, &all2] (i2: &usize) -> bool {
+return not threads3[*i2].new_from.is_some_and(fn [all2] (from: usize) -> bool {
+return all2.contains(&from);
+});
+});
+}
+match &mut self.dice {
+Option.some(_) if ((self.order % 4) == 3) => {
+var found: Option[&usize] = Option.none;
+var best: Option[i64] = Option.none;
+for x2 in ready3.iter() {
+let i3 = &x2;
+let key2: i64 = self.threads[*(*i3)].rank;
+let better: bool = match &best {
+Option.some(b) => key2 >= *b,
+Option.none => true,
+};
+if better {
+best = Option.some(key2);
+found = Option.some(x2);
+}
+}
+self.now = *(found orelse trap("one is ready"));
+}
+Option.some(d) => {
+if ready3.len() > 1 {
+let now2 = self.now;
+ready3.retain(fn [now2] (i4: &usize) -> bool {
+return (*i4) != now2;
+});
+}
+self.now = ready3[d.below(ready3.len())];
+}
+Option.none => {
+var found2: Option[&usize] = Option.none;
+label once2 loop {
+for x3 in ready3.iter() {
+let i5 = &x3;
+if (*(*i5)) > self.now {
+found2 = Option.some(x3);
+break once2;
+}
+}
+break;
+}
+self.now = *(found2 orelse (&ready3[0]));
+}
+}
+self.threads[self.now].new_from = Option.none;
+var got: Result[(), MachineStop];
+match self.wake() {
+Result.ok(x4) => {
+got = Result.ok(x4);
+}
+Result.err(e) => {
+let value: MachineStop = match e {
+Fault.stop(s2) => s2,
+Fault.wrong(w) => MachineStop.undefined(what: w.n0, function: self.where_is(self.now)),
+};
+got = Result.err(value);
+}
+}
+return got;
+}
+let first: Option[u64] = self.threads.iter().filter_map(fn (t3: &Thread) -> Option[u64] {
+match &t3.state {
+ThreadsState.asleep(s3) => {
+return s3.until;
+}
+_ => {
+return Option.none;
+}
+}
+}).min();
+let first2: u64 = first orelse {
+let threads4 = &self.threads;
+let waits2 = fn [threads4] (i6: &usize) -> bool {
+return not (threads4[*i6].state is ThreadsState.ended);
+};
+return Result.err(MachineStop.stuck(threads: (0_usize..self.threads.len()).filter(fn [&waits2] (x5: &usize) -> bool {
+return waits2(x5);
+}).map(fn [&self] (i7: usize) -> String {
+return self.where_is(i7);
+}).collect[Vec[String]]()));
+};
+self.slept += first2 - time;
+}
+}
+
+pub fn where_is(&self, thread2: usize) effects [alloc, trap] -> String {
+let who: String = (thread2 == 0) ? String.from("the first thread") : String.format(f"thread {thread2}");
+let names2: Vec[String] = self.threads[thread2].stack.iter().rev().take(6).map(fn (f: &MachineFrame) -> String {
+return String.format(f"`{f.code.name}`");
+}).collect[Vec[String]]();
+return String.format(f"{who} in {names2.join(", called by ")}");
+}
+
+pub fn wake(&mut self) effects [alloc, trap] -> Result[(), Fault] {
+match core.mem.take(&mut self.threads[self.now].state) {
+ThreadsState.asleep(s) => {
+let (value, size2, error2) = s.late;
+if error2 != 0 {
+(self.fails_(error2).get() catch e => return Result.err(e));
+}
+(self.memory.quietly(fn [&s, size2, value] (m: &mut MemoryMemory) -> Result[(), MemoryWrong] {
+return m.write(s.to, size2, value);
+}).get() catch e2 => return Result.err(Fault.from_memory_wrong(e2)));
+}
+ThreadsState.joins(thread: thread2, value: value2, to) => {
+self.memory.turn_to(self.now);
+self.memory.joined(thread2);
+if value2 != 0 {
+(self.memory.copy(value2, self.threads[thread2].result, 8).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3)));
+}
+(self.memory.write(to, 4, 0).get() catch e4 => return Result.err(Fault.from_memory_wrong(e4)));
+}
+s2 => {
+self.threads[self.now].state = s2;
+}
+}
+return Result.ok(());
+}
+
+pub fn error_place(&mut self) effects [alloc, trap] -> ThreadsAnswer[MemoryAddress] {
+match self.errors.get(&self.now) {
+Option.some(a) => {
+return Result.ok(*a);
+}
+_ => {
+}
+}
+let a2: u64 = (self.room(4, 4).get() catch e => return Result.err(e));
+let _ = self.errors.insert(self.now, a2);
+return Result.ok(a2);
+}
+
+pub fn fails_(&mut self, error2: u32) effects [alloc, trap] -> Result[(), Fault] {
+var got: Result[u64, Fault];
+match self.error_place() {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(Fault.stop(e));
+}
+}
+let a: u64 = (got.get() catch e2 => return Result.err(e2));
+return Result.ok((self.memory.quietly(fn [a, error2] (m: &mut MemoryMemory) -> Result[(), MemoryWrong] {
+return m.write(a, 4, u128.from(error2));
+}).get() catch e3 => return Result.err(Fault.from_memory_wrong(e3))));
+}
+
+pub fn duration(&self, at2: MemoryAddress) effects [alloc, trap] -> Result[u64, Fault] {
+let (seconds, rest): (i64, i64) = (i64.truncate((self.memory.read(at2, 8).get() catch e => return Result.err(Fault.from_memory_wrong(e)))), i64.truncate((self.memory.read(at2 + 8, 8).get() catch e2 => return Result.err(Fault.from_memory_wrong(e2)))));
+if (seconds < 0) or (not (0_i64..i64.truncate(SECOND)).contains(&rest)) {
+return Result.err(wrong("a time to wait that is no time"));
+}
+return Result.ok(u64.truncate(seconds).saturating_mul(SECOND).saturating_add(u64.truncate(rest)));
+}
+
+pub fn sleep(&mut self, at2: Option[MemoryAddress], time: Option[u64], to: MemoryAddress, late: (u128, u64, u32)) effects [alloc, trap] -> ThreadsCalled {
+self.waits += 1;
+let until: Option[u64] = time.map(fn [&self] (t: u64) -> u64 {
+return self.time().saturating_add(t);
+});
+return ThreadsCalled.waits(ThreadsState.asleep(Sleep(at: at2, until: until, to: to, late: late, number: self.waits)));
+}
+
+pub fn thread_call(&mut self, name2: str, args: Span[u128], to: MemoryAddress) effects [alloc, trap] -> Result[Option[ThreadsCalled], Fault] {
+let word2 = fn [args] (i: usize) -> u64 {
+return u64.truncate(args[i]);
+};
+var value: ThreadsCalled;
+match (name2, args.len()) {
+("pthread_create", 4) => {
+var got: Result[u32, Fault];
+match self.function_at(args[2]) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(Fault.stop(e));
+}
+}
+let f: u32 = (got.get() catch e2 => return Result.err(e2));
+var got2: Result[Rc[Code], Fault];
+match self.code(f) {
+Result.ok(x2) => {
+got2 = Result.ok(x2);
+}
+Result.err(e3) => {
+got2 = Result.err(Fault.stop(e3));
+}
+}
+let code: Rc[Code] = (got2.get() catch e4 => return Result.err(e4));
+if (code.params.len() != 1) or (code.params[0].1 != 8) {
+return Result.err(wrong("a thread begins with a function that does not take one pointer"));
+}
+let number2: usize = self.threads.len();
+if number2 >= MOST_THREADS {
+return Result.ok(Option.some(ThreadsCalled.gives(u128.from(AGAIN), 4)));
+}
+var got3: Result[u64, Fault];
+match self.frame(&*code, code.name.as_str()) {
+Result.ok(x3) => {
+got3 = Result.ok(x3);
+}
+Result.err(e5) => {
+got3 = Result.err(Fault.stop(e5));
+}
+}
+let base: u64 = (got3.get() catch e6 => return Result.err(e6));
+(self.memory.write(base + code.params[0].0, 8, args[3]).get() catch e7 => return Result.err(Fault.from_memory_wrong(e7)));
+self.memory.made_through(base + code.params[0].0, ANY);
+var got4: Result[u64, Fault];
+match self.room(16, 16) {
+Result.ok(x4) => {
+got4 = Result.ok(x4);
+}
+Result.err(e8) => {
+got4 = Result.err(Fault.stop(e8));
+}
+}
+let result: u64 = (got4.get() catch e9 => return Result.err(e9));
+self.memory.start();
+(self.memory.write(word2(0), 8, u128.from(number2)).get() catch e10 => return Result.err(Fault.from_memory_wrong(e10)));
+let first: MachineFrame = MachineFrame.new(code, base, result, Option.none, Option.none);
+let rank: i64 = self.dice.as_mut().map(fn (d: &mut Dice) -> i64 {
+return i64.truncate(d.next() >> 1);
+}) orelse 0;
+let field: Vec[MachineFrame] = Vec[MachineFrame].from([first]);
+let field2: Option[usize] = Option.some(self.now);
+let rest: Thread = Thread.default();
+self.threads.push(Thread(stack: field, state: rest.state, result: result, asked: rest.asked, detached: rest.detached, rank: rank, new_from: field2));
+self.turn = TURN;
+self.news = true;
+value = ThreadsCalled.gives(0, 4);
+}
+("pthread_join", 2) => {
+let thread2: usize = usize.truncate(args[0]);
+let now = self.now;
+let t2 = self.threads.get_mut(thread2).filter(fn [now, thread2] (t: & &mut Thread) -> bool {
+return (not t.detached) and (thread2 != now);
+}) orelse {
+return Result.err(wrong("a program waits for the end of a thread that does not exist, or that nobody can wait for any more"));
+};
+t2.detached = true;
+value = ThreadsCalled.waits(ThreadsState.joins(thread: thread2, value: word2(1), to: to));
+}
+("pthread_detach", 1) => {
+let t4 = self.threads.get_mut(usize.truncate(args[0])).filter(fn (t3: & &mut Thread) -> bool {
+return not t3.detached;
+}) orelse {
+return Result.err(wrong("a thread is detached that does not exist, or that is detached already"));
+};
+t4.detached = true;
+value = ThreadsCalled.gives(0, 4);
+}
+("pthread_self", 0) => {
+value = ThreadsCalled.gives(u128.from(self.now), 8);
+}
+("sched_yield", 0) => {
+self.turn = 0;
+value = ThreadsCalled.gives(0, 4);
+}
+("sysconf", 1) => {
+value = ThreadsCalled.gives((u32.truncate(args[0]) == PROCESSORS_ONLINE) ? 4 : u128.from(u64.MAX), 8);
+}
+("__errno_location" | "__error", 0) => {
+var got5: Result[u64, Fault];
+match self.error_place() {
+Result.ok(x5) => {
+got5 = Result.ok(x5);
+}
+Result.err(e11) => {
+got5 = Result.err(Fault.stop(e11));
+}
+}
+value = ThreadsCalled.gives(u128.from((got5.get() catch e12 => return Result.err(e12))), 8);
+}
+("clock_gettime", 2) if (u32.truncate(args[0]) == CLOCK_MONOTONIC) => {
+let time: u64 = self.time();
+(self.memory.write(word2(1), 8, u128.from(time / SECOND)).get() catch e13 => return Result.err(Fault.from_memory_wrong(e13)));
+(self.memory.write(word2(1) + 8, 8, u128.from(time % SECOND)).get() catch e14 => return Result.err(Fault.from_memory_wrong(e14)));
+value = ThreadsCalled.gives(0, 4);
+}
+("nanosleep", 2) => {
+let time2: u64 = (self.duration(word2(0)).get() catch e15 => return Result.err(e15));
+value = self.sleep(Option.none, Option.some(time2), to, (0_u128, 4_u64, 0_u32));
+}
+("syscall", x6) if x6 >= 4 and (u32.truncate(args[0]) == self.futex_number()) => {
+value = (self.futex(args, to).get() catch e16 => return Result.err(e16));
+}
+_ => {
+return Result.ok(Option.none);
+}
+}
+return Result.ok(Option.some(value));
+}
+
+pub fn futex_number(&self) effects [alloc, trap] -> u32 {
+return match self.layouts.cx.build.target.arch {
+Arch.x86_64 => 202,
+Arch.aarch64 => 98,
+};
+}
+
+pub fn futex(&mut self, args: Span[u128], to: MemoryAddress) effects [alloc, trap] -> Result[ThreadsCalled, Fault] {
+let (at2, count2): (u64, u32) = (u64.truncate(args[1]), u32.truncate(args[3]));
+match (u32.truncate(args[2]) & (~FUTEX_PRIVATE), args.get(4)) {
+(FUTEX_WAIT, Option.some(time)) => {
+if u32.truncate((self.memory.load(at2, 4, OrderOrdering.relaxed, true).get() catch e => return Result.err(Fault.from_memory_wrong(e)))) != count2 {
+(self.fails_(AGAIN).get() catch e2 => return Result.err(e2));
+return Result.ok(ThreadsCalled.gives(u128.from(u64.MAX), 8));
+}
+let time2: Option[u64] = ((*time) == 0) ? Option.none : Option.some((self.duration(u64.truncate(*time)).get() catch e4 => return Result.err(e4)));
+return Result.ok(self.sleep(Option.some(at2), time2, to, (u128.from(u64.MAX), 8_u64, TIMED_OUT)));
+}
+(FUTEX_WAKE, _) => {
+var woken: u32 = 0;
+while woken < count2 {
+let number3 = fn [at2] (t: &Thread) -> Option[u64] {
+match &t.state {
+ThreadsState.asleep(Sleep(at: Option.some(a), number: number2, ..)) => {
+return ((*a) == at2) ? Option.some(*number2) : Option.none;
+}
+_ => {
+return Option.none;
+}
+}
+};
+var there: Vec[(u64, usize)] = self.threads.iter().enumerate().filter_map(fn [&number3] (p0: (usize, &Thread)) -> Option[(u64, usize)] {
+let (i, t2) = p0;
+return Option.some(((number3(t2) orelse return Option.none), i));
+}).collect[Vec[(u64, usize)]]();
+if there.is_empty() {
+break;
+}
+there.sort();
+let i2: usize = there[self.dice.as_mut().map(fn [&there] (d: &mut Dice) -> usize {
+return d.below(there.len());
+}) orelse 0].1;
+match core.mem.take(&mut self.threads[i2].state) {
+ThreadsState.asleep(s) => {
+(self.memory.quietly(fn [&s] (m: &mut MemoryMemory) -> Result[(), MemoryWrong] {
+return m.write(s.to, 8, 0);
+}).get() catch e5 => return Result.err(Fault.from_memory_wrong(e5)));
+}
+_ => {
+}
+}
+woken += 1;
+self.news = true;
+}
+return Result.ok(ThreadsCalled.gives(u128.from(woken), 8));
+}
+_ => {
+return Result.err(wrong("a request about a futex that the interpreter does not know"));
+}
+}
+}
+
+}
+
+impl Valid {
+pub fn shown(self) -> static str {
+return match self {
+Valid.all => "All",
+Valid.bool => "Bool",
+Valid.char => "Char",
+};
+}
+
+}
+
+impl Do {
+pub fn is_shared(&self) effects [alloc, trap] -> bool {
+return self is Do.atomic_store(..) | Do.atomic_load(..) | Do.atomic(..) | Do.exchange_if(..) | Do.fence(_);
+}
+
+}
+
+impl Translate {
+pub fn kind(&self, t: Ty) effects [alloc, trap] -> Rc[TyKind] {
+return self.m.layouts.cx.types.kind(t);
+}
+
+pub fn size(&self, t: Ty) effects [alloc, trap] -> CodeAnswer[u64] {
+return Result.ok((self.m.layout(t).get() catch e => return Result.err(e)).size);
+}
+
+pub fn at(&mut self, p: &MirPlace) effects [alloc, trap] -> CodeAnswer[CodeAt] {
+var at2: CodeAt = CodeAt(offset: self.offsets[usize.from(p.local)], steps: Vec[CodeStep].new(), bits: Option.none);
+var ty2: Ty = self.mir.locals[usize.from(p.local)].ty;
+var variant2: u32 = 0;
+let add2 = fn (at3: &mut CodeAt, n: u64) {
+match at3.steps.last_mut() {
+_ if (n == 0) => {
+
+}
+Option.none => {
+at3.offset += n;
+}
+Option.some(CodeStep.add(m)) => {
+*m += n;
+}
+Option.some(_) => {
+at3.steps.push(CodeStep.add(n));
+}
+}
+};
+for (step2, to) in &p.steps {
+match step2 {
+Proj.deref => {
+match &*self.kind(ty2) {
+TyKind.adt(_, _) => {
+match &(self.m.layout(ty2).get() catch e => return Result.err(e)).shape {
+LayoutShape.parts(o) => {
+add2(&mut at2, o[0]);
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+let object: bool = is_object(self.m.layouts.cx, *to);
+let raw: bool = not ((&*self.kind(ty2)) is TyKind.ref_(_) | TyKind.ref_mut(_));
+at2.steps.push(CodeStep.follow(fat: object, align: object ? 1 : (self.m.layout(*to).get() catch e2 => return Result.err(e2)).align.max(1), raw: raw));
+}
+Proj.variant(v) => {
+variant2 = *v;
+}
+Proj.field(i) => {
+match &(self.m.layout(ty2).get() catch e3 => return Result.err(e3)).shape {
+LayoutShape.parts(o2) => {
+add2(&mut at2, o2[usize.from(*i)]);
+}
+LayoutShape.tagged(variants, ..) => {
+add2(&mut at2, variants[usize.from(variant2)][usize.from(*i)]);
+}
+LayoutShape.nullable(parts: parts2, ..) => {
+add2(&mut at2, parts2[usize.from(*i)]);
+}
+LayoutShape.bits(parts3) => {
+at2.bits = Option.some(parts3[usize.from(*i)]);
+}
+_ => {
+return Result.err(self.m.confused("a field of something without fields"));
+}
+}
+variant2 = 0;
+}
+Proj.index(l) => {
+let stride: u64 = (self.size(*to).get() catch e4 => return Result.err(e4));
+if not ((&*self.kind(ty2)) is TyKind.array(_, _)) {
+at2.steps.push(CodeStep.follow(fat: false, align: (self.m.layout(*to).get() catch e5 => return Result.err(e5)).align.max(1), raw: false));
+}
+at2.steps.push(CodeStep.element(self.offsets[usize.from(*l)], stride));
+}
+}
+ty2 = *to;
+}
+return Result.ok(at2);
+}
+
+pub fn val(&mut self, o: &Operand) effects [alloc, trap] -> CodeAnswer[Val] {
+var value: Val;
+match o {
+Operand.copy(p) | Operand.move(p) => {
+let ty2: Ty = p.ty(&*self.mir);
+let n: Num = num(&*self.kind(ty2));
+let valid: Valid = match &*self.kind(ty2) {
+TyKind.bool => Valid.bool,
+TyKind.char => Valid.char,
+_ => Valid.all,
+};
+value = Val.at((self.at(p).get() catch e => return Result.err(e)), (self.size(ty2).get() catch e2 => return Result.err(e2)), n, valid);
+}
+Operand.const_(c, ty3) => {
+let size2: u64 = (self.size(*ty3).get() catch e3 => return Result.err(e3));
+var v: u128;
+match c {
+Constant.int(v2) => {
+v = *v2;
+}
+Constant.float(v3) => {
+v = (size2 == 4) ? u128.from(f32.round_from(*v3).to_bits()) : u128.from((*v3).to_bits());
+}
+Constant.str(s) => {
+v = (self.m.literal(s.as_bytes()).get() catch e4 => return Result.err(e4));
+}
+Constant.bytes(s2) => {
+v = (self.m.literal(s2.span()).get() catch e5 => return Result.err(e5));
+}
+Constant.fn_(i) => {
+v = u128.from(self.m.address_of(i.clone()));
+}
+Constant.static_(d) => {
+v = u128.from((self.m.static_address(*d).get() catch e6 => return Result.err(e6)));
+}
+Constant.variant(v4) => {
+v = match &(self.m.layout(*ty3).get() catch e7 => return Result.err(e7)).shape {
+LayoutShape.tagged(tags, ..) => tags[usize.from(*v4)],
+_ => return Result.err(self.m.confused("a variant of something that is not an enum")),
+};
+}
+Constant.unknown => {
+return Result.err(self.m.confused("a constant that is not known"));
+}
+}
+value = Val.const_(v);
+}
+}
+return Result.ok(value);
+}
+
+pub fn num_of(&self, o: &Operand) effects [alloc, trap] -> Num {
+let ty2: Ty = match o {
+Operand.copy(p) | Operand.move(p) => p.ty(&*self.mir),
+Operand.const_(_, t) => *t,
+};
+return num(&*self.kind(ty2));
+}
+
+pub fn ty_of(&self, o: &Operand) effects [alloc, trap] -> Ty {
+return match o {
+Operand.copy(p) | Operand.move(p) => p.ty(&*self.mir),
+Operand.const_(_, t) => *t,
+};
+}
+
+pub fn sides(&mut self, p0: (usize, usize), cond: &Operand) effects [alloc, trap] -> CodeAnswer[Option[Box[Sides]]] {
+let (block, before) = p0;
+let cx = self.m.layouts.cx;
+let mir: Rc[Mir] = self.mir.clone();
+var a: &Operand;
+var b: &Operand;
+match compared(&*mir, fn [cx] (d: DefId) -> String {
+return String.from(cx.def(d).name);
+}, block, before, cond) {
+Option.some((a2, b2)) => {
+a = a2;
+b = b2;
+}
+_ => {
+return Result.ok(Option.none);
+}
+}
+return Result.ok(Option.some(Box[Sides].new(Sides(n0: ((self.val(a).get() catch e => return Result.err(e)), self.ty_of(a)), n1: ((self.val(b).get() catch e2 => return Result.err(e2)), self.ty_of(b))))));
+}
+
+pub fn trouble(&self, what: String, pos: Pos) effects [alloc, trap] -> Trouble {
+return Trouble(what: what, place: describe(self.m.layouts.cx, pos));
+}
+
+pub fn tags(&mut self, t: Ty) effects [alloc, trap] -> CodeAnswer[Tags] {
+let value: Tags = match &(self.m.layout(t).get() catch e => return Result.err(e)).shape {
+LayoutShape.tagged(tag, tags, ..) => Tags.tag(*tag, tags.clone()),
+LayoutShape.nullable(payload, pointer, ..) => Tags.pointer(*pointer, *payload),
+_ => return Result.err(self.m.confused("the variant of something that is not an enum")),
+};
+return Result.ok(value);
+}
+
+pub fn stmt(&mut self, s: &MirStmtKind, pos: Pos, at2: (usize, usize), out: &mut Vec[Do]) effects [alloc, trap] -> CodeAnswer[()] {
+var value: Do;
+match s {
+MirStmtKind.assign(to, r) => {
+let ty2: Ty = to.ty(&*self.mir);
+let size2: u64 = (self.size(ty2).get() catch e => return Result.err(e));
+let target2: CodeAt = (self.at(to).get() catch e2 => return Result.err(e2));
+return self.rvalue(target2, ty2, size2, r, pos, out);
+}
+MirStmtKind.overflowing(op: op2, a, b, value: value2, overflow) => {
+var int: Int;
+match self.num_of(a) {
+Num.int(int2) => {
+int = int2;
+}
+_ => {
+return Result.err(self.m.confused("arithmetic on something that is not a number"));
+}
+}
+value = Do.overflowing(op: *op2, a: (self.val(a).get() catch e3 => return Result.err(e3)), b: (self.val(b).get() catch e4 => return Result.err(e4)), int: int, value: (self.at(value2).get() catch e5 => return Result.err(e5)), overflow: (self.at(overflow).get() catch e6 => return Result.err(e6)));
+}
+MirStmtKind.assert_(c, t) => {
+let trouble: Trouble = self.trouble(t.text(), pos);
+let sides: Option[Box[Sides]] = match t {
+Trap.assert_ => (self.sides(at2, c).get() catch e7 => return Result.err(e7)),
+_ => Option.none,
+};
+value = Do.assert_(cond: (self.val(c).get() catch e8 => return Result.err(e8)), trouble: trouble, sides: sides);
+}
+MirStmtKind.fill_memory(to: to2, byte, count: count2, ty: ty3) => {
+value = Do.fill_memory(to: (self.val(to2).get() catch e9 => return Result.err(e9)), byte: (self.val(byte).get() catch e10 => return Result.err(e10)), count: (self.val(count2).get() catch e11 => return Result.err(e11)), size: (self.size(*ty3).get() catch e12 => return Result.err(e12)), align: (self.m.layout(*ty3).get() catch e13 => return Result.err(e13)).align.max(1));
+}
+MirStmtKind.copy_memory(to: to3, from, count: count3, ty: ty4) => {
+value = Do.copy_memory(to: (self.val(to3).get() catch e14 => return Result.err(e14)), from: (self.val(from).get() catch e15 => return Result.err(e15)), count: (self.val(count3).get() catch e16 => return Result.err(e16)), size: (self.size(*ty4).get() catch e17 => return Result.err(e17)), align: (self.m.layout(*ty4).get() catch e18 => return Result.err(e18)).align.max(1));
+}
+MirStmtKind.end(_) | MirStmtKind.open(_, _) | MirStmtKind.watch(_, _) | MirStmtKind.fence(_, true) => {
+return Result.ok(());
+}
+MirStmtKind.fence(order2, false) => {
+value = Do.fence((self.val(order2).get() catch e19 => return Result.err(e19)));
+}
+MirStmtKind.spin_hint => {
+value = Do.yield;
+}
+MirStmtKind.asm_(a2) if (a2.template.starts_with("/*") and a2.template.ends_with("*/")) => {
+for o in &a2.operands {
+match (&o.input, o.output) {
+(Option.some(from2), Option.some(to4)) => {
+(self.stmt(&MirStmtKind.assign(MirPlace(local: to4, steps: Vec[(Proj, Ty)].new()), Rvalue.use_(from2.clone())), pos, at2, out).get() catch e20 => return Result.err(e20));
+}
+_ => {
+}
+}
+}
+return Result.ok(());
+}
+MirStmtKind.asm_(_) => {
+value = Do.asm_(describe(self.m.layouts.cx, pos));
+}
+MirStmtKind.atomic_store(p, v, order3) => {
+let size3: u64 = (self.size(self.ty_of(v)).get() catch e21 => return Result.err(e21));
+value = Do.atomic_store(p: (self.val(p).get() catch e22 => return Result.err(e22)), v: (self.val(v).get() catch e23 => return Result.err(e23)), size: size3, order: (self.val(order3).get() catch e24 => return Result.err(e24)));
+}
+MirStmtKind.volatile_store(p2, v2) => {
+let size4: u64 = (self.size(self.ty_of(v2)).get() catch e25 => return Result.err(e25));
+value = Do.store(p: (self.val(p2).get() catch e26 => return Result.err(e26)), v: (self.val(v2).get() catch e27 => return Result.err(e27)), size: size4);
+}
+}
+out.push(value);
+return Result.ok(());
+}
+
+pub fn rvalue(&mut self, to: CodeAt, ty2: Ty, size2: u64, r: &Rvalue, pos: Pos, out: &mut Vec[Do]) effects [alloc, trap] -> CodeAnswer[()] {
+let kind2: Rc[TyKind] = self.kind(ty2);
+let target2: Num = num(&*kind2);
+var value: Do;
+label once loop {
+match r {
+Rvalue.use_(o) => {
+value = Do.copy(to: to, value: (self.val(o).get() catch e => return Result.err(e)), size: size2);
+break once;
+}
+Rvalue.reborrow(p) => {
+let v: Val = (self.val(&Operand.copy(p.clone())).get() catch e2 => return Result.err(e2));
+value = Do.copy(to: to, value: v, size: size2);
+break once;
+}
+Rvalue.ref_(_, p2) | Rvalue.address(p2) => {
+let fat: bool = is_object(self.m.layouts.cx, p2.ty(&*self.mir));
+let follows: bool = (r is Rvalue.ref_(_, _)) and p2.steps.iter().any(fn (s: &(Proj, Ty)) -> bool {
+return s.0 is Proj.deref | Proj.index(_);
+});
+var whole: Option[(u64, u64)];
+if follows and (not fat) {
+let l: Rc[LayoutLayout] = (self.m.layout(p2.ty(&*self.mir)).get() catch e3 => return Result.err(e3));
+whole = Option.some((l.size, l.align.max(1)));
+} else {
+whole = Option.none;
+}
+var before: Ty = self.mir.locals[usize.from(p2.local)].ty;
+var raw: bool = false;
+for (step2, to2) in &p2.steps {
+match step2 {
+Proj.deref => {
+raw = (&*self.kind(before)) is TyKind.ptr(_) | TyKind.ptr_mut(_);
+}
+Proj.index(_) if (not ((&*self.kind(before)) is TyKind.array(_, _))) => {
+raw = false;
+}
+_ => {
+
+}
+}
+before = *to2;
+}
+let lends2: Option[Lends] = (raw and (r is Rvalue.ref_(_, _))) ? (lending(&*self.m, ty2).get() catch e5 => return Result.err(e5)) : Option.none;
+value = Do.borrow(to: to, of: (self.at(p2).get() catch e6 => return Result.err(e6)), fat: fat, whole: whole, lends: lends2);
+break once;
+}
+Rvalue.binary(op2, a, b) => {
+let n: Num = self.num_of(a);
+value = Do.binary(to: to, op: *op2, a: (self.val(a).get() catch e7 => return Result.err(e7)), b: (self.val(b).get() catch e8 => return Result.err(e8)), num: n, checked: Option.none, size: size2);
+break once;
+}
+Rvalue.checked(op3, a2, b2) => {
+let n2: Num = self.num_of(a2);
+let trouble: Trouble = self.trouble(Trap.overflow(*op3).text(), pos);
+value = Do.binary(to: to, op: *op3, a: (self.val(a2).get() catch e9 => return Result.err(e9)), b: (self.val(b2).get() catch e10 => return Result.err(e10)), num: n2, checked: Option.some(trouble), size: size2);
+break once;
+}
+Rvalue.neg(a3) => {
+value = Do.neg(to: to, a: (self.val(a3).get() catch e11 => return Result.err(e11)), num: target2, checked: Option.none, size: size2);
+break once;
+}
+Rvalue.checked_neg(a4) => {
+let of: Trap = Trap.negate_overflow;
+let trouble2: Trouble = self.trouble(of.text(), pos);
+value = Do.neg(to: to, a: (self.val(a4).get() catch e12 => return Result.err(e12)), num: target2, checked: Option.some(trouble2), size: size2);
+break once;
+}
+Rvalue.not_(a5) => {
+let n3: Num = ((&*kind2) is TyKind.bool) ? Num.raw : target2;
+value = Do.not_(to: to, a: (self.val(a5).get() catch e13 => return Result.err(e13)), num: n3, size: size2);
+break once;
+}
+Rvalue.convert(MirConvert.bits, a6) if ((&*self.kind(self.ty_of(a6)), &*kind2) is (TyKind.ptr(_) | TyKind.ptr_mut(_), TyKind.int(_))) => {
+value = Do.number(to: to, a: (self.val(a6).get() catch e14 => return Result.err(e14)), place: describe(self.m.layouts.cx, pos));
+break once;
+}
+Rvalue.convert(MirConvert.bits, a7) => {
+match (&*self.kind(self.ty_of(a7)), &*kind2) {
+(TyKind.ptr(_) | TyKind.ptr_mut(_), TyKind.ref_(e15) | TyKind.ref_mut(e15)) => {
+if not is_object(self.m.layouts.cx, *e15) {
+{
+let l2: Rc[LayoutLayout] = (self.m.layout(*e15).get() catch e16 => return Result.err(e16));
+value = Do.trust(to: to, a: (self.val(a7).get() catch e17 => return Result.err(e17)), size: l2.size, align: l2.align.max(1), lends: (lending(&*self.m, ty2).get() catch e18 => return Result.err(e18)));
+}
+break once;
+}
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+match r {
+Rvalue.convert(MirConvert.bits, a8) if ((&*self.kind(self.ty_of(a8)), &*kind2) is (TyKind.int(_), TyKind.ptr(_) | TyKind.ptr_mut(_))) => {
+value = Do.pointer(to: to, a: (self.val(a8).get() catch e19 => return Result.err(e19)));
+}
+Rvalue.convert(how, a9) => {
+let from: Num = self.num_of(a9);
+value = Do.convert(to: to, how: *how, a: (self.val(a9).get() catch e20 => return Result.err(e20)), from: from, into: target2, size: size2);
+}
+Rvalue.math(op4, a10) => {
+let n4: Num = self.num_of(a10);
+value = Do.math(to: to, op: *op4, a: (self.val(a10).get() catch e21 => return Result.err(e21)), num: n4, size: size2);
+}
+Rvalue.new(variant2, parts2) => {
+let layout: Rc[LayoutLayout] = (self.m.layout(ty2).get() catch e22 => return Result.err(e22));
+var list2: Vec[(u64, u64, Val)] = Vec[(u64, u64, Val)].new();
+match &layout.shape {
+LayoutShape.bits(places2) => {
+var fields: Vec[(u32, u32, Val)] = Vec[(u32, u32, Val)].new();
+for (i, o2) in parts2 {
+let (first, width) = places2[usize.from(*i)];
+fields.push((first, width, (self.val(o2).get() catch e23 => return Result.err(e23))));
+}
+out.push(Do.bits(to: to, parts: fields, size: size2));
+return Result.ok(());
+}
+_ => {
+}
+}
+let value2: (Vec[u64], Option[(u64, u128)], Option[u64]) = match &layout.shape {
+LayoutShape.parts(o3) => (o3.clone(), Option.none, Option.none),
+LayoutShape.tagged(tag, tags, variants) => (variants[usize.from(*variant2)].clone(), Option.some((*tag, tags[usize.from(*variant2)])), Option.none),
+LayoutShape.nullable(payload, parts: parts3, pointer) => (parts3.clone(), Option.none, (payload != variant2) ? Option.some(*pointer) : Option.none),
+_ => return Result.err(self.m.confused("a value made of parts that has none")),
+};
+let (offsets, tag2, null) = value2;
+for (i2, o4) in parts2 {
+let n5: u64 = (self.size(self.ty_of(o4)).get() catch e24 => return Result.err(e24));
+list2.push((offsets[usize.from(*i2)], n5, (self.val(o4).get() catch e25 => return Result.err(e25))));
+}
+value = Do.new(to: to, parts: list2, tag: tag2, null: null);
+}
+Rvalue.array(parts4) => {
+var list3: Vec[(u64, u64, Val)] = Vec[(u64, u64, Val)].new();
+var at2: u64 = 0;
+for o5 in parts4 {
+let n6: u64 = (self.size(self.ty_of(o5)).get() catch e26 => return Result.err(e26));
+list3.push((at2, n6, (self.val(o5).get() catch e27 => return Result.err(e27))));
+at2 += n6;
+}
+value = Do.new(to: to, parts: list3, tag: Option.none, null: Option.none);
+}
+Rvalue.repeat(o6, count2) => {
+let n7: u64 = (self.size(self.ty_of(o6)).get() catch e28 => return Result.err(e28));
+value = Do.repeat(to: to, value: (self.val(o6).get() catch e29 => return Result.err(e29)), size: n7, count: *count2);
+}
+Rvalue.constants(i3, count3) => {
+var e30: &Ty;
+match &*kind2 {
+TyKind.array(e31, _) => {
+e30 = e31;
+}
+_ => {
+return Result.err(self.m.confused("an array of constants that is none"));
+}
+}
+value = Do.constants(to: to, from: (self.m.constant(i3).get() catch e32 => return Result.err(e32)), size: (self.size(*e30).get() catch e33 => return Result.err(e33)), count: *count3);
+}
+Rvalue.variant(p3) => {
+let tags2: Tags = (self.tags(p3.ty(&*self.mir)).get() catch e34 => return Result.err(e34));
+value = Do.variant(to: to, of: (self.at(p3).get() catch e35 => return Result.err(e35)), tags: tags2);
+}
+Rvalue.view(a11, b3) => {
+var view2: Option[(u64, u64)];
+match &*kind2 {
+TyKind.span(e36) | TyKind.span_mut(e36) => {
+let l3: Rc[LayoutLayout] = (self.m.layout(*e36).get() catch e37 => return Result.err(e37));
+view2 = Option.some((l3.size, l3.align.max(1)));
+}
+TyKind.str => {
+view2 = Option.some((1_u64, 1_u64));
+}
+_ => {
+view2 = Option.none;
+}
+}
+value = Do.pair(to: to, a: (self.val(a11).get() catch e38 => return Result.err(e38)), b: (self.val(b3).get() catch e39 => return Result.err(e39)), view: view2, lends: (lending(&*self.m, ty2).get() catch e40 => return Result.err(e40)));
+}
+Rvalue.view_ptr(a12) => {
+value = Do.half(to: to, a: (self.val(a12).get() catch e41 => return Result.err(e41)), second: false);
+}
+Rvalue.view_len(a13) => {
+value = Do.half(to: to, a: (self.val(a13).get() catch e42 => return Result.err(e42)), second: true);
+}
+Rvalue.dyn_(a14, r2) => {
+let object: Ty = match &*kind2 {
+TyKind.ref_(e43) | TyKind.ref_mut(e43) | TyKind.ptr(e43) | TyKind.ptr_mut(e43) => *e43,
+_ => return Result.err(self.m.confused("a trait object without a pointer")),
+};
+let me: Ty = self.m.layouts.cx.types.plain(r2.self_ty());
+let table2: u64 = (self.m.table(me, object).get() catch e44 => return Result.err(e44));
+value = Do.pair(to: to, a: (self.val(a14).get() catch e45 => return Result.err(e45)), b: Val.const_(u128.from(table2)), view: Option.none, lends: Option.none);
+}
+Rvalue.callable(a15, what) => {
+let code: u64 = self.m.address_of(Instance.call(*what));
+value = Do.pair(to: to, a: (self.val(a15).get() catch e46 => return Result.err(e46)), b: Val.const_(u128.from(code)), view: Option.none, lends: Option.none);
+}
+Rvalue.size_of(a16) | Rvalue.align_of(a16) => {
+let align: bool = r is Rvalue.align_of(_);
+let behind: Ty = match &*self.kind(self.ty_of(a16)) {
+TyKind.ref_(e47) | TyKind.ref_mut(e47) | TyKind.ptr(e47) | TyKind.ptr_mut(e47) => *e47,
+_ => return Result.err(self.m.confused("the size behind something that is no pointer")),
+};
+var fixed: Option[u64];
+if is_object(self.m.layouts.cx, behind) {
+fixed = Option.none;
+} else {
+let l4: Rc[LayoutLayout] = (self.m.layout(behind).get() catch e48 => return Result.err(e48));
+fixed = Option.some(align ? l4.align : l4.size);
+}
+value = Do.size_of(to: to, a: (self.val(a16).get() catch e49 => return Result.err(e49)), fixed: fixed, align: align);
+}
+Rvalue.offset(p4, n8) => {
+let behind2: Ty = match &*self.kind(self.ty_of(p4)) {
+TyKind.ptr(e50) | TyKind.ptr_mut(e50) => *e50,
+_ => return Result.err(self.m.confused("an offset from something that is no pointer")),
+};
+value = Do.offset(to: to, p: (self.val(p4).get() catch e51 => return Result.err(e51)), n: (self.val(n8).get() catch e52 => return Result.err(e52)), size: (self.size(behind2).get() catch e53 => return Result.err(e53)));
+}
+Rvalue.atomic_load(p5, order2) => {
+value = Do.atomic_load(to: to, p: (self.val(p5).get() catch e54 => return Result.err(e54)), size: size2, order: (self.val(order2).get() catch e55 => return Result.err(e55)));
+}
+Rvalue.volatile_load(p6) => {
+value = Do.load(to: to, p: (self.val(p6).get() catch e56 => return Result.err(e56)), size: size2);
+}
+Rvalue.has_feature(_) => {
+value = Do.feature(to: to, place: describe(self.m.layouts.cx, pos));
+}
+Rvalue.atomic(op5, p7, v2, order3) => {
+var int: Int;
+match target2 {
+Num.int(i4) => {
+int = i4;
+}
+_ => {
+int = Int.usize;
+}
+}
+value = Do.atomic(to: to, op: *op5, p: (self.val(p7).get() catch e57 => return Result.err(e57)), v: (self.val(v2).get() catch e58 => return Result.err(e58)), int: int, size: size2, order: (self.val(order3).get() catch e59 => return Result.err(e59)));
+}
+Rvalue.atomic_exchange_if(list4) => {
+let list5 = &*(*list4);
+let p8 = &list5[0];
+let a17 = &list5[1];
+let b4 = &list5[2];
+let success = &list5[3];
+let failure = &list5[4];
+value = Do.exchange_if(to: to, p: (self.val(p8).get() catch e60 => return Result.err(e60)), a: (self.val(a17).get() catch e61 => return Result.err(e61)), b: (self.val(b4).get() catch e62 => return Result.err(e62)), size: size2, success: (self.val(success).get() catch e63 => return Result.err(e63)), failure: (self.val(failure).get() catch e64 => return Result.err(e64)));
+}
+_ => {
+trap("one of the arms is taken");
+}
+}
+break;
+}
+out.push(value);
+return Result.ok(());
+}
+
+pub fn term(&mut self, t: &Term, pos: Pos, stmts: &mut Vec[Do]) effects [alloc, trap] -> CodeAnswer[CodeEnd] {
+var value: CodeEnd;
+match t {
+Term.goto(b) => {
+value = CodeEnd.goto(*b);
+}
+Term.switch(o, cases2, other) => {
+value = CodeEnd.switch((self.val(o).get() catch e => return Result.err(e)), cases2.clone(), *other);
+}
+Term.drop(p, next) => {
+let ty2: Ty = p.ty(&*self.mir);
+let what: What = is_object(self.m.layouts.cx, ty2) ? What.object : What.known(self.m.function(Instance.drop(ty2)));
+value = CodeEnd.drop(of: (self.at(p).get() catch e2 => return Result.err(e2)), what: what, next: *next);
+}
+Term.return_ => {
+value = CodeEnd.return_;
+}
+Term.fail_ => {
+value = CodeEnd.fail_;
+}
+Term.trap_(t2) => {
+let trouble: Trouble = self.trouble(t2.text(), pos);
+var message: Option[Val];
+match t2 {
+Trap.message(o2) => {
+message = Option.some((self.val(o2).get() catch e3 => return Result.err(e3)));
+}
+_ => {
+message = Option.none;
+}
+}
+value = CodeEnd.trap_(trouble, message);
+}
+Term.unreachable => {
+value = CodeEnd.unreachable;
+}
+Term.call(c) => {
+let to: CodeAt = (self.at(&c.dest).get() catch e4 => return Result.err(e4));
+var who: Who;
+match &c.callee {
+MirCallee.direct(i) if i is Instance.value(_, _) => {
+let from: u64 = (self.m.constant(i).get() catch e5 => return Result.err(e5));
+let size2: u64 = (self.size(c.dest.ty(&*self.mir)).get() catch e6 => return Result.err(e6));
+let bytes2: Vec[u8] = (self.m.memory_bytes(from, size2).get() catch e7 => return Result.err(e7));
+if size2 <= 16 {
+var v: [u8; 16] = [0; 16];
+v.span_mut()[0..usize.truncate(size2)].copy_from(bytes2.span());
+stmts.push(Do.copy(to: to, value: Val.const_(u128.from_le_bytes(v)), size: size2));
+} else {
+stmts.push(Do.load(to: to, p: Val.const_(u128.from(from)), size: size2));
+}
+return Result.ok(c.next.map(fn (x: u32) -> CodeEnd {
+return CodeEnd.goto(x);
+}) orelse CodeEnd.unreachable);
+}
+MirCallee.direct(i2) => {
+who = Who.known(self.m.function(i2.clone()));
+}
+MirCallee.foreign(d) => {
+who = Who.host(String.from(self.m.layouts.cx.def(*d).name), describe(self.m.layouts.cx, pos));
+}
+MirCallee.virtual(i3, _) => {
+who = Who.virtual(*i3);
+}
+MirCallee.pointer(o3, _) => {
+who = Who.pointer((self.val(o3).get() catch e8 => return Result.err(e8)));
+}
+MirCallee.callable(o4, _) => {
+who = Who.callable((self.val(o4).get() catch e9 => return Result.err(e9)));
+}
+MirCallee.abstract(_, _) => {
+return Result.err(self.m.confused("a call of something that is not known"));
+}
+}
+var args: Vec[(Val, u64)] = Vec[(Val, u64)].new();
+for a in &c.args {
+args.push(((self.val(a).get() catch e10 => return Result.err(e10)), (self.size(self.ty_of(a)).get() catch e11 => return Result.err(e11))));
+}
+let fail_: Option[(CodeAt, u32)] = match &c.fail_ {
+Option.some((p2, b2)) => Option.some(((self.at(p2).get() catch e12 => return Result.err(e12)), *b2)),
+Option.none => Option.none,
+};
+value = CodeEnd.call(who: who, args: args, to: to, next: c.next, fail_: fail_);
+}
+}
+return Result.ok(value);
+}
+
+}
+
+impl Way {
+pub const UNKNOWN: Way = Way(loan: ANY, raw: true);
+
+}
+
+impl Record {
+pub fn is_same(&self, of: LoansLoan, bytes2: (u64, u64)) effects [alloc, trap] -> bool {
+return (((self.of == of) and ((self.from, self.to) == bytes2)) and (not self.held)) and self.lost.is_empty();
+}
+
+}
+
+impl LoansLoans {
+pub fn live(&self, l_: LoansLoan) effects [alloc, trap] -> LoansLoan {
+var l: LoansLoan = l_;
+while ((l != 0) and (l != ANY)) and self.all[usize.from(l)].over {
+l = self.all[usize.from(l)].of;
+}
+return l;
+}
+
+pub fn is_full(&self) effects [alloc, trap] -> bool {
+return (self.all.len() - self.free.len()) > self.limit.max(FEW);
+}
+
+pub fn lend(&mut self, index: usize, bytes2: (u64, u64), exclusive: bool, held: bool, of: LoansLoan) effects [alloc, trap] -> LoansLoan {
+if self.all.is_empty() {
+self.all.push(Record.default());
+}
+let of2: u32 = self.live(of);
+if not exclusive {
+if not held {
+match self.lists.get(index).and_then(fn (l: &Lists) -> Option[&u32] {
+return l.shared.last();
+}) {
+Option.some(l2) => {
+if self.all[usize.from(*l2)].is_same(of2, bytes2) {
+return *l2;
+}
+}
+_ => {
+}
+}
+}
+}
+let field: u32 = u32.truncate(index);
+let field2: u64 = bytes2.0;
+let field3: u64 = bytes2.1;
+let field4: u64 = self.site;
+let rest: Record = Record.default();
+let r: Record = Record(of: of2, index: field, from: field2, to: field3, exclusive: exclusive, of_raw: not held, held: held, over: rest.over, lost: rest.lost, site: field4);
+var l3: u32;
+match self.free.pop() {
+Option.some(l4) => {
+self.all[usize.from(l4)] = r;
+l3 = l4;
+}
+Option.none => {
+self.all.push(r);
+l3 = u32.truncate(self.all.len()) - 1;
+}
+}
+while self.lists.len() <= index {
+self.lists.push(Lists.default());
+}
+let list2 = &mut self.lists[index];
+if exclusive {
+list2.exclusive.push(l3);
+} else {
+list2.shared.push(l3);
+}
+return l3;
+}
+
+pub fn end(&mut self, held: Span[LoansLoan]) effects [alloc, trap] {
+for l in held.iter().rev() {
+let r = &mut self.all[usize.from(*l)];
+let (part, part2): (bool, bool) = (true, false);
+r.over = part;
+r.held = part2;
+let (index, exclusive): (usize, bool) = (usize.from(r.index), r.exclusive);
+let list2 = &mut self.lists[index];
+let list3 = exclusive ? (&mut list2.exclusive) : (&mut list2.shared);
+match support.rposition(list3.iter(), fn [l] (x: &u32) -> bool {
+return x == l;
+}) {
+Option.some(i) => {
+let _ = list3.remove(i);
+}
+_ => {
+}
+}
+}
+}
+
+pub fn forget(&mut self, index: usize) effects [alloc, trap] {
+match self.lists.get_mut(index) {
+Option.some(l) => {
+l.exclusive.clear();
+l.shared.clear();
+}
+_ => {
+}
+}
+}
+
+pub fn used(&mut self, index: usize, bytes2: (u64, u64), way: Way, write: bool) effects [alloc, trap] -> Result[(), MemoryWrong] {
+let loan: u32 = self.live(way.loan);
+var l: u32 = loan;
+while (l != 0) and (l != ANY) {
+let r = &self.all[usize.from(l)];
+if (not way.raw) and (not r.over) and (usize.from(r.index) == index) and r.lost.iter().any(fn [bytes2] (x: &(u64, u64)) -> bool {
+return meets(*x, bytes2);
+}) {
+self.conflict = Option.some(("the other way was", r.site));
+return Result.err(MemoryWrong(n0: String.format(f"{loans_kind(r)} is used for memory that has been {r.exclusive ? "used in" : "written in"} another way since it was made")));
+}
+if r.of_raw and (not r.over) {
+break;
+}
+l = r.of;
+}
+let lists = self.lists.get(index) orelse {
+return Result.ok(());
+};
+if lists.exclusive.is_empty() and ((not write) or lists.shared.is_empty()) {
+return Result.ok(());
+}
+let through = fn [loan] (all2: Span[Record], x2: LoansLoan) -> bool {
+var l2: u32 = loan;
+while ((l2 != 0) and (l2 != x2)) and (l2 != ANY) {
+l2 = all2[usize.from(l2)].of;
+}
+return l2 != 0;
+};
+for shared in [false, true] {
+if shared and (not write) {
+break;
+}
+let list2 = shared ? (&lists.shared) : (&lists.exclusive);
+var gone: bool = false;
+for x3 in list2 {
+let r2 = &self.all[usize.from(*x3)];
+if (not meets((r2.from, r2.to), bytes2)) or (through(self.all.span(), *x3) and ((not shared) or (loan == ANY))) {
+continue;
+}
+if r2.held {
+let what = write ? "written" : "read";
+self.conflict = Option.some(("the borrow was lent", r2.site));
+return Result.err(MemoryWrong(n0: String.format(f"memory is {what} around {loans_kind(r2)} that a function has got and that is still in use there")));
+}
+let r3 = &mut self.all[usize.from(*x3)];
+r3.site = self.site;
+add(&mut r3.lost, (bytes2.0.max(r3.from), bytes2.1.min(r3.to)));
+let also: bool = r3.lost.span() == [(r3.from, r3.to)].span();
+gone = gone or also;
+}
+if gone {
+let all3 = &self.all;
+let left = fn [all3] (x4: &LoansLoan) -> bool {
+let r4 = &all3[usize.from(*x4)];
+return r4.lost.span() != [(r4.from, r4.to)].span();
+};
+let lists2 = &mut self.lists[index];
+if shared {
+lists2.shared.retain(fn [&left] (x5: &u32) -> bool {
+return left(x5);
+});
+} else {
+lists2.exclusive.retain(fn [&left] (x6: &u32) -> bool {
+return left(x6);
+});
+}
+return shared ? Result.ok(()) : self.shared_too(index, bytes2, way, write);
+}
+}
+return Result.ok(());
+}
+
+pub fn shared_too(&mut self, index: usize, bytes2: (u64, u64), way: Way, write: bool) effects [alloc, trap] -> Result[(), MemoryWrong] {
+return write ? self.used(index, bytes2, Way(loan: way.loan, raw: true), true) : Result.ok(());
+}
+
+pub fn sweep(&mut self, seen2: Vec[LoansLoan]) effects [alloc, trap] {
+var keep: Vec[bool] = Vec[bool].filled(self.all.len(), false);
+var looked: usize = 0;
+let held: Vec[u32] = self.all.iter().enumerate().filter(fn (r: &(usize, &Record)) -> bool {
+return r.1.held;
+}).map(fn (r2: (usize, &Record)) -> u32 {
+return u32.truncate(r2.0);
+}).collect[Vec[u32]]();
+for l_ in seen2.into_iter().chain(held.into_iter()) {
+var l: u32 = l_;
+looked += 1;
+while ((l != 0) and (l != ANY)) and (not core.mem.replace(&mut keep[usize.from(l)], true)) {
+l = self.all[usize.from(l)].of;
+}
+}
+for l2 in &mut self.lists {
+l2.exclusive.retain(fn [&keep] (x: &u32) -> bool {
+return keep[usize.from(*x)];
+});
+l2.shared.retain(fn [&keep] (x2: &u32) -> bool {
+return keep[usize.from(*x2)];
+});
+}
+self.free = (1_u32..u32.truncate(self.all.len())).rev().filter(fn [&keep] (l3: &u32) -> bool {
+return not keep[usize.from(*l3)];
+}).collect[Vec[u32]]();
+self.limit = (2 * keep.iter().filter(fn (k2: & &bool) -> bool {
+return *(*k2);
+}).count()).max(looked / 16);
+}
+
+}
+
+impl MachineFrame {
+pub fn new(code: Rc[Code], base: MemoryAddress, to: MemoryAddress, next: Option[u32], fail_: Option[(MemoryAddress, u32)]) effects [alloc, trap] -> MachineFrame {
+return MachineFrame(code: code, base: base, block: 0, at: 0, to: to, next: next, fail_: fail_, ways: (make[Way](), make[Way]()), held: Vec[u32].new(), from: 0);
+}
+
+pub fn site(&self) effects [alloc, trap] -> Site {
+return ((u64.from(self.code.number) << 40) | ((u64.from(self.block) & 0xf_ffff) << 20)) | (u64.from(self.at) & 0xf_ffff);
+}
+
+pub fn origin(&self) effects [alloc, trap] -> Site {
+return (self.code.library and (self.from != 0)) ? self.from : self.site();
+}
+
+}
+
+impl Trouble {
+pub fn stop(&self) effects [alloc, trap] -> Fault {
+return Fault.stop(MachineStop.trap_(what: self.what.clone(), place: self.place.clone(), about: Box[About].new(About.default())));
+}
+
+}
+
+impl Fault {
+pub fn from_memory_wrong(w: MemoryWrong) effects [alloc, trap] -> Fault {
+return Fault.wrong(w);
+}
+
+}
+
+impl Allocation {
+pub fn no_pointer(&mut self, at2: usize, size2: usize) effects [alloc, trap] {
+if not self.loans.is_empty() {
+for w in (at2 / 8)..(at2 + size2).div_ceil(8) {
+let whole: bool = (at2 <= (8 * w)) and (((8 * w) + 8) <= (at2 + size2));
+self.loans[w] = (whole or (self.loans[w] == 0)) ? 0 : ANY;
+}
+}
+}
+
+pub fn pointers(&mut self, loans: Span[LoansLoan], from: usize, at2: usize, size2: usize) effects [alloc, trap] {
+let any2: bool = (not loans.is_empty()) and loans[(from / 8)..(from + size2).div_ceil(8)].iter().any(fn (l: &u32) -> bool {
+return (*l) != 0;
+});
+if not any2 {
+self.no_pointer(at2, size2);
+return;
+}
+if self.loans.is_empty() {
+self.loans.resize(self.data.len().div_ceil(8), 0);
+}
+for w in (at2 / 8)..(at2 + size2).div_ceil(8) {
+let whole: bool = (at2 <= (8 * w)) and (((8 * w) + 8) <= (at2 + size2));
+self.loans[w] = (whole and ((from % 8) == (at2 % 8))) ? loans[(((8 * w) + from) - at2) / 8] : ANY;
+}
+}
+
+}
+
+impl MemoryMemory {
+pub fn index(address2: MemoryAddress) effects [alloc, trap] -> usize {
+return usize.truncate(address2 >> 32) & ((1 << INDEX) - 1);
+}
+
+pub fn loan_at(&self, address2: MemoryAddress) effects [alloc, trap] -> LoansLoan {
+match self.table.get(MemoryMemory.index(address2)) {
+Option.some(a) if (is_ours(address2) and (not a.loans.is_empty())) => {
+let at2: usize = usize.from(u32.truncate(address2));
+return (at2 % 8 == 0) ? (a.loans.get(at2 / 8).copied() orelse 0) : ANY;
+}
+_ => {
+return (address2 % 8 == 0) ? 0 : ANY;
+}
+}
+}
+
+pub fn made_through(&mut self, address2: MemoryAddress, loan: LoansLoan) effects [alloc, trap] {
+if loan != 0 {
+if is_ours(address2) {
+if address2 % 8 == 0 {
+match self.table.get_mut(MemoryMemory.index(address2)) {
+Option.some(a) => {
+if a.loans.is_empty() {
+a.loans.resize(a.data.len().div_ceil(8), 0);
+}
+match a.loans.get_mut(usize.from(u32.truncate(address2)) / 8) {
+Option.some(l) => {
+*l = loan;
+}
+_ => {
+}
+}
+}
+_ => {
+}
+}
+}
+}
+}
+}
+
+pub fn lend(&mut self, address2: MemoryAddress, size2: u64, exclusive: bool, held: bool, of: LoansLoan) effects [alloc, trap] -> LoansLoan {
+if (size2 == 0) or (not is_ours(address2)) {
+return of;
+}
+let (index, at2): (usize, u64) = (MemoryMemory.index(address2), u64.from(u32.truncate(address2)));
+self.table[index].lent = true;
+return self.loans.get_mut().lend(index, (at2, at2 + size2), exclusive, held, of);
+}
+
+pub fn used(&self, address2: MemoryAddress, size2: u64, way: Way, write: bool) effects [alloc, trap] -> MemoryAnswer[()] {
+let index: usize = MemoryMemory.index(address2);
+if (((size2 == 0) or (way.loan == ANY)) or ((way.loan == 0) and (not self.table.get(index).is_some_and(fn (a: &Allocation) -> bool {
+return a.lent;
+})))) or (not is_ours(address2)) {
+return Result.ok(());
+}
+let at2: u64 = u64.from(u32.truncate(address2));
+return self.loans.borrow_mut().used(index, (at2, at2 + size2), way, write);
+}
+
+pub fn given_back(&self, address2: MemoryAddress, way: Way) effects [alloc, trap] -> MemoryAnswer[()] {
+let size2: u64 = self.table.get(MemoryMemory.index(address2)).map(fn (a: &Allocation) -> u64 {
+return u64.from(a.data.len());
+}) orelse 0;
+return self.used(memory_start(address2), size2, Way(loan: way.loan, raw: true), true);
+}
+
+pub fn sweep(&mut self, others: Vec[LoansLoan]) effects [alloc, trap] {
+var list2: Vec[u32] = Vec.new();
+for x in self.table.iter() {
+let a = &x;
+if a.live {
+for x2 in x.loans.iter().copied() {
+list2.push(x2);
+}
+}
+}
+let stored = list2.into_iter();
+self.loans.get_mut().sweep(stored.chain(others.into_iter()).collect[Vec[LoansLoan]]());
+}
+
+pub fn allocate(&mut self, size2: u64, align: u64) effects [alloc, trap] -> Option[MemoryAddress] {
+if size2 > (MOST_MEMORY - self.used) {
+return Option.none;
+}
+self.used += size2;
+var index: u32;
+match self.free.pop() {
+Option.some(i) => {
+index = i;
+}
+Option.none => {
+if self.table.is_empty() {
+self.table.push(Allocation.default());
+}
+self.table.push(Allocation.default());
+index = u32.truncate(self.table.len()) - 1;
+}
+}
+let a = &mut self.table[usize.from(index)];
+a.live = true;
+a.align = align;
+a.data.clear();
+a.data.resize(usize.truncate(size2), 0);
+a.state.clear();
+a.state.resize(usize.truncate(size2), EMPTY);
+a.gaps = Rc[Vec[u64]].new(Vec[u64].new());
+a.loans.clear();
+a.lent = false;
+match a.shadow.get_mut() {
+Option.some(s) if self.watching => {
+self.order.get_mut().birth(s, size2);
+}
+s2 => {
+*s2 = self.watching ? Option.some(self.order.get_mut().born(size2)) : Option.none;
+}
+}
+return Option.some((MARK << 62) | (((u64.from(a.generation) << INDEX) | u64.from(index)) << 32));
+}
+
+pub fn release(&mut self, address2: MemoryAddress) effects [alloc, trap] -> MemoryAnswer[()] {
+let index: usize = (self.find(address2, 0).get() catch e => return Result.err(e));
+if u32.truncate(address2) != 0 {
+return Result.err(MemoryWrong(n0: String.from("memory is given back through a pointer into its middle")));
+}
+if self.watching and self.table[index].shadow.get_mut().is_some() {
+(self.written(index, 0, u64.from(self.table[index].data.len()), "gives back").get() catch e2 => return Result.err(e2));
+}
+if self.table[index].lent {
+self.loans.get_mut().forget(index);
+}
+let a = &mut self.table[index];
+self.used -= u64.from(a.data.len());
+a.live = false;
+a.generation = (a.generation + 1) % GENERATIONS;
+if a.data.capacity() > 4096 {
+a.data = Vec[u8].new();
+a.state = Vec[u8].new();
+}
+self.free.push(u32.truncate(index));
+return Result.ok(());
+}
+
+pub fn reallocate(&mut self, address2: MemoryAddress, size2: u64, align: u64) effects [alloc, trap] -> MemoryAnswer[Option[MemoryAddress]] {
+let before: u64 = u64.from(self.table[(self.find(address2, 0).get() catch e => return Result.err(e))].data.len());
+let new: u64 = self.allocate(size2, align) orelse {
+return Result.ok(Option.none);
+};
+(self.copy(new, address2, before.min(size2)).get() catch e2 => return Result.err(e2));
+(self.release(address2).get() catch e3 => return Result.err(e3));
+return Result.ok(Option.some(new));
+}
+
+pub fn find(&self, address2: MemoryAddress, size2: u64) effects [alloc, trap] -> MemoryAnswer[usize] {
+let index: usize = usize.truncate(address2 >> 32) & ((1 << INDEX) - 1);
+let generation: u8 = u8.truncate(address2 >> (32 + INDEX)) % GENERATIONS;
+let a3 = self.table.get(index).filter(fn [address2, index, generation] (a: & &Allocation) -> bool {
+return ((is_ours(address2) and (index != 0)) and (a.generation == generation)) and a.live;
+}) orelse {
+let what: static str = match address2 {
+0 => "a null pointer is followed",
+1..4096 => "a pointer to nothing is followed",
+a2 if is_ours(a2) => "a pointer is followed to memory that has ended",
+_ => "a pointer is followed that is only a number: in the interpreter there is nothing at such an address",
+};
+return Result.err(MemoryWrong(n0: String.from(what)));
+};
+let offset: u64 = u64.from(u32.truncate(address2));
+if (offset + size2) > u64.from(a3.data.len()) {
+return Result.err(MemoryWrong(n0: String.format(f"{size2} bytes at offset {offset} are outside an allocation of {a3.data.len()} bytes")));
+}
+return Result.ok(index);
+}
+
+pub fn separate(&mut self, address2: MemoryAddress, gaps: &Rc[Vec[u64]]) effects [alloc, trap] {
+if not gaps.is_empty() {
+match self.find(address2, 0) {
+Result.ok(i) => {
+let a = &mut self.table[i];
+for x in gaps.iter() {
+a.state.span_mut()[usize.truncate(*x)..usize.truncate((*x) + GAP_SIZE)].fill(GAP);
+}
+a.gaps = gaps.clone();
+}
+_ => {
+}
+}
+}
+}
+
+pub fn bytes(&self, address2: MemoryAddress, size2: u64) effects [alloc, trap] -> MemoryAnswer[Span[u8]] in self {
+let all2: Span[u8] = (self.raw(address2, size2).get() catch e => return Result.err(e));
+if size2 > 0 {
+let at2: usize = usize.from(u32.truncate(address2));
+let state = self.table[usize.truncate(address2 >> 32) & ((1 << INDEX) - 1)].state.span()[at2..(at2 + usize.truncate(size2))];
+match state.iter().find(fn (s: & &u8) -> bool {
+return (*(*s)) != WRITTEN;
+}) {
+Option.some(s2) => {
+return Result.err(unwritten(*s2));
+}
+_ => {
+}
+}
+}
+return Result.ok(all2);
+}
+
+pub fn raw(&self, address2: MemoryAddress, size2: u64) effects [alloc, trap] -> MemoryAnswer[Span[u8]] in self {
+if size2 == 0 {
+return Result.ok([].span());
+}
+let i: usize = (self.find(address2, size2).get() catch e => return Result.err(e));
+let at2: usize = usize.from(u32.truncate(address2));
+if self.watching {
+(self.seen(i, u64.from(at2), size2).get() catch e2 => return Result.err(e2));
+}
+return Result.ok(self.table[i].data.span()[at2..(at2 + usize.truncate(size2))]);
+}
+
+pub fn bytes_mut(&mut self, address2: MemoryAddress, size2: u64) effects [alloc, trap] -> MemoryAnswer[SpanMut[u8]] in self {
+if size2 == 0 {
+return Result.ok([].span_mut());
+}
+let i: usize = (self.find(address2, size2).get() catch e => return Result.err(e));
+let at2: usize = usize.from(u32.truncate(address2));
+if self.watching {
+(self.written(i, u64.from(at2), size2, "writes").get() catch e2 => return Result.err(e2));
+}
+let a = &mut self.table[i];
+(fill(a.state.span_mut()[at2..(at2 + usize.truncate(size2))]).get() catch e3 => return Result.err(e3));
+a.no_pointer(at2, usize.truncate(size2));
+return Result.ok(a.data.span_mut()[at2..(at2 + usize.truncate(size2))]);
+}
+
+pub fn read(&self, address2: MemoryAddress, size2: u64) effects [alloc, trap] -> MemoryAnswer[u128] {
+var out: [u8; 16] = [0; 16];
+out.span_mut()[0..usize.truncate(size2)].copy_from((self.bytes(address2, size2).get() catch e => return Result.err(e)));
+return Result.ok(u128.from_le_bytes(out));
+}
+
+pub fn write(&mut self, address2: MemoryAddress, size2: u64, value: u128) effects [alloc, trap] -> MemoryAnswer[()] {
+(self.bytes_mut(address2, size2).get() catch e => return Result.err(e)).copy_from(value.to_le_bytes().span()[0..usize.truncate(size2)]);
+return Result.ok(());
+}
+
+pub fn repeat(&mut self, first: MemoryAddress, size2: u64, count2: u64) effects [alloc, trap] -> MemoryAnswer[()] {
+let (all2, done_): (u64, u64) = (size2 * count2, size2);
+var done: u64 = done_;
+while done < all2 {
+let n: u64 = done.min(all2 - done);
+(self.copy(first + done, first, n).get() catch e => return Result.err(e));
+done += n;
+}
+return Result.ok(());
+}
+
+pub fn copy(&mut self, to: MemoryAddress, from: MemoryAddress, size2: u64) effects [alloc, trap] -> MemoryAnswer[()] {
+if (size2 == 0) or (to == from) {
+return Result.ok(());
+}
+let (a, b): (usize, usize) = ((self.find(from, size2).get() catch e => return Result.err(e)), (self.find(to, size2).get() catch e2 => return Result.err(e2)));
+let (x, y, n): (usize, usize, usize) = (usize.from(u32.truncate(from)), usize.from(u32.truncate(to)), usize.truncate(size2));
+if self.watching {
+(self.seen(a, u64.from(x), size2).get() catch e3 => return Result.err(e3));
+(self.written(b, u64.from(y), size2, "writes").get() catch e4 => return Result.err(e4));
+}
+if self.table[a].state.span()[x..(x + n)].contains(&GAP) or self.table[b].state.span()[y..(y + n)].contains(&GAP) {
+return Result.err(unwritten(GAP));
+}
+if a == b {
+support.copy_within(self.table[a].data.span_mut(), x..(x + n), y);
+support.copy_within(self.table[a].state.span_mut(), x..(x + n), y);
+if not self.table[a].loans.is_empty() {
+let first: usize = x / 8;
+let loans: Vec[u32] = self.table[a].loans.span()[first..(x + n).div_ceil(8)].to_vec();
+self.table[a].pointers(loans.span(), x - (8 * first), y, n);
+}
+return Result.ok(());
+}
+let from2: Vec[u8] = core.mem.replace(&mut self.table[a].data, Vec[u8].new());
+self.table[b].data.span_mut()[y..(y + n)].copy_from(from2.span()[x..(x + n)]);
+self.table[a].data = from2;
+let from3: Vec[u8] = core.mem.replace(&mut self.table[a].state, Vec[u8].new());
+self.table[b].state.span_mut()[y..(y + n)].copy_from(from3.span()[x..(x + n)]);
+self.table[a].state = from3;
+let from4: Vec[u32] = core.mem.replace(&mut self.table[a].loans, Vec[u32].new());
+self.table[b].pointers(from4.span(), x, y, n);
+self.table[a].loans = from4;
+return Result.ok(());
+}
+
+pub fn borrowed(&self, address2: MemoryAddress, size2: u64, align: u64) effects [alloc, trap] -> MemoryAnswer[()] {
+if not (address2 % align == 0) {
+return Result.err(misaligned(address2, align));
+}
+if size2 > 0 {
+let (i, at2): (usize, usize) = ((self.find(address2, size2).get() catch e => return Result.err(e)), usize.from(u32.truncate(address2)));
+if (self.table[i].state[at2] == GAP) or (self.table[i].state[(at2 + usize.truncate(size2)) - 1] == GAP) {
+return Result.err(unwritten(GAP));
+}
+}
+return Result.ok(());
+}
+
+pub fn moved(&self, address2: MemoryAddress, by: i64) effects [alloc, trap] -> MemoryAnswer[MemoryAddress] {
+let to: u64 = address2.wrapping_add(u64.truncate(by));
+if (by == 0) or (not is_ours(address2)) {
+return Result.ok(to);
+}
+let a = &self.table[(self.find(address2, 0).get() catch e => return Result.err(e))];
+let (from, end2): (i64, i64) = (i64.from(u32.truncate(address2)), i64.from(u32.truncate(address2)) + by);
+if (end2 < 0) or (end2 > i64.truncate(a.data.len())) {
+return Result.err(MemoryWrong(n0: String.format(f"a pointer goes to offset {end2} of an allocation of {a.data.len()} bytes")));
+}
+let first: u64 = u64.truncate(from.min(end2));
+let next: usize = a.gaps.partition_point(fn [first] (g: &u64) -> bool {
+return ((*g) + GAP_SIZE) <= first;
+});
+if a.gaps.get(next).is_some_and(fn [from, end2] (g2: &u64) -> bool {
+return (*g2) < u64.truncate(from.max(end2));
+}) {
+return Result.err(MemoryWrong(n0: String.from("a pointer leaves the variable that it was made of")));
+}
+return Result.ok(to);
+}
+
+pub fn found[T](&self, r: Result[T, Race]) effects [alloc, trap] -> MemoryAnswer[T] {
+var got: Result[T, MemoryWrong];
+match r {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+var value: MemoryWrong;
+{
+let wrong2: MemoryWrong = MemoryWrong(n0: e.what());
+*self.race.borrow_mut() = Option.some(e);
+value = wrong2;
+}
+got = Result.err(value);
+}
+}
+return got;
+}
+
+pub fn seen(&self, index: usize, offset: u64, size2: u64) effects [alloc, trap] -> MemoryAnswer[()] {
+let a = &self.table[index];
+var shadow: RefMut[Option[Shadow]] = a.shadow.borrow_mut();
+let s = shadow.get_or_insert_with(fn [a] () -> Shadow {
+return Shadow.before(u64.from(a.data.len()));
+});
+return self.found(self.order.borrow().read(s, offset, size2));
+}
+
+pub fn written(&mut self, index: usize, offset: u64, size2: u64, how: static str) effects [alloc, trap] -> MemoryAnswer[()] {
+let a = &mut self.table[index];
+let of = a.shadow.get_mut();
+let data2 = &a.data;
+let s = of.get_or_insert_with(fn [data2] () -> Shadow {
+return Shadow.before(u64.from(data2.len()));
+});
+let done: Result[(), Race] = self.order.get_mut().write(s, offset, size2, how);
+return self.found(done);
+}
+
+pub fn race(&self) effects [alloc, trap] -> Option[Race] {
+return self.race.borrow_mut().take();
+}
+
+pub fn alone(&mut self, dice: Option[Dice]) effects [alloc, trap] {
+self.watching = false;
+self.order = RefCell[OrderOrder].new(OrderOrder.new(dice));
+}
+
+pub fn start(&mut self) effects [alloc, trap] {
+self.watching = true;
+self.order.get_mut().start();
+}
+
+pub fn turn_to(&mut self, thread2: usize) effects [alloc, trap] {
+self.order.get_mut().turn_to(thread2);
+}
+
+pub fn joined(&mut self, thread2: usize) effects [alloc, trap] {
+self.order.get_mut().joined(thread2);
+}
+
+pub fn at(&mut self, site: Site) effects [alloc, trap] {
+self.order.get_mut().site = site;
+}
+
+pub fn quietly[T, F0: FnOnce(&mut MemoryMemory) effects [alloc, trap] -> T](&mut self, f: F0) effects [alloc, trap] -> T {
+let before: bool = self.watch(false);
+let done: T = f(self);
+self.watching = before;
+return done;
+}
+
+pub fn watch(&mut self, on: bool) effects [alloc, trap] -> bool {
+return core.mem.replace(&mut self.watching, on);
+}
+
+pub fn atomic(&self, address2: MemoryAddress, size2: u64) effects [alloc, trap] -> MemoryAnswer[(usize, u64, u128)] {
+if not (address2 % size2 == 0) {
+return Result.err(MemoryWrong(n0: String.format(f"an atomic access to {size2} bytes at an address that is no multiple of {size2}")));
+}
+let i: usize = (self.find(address2, size2).get() catch e => return Result.err(e));
+let at2: usize = usize.from(u32.truncate(address2));
+if self.table[i].state.span()[at2..(at2 + usize.truncate(size2))].iter().any(fn (s: &u8) -> bool {
+return (*s) != WRITTEN;
+}) {
+return Result.err(unwritten(self.table[i].state[at2]));
+}
+var value: [u8; 16] = [0; 16];
+value.span_mut()[0..usize.truncate(size2)].copy_from(self.table[i].data.span()[at2..(at2 + usize.truncate(size2))]);
+return Result.ok((i, u64.from(at2), u128.from_le_bytes(value)));
+}
+
+pub fn load(&self, address2: MemoryAddress, size2: u64, order2: OrderOrdering, last: bool) effects [alloc, trap] -> MemoryAnswer[u128] {
+let (i, at2, value): (usize, u64, u128) = (self.atomic(address2, size2).get() catch e => return Result.err(e));
+if not self.watching {
+return Result.ok(value);
+}
+let a = &self.table[i];
+var shadow: RefMut[Option[Shadow]] = a.shadow.borrow_mut();
+let s = shadow.get_or_insert_with(fn [a] () -> Shadow {
+return Shadow.before(u64.from(a.data.len()));
+});
+return self.found(self.order.borrow_mut().load(s, at2, u32.truncate(size2), value, order2, last));
+}
+
+pub fn store(&mut self, address2: MemoryAddress, size2: u64, order2: OrderOrdering, value: u128) effects [alloc, trap] -> MemoryAnswer[()] {
+var got: Result[(), MemoryWrong];
+match self.replace(address2, size2, order2, value, false) {
+Result.ok(_) => {
+got = Result.ok(());
+}
+Result.err(e) => {
+got = Result.err(e);
+}
+}
+return got;
+}
+
+pub fn exchange(&mut self, address2: MemoryAddress, size2: u64, order2: OrderOrdering, value: u128) effects [alloc, trap] -> MemoryAnswer[u128] {
+return self.replace(address2, size2, order2, value, true);
+}
+
+pub fn replace(&mut self, address2: MemoryAddress, size2: u64, order2: OrderOrdering, value: u128, after2: bool) effects [alloc, trap] -> MemoryAnswer[u128] {
+let (i, at2, old): (usize, u64, u128) = (self.atomic(address2, size2).get() catch e => return Result.err(e));
+let a = &mut self.table[i];
+if self.watching {
+let of = a.shadow.get_mut();
+let data2 = &a.data;
+let s = of.get_or_insert_with(fn [data2] () -> Shadow {
+return Shadow.before(u64.from(data2.len()));
+});
+let value2: u128 = (size2 < 16) ? (value & ((1 << (8 * size2)) - 1)) : value;
+let done: Result[(), Race] = self.order.get_mut().store(s, at2, u32.truncate(size2), (old, value2), order2, after2);
+(self.found(done).get() catch e2 => return Result.err(e2));
+}
+let (at3, n): (usize, usize) = (usize.truncate(at2), usize.truncate(size2));
+self.table[i].data.span_mut()[at3..(at3 + n)].copy_from(value.to_le_bytes().span()[0..n]);
+self.table[i].no_pointer(at3, n);
+if (n >= 8) and is_ours(u64.truncate(value)) {
+self.made_through(address2, ANY);
+}
+return Result.ok(old);
+}
+
+pub fn fence(&mut self, order2: OrderOrdering) effects [alloc, trap] {
+if self.watching {
+self.order.get_mut().fence(order2);
+}
+}
+
+pub fn allocation(&self, address2: MemoryAddress) effects [alloc, trap] -> MemoryAnswer[(MemoryAddress, Span[u8], u64)] in self {
+let i: usize = (self.find(address2, 0).get() catch e => return Result.err(e));
+return Result.ok((memory_start(address2), self.table[i].data.span(), self.table[i].align));
+}
+
+pub fn live(&self) effects [alloc, trap] -> usize {
+return self.table.iter().filter(fn (a: & &Allocation) -> bool {
+return a.live;
+}).count();
+}
+
+}
+
+impl Clock {
+pub fn at(&self, thread2: u32) effects [alloc, trap] -> u32 {
+return self.n0.get(usize.from(thread2)).copied() orelse 0;
+}
+
+pub fn knows(&self, m: Moment) effects [alloc, trap] -> bool {
+return m.time <= self.at(m.thread);
+}
+
+pub fn covers(&self, other: &Clock) effects [alloc, trap] -> bool {
+return other.n0.iter().enumerate().all(fn [self] (p0: (usize, &u32)) -> bool {
+let (i, t) = p0;
+return (*t) <= self.at(u32.truncate(i));
+});
+}
+
+pub fn set(&mut self, m: Moment) effects [alloc, trap] {
+let i: usize = usize.from(m.thread);
+if self.n0.len() <= i {
+self.n0.resize(i + 1, 0);
+}
+self.n0[i] = self.n0[i].max(m.time);
+}
+
+pub fn join(&mut self, other: &Clock) effects [alloc, trap] {
+if self.n0.len() < other.n0.len() {
+self.n0.resize(other.n0.len(), 0);
+}
+for x in self.n0.iter_mut().zip(other.n0.iter()) {
+let (a, b) = x;
+*a = (*a).max(*b);
+}
+}
+
+pub fn missing(&self, other: &Clock) effects [alloc, trap] -> u32 {
+return (0_u32..u32.truncate(other.n0.len())).find(fn [other, self] (i: &u32) -> bool {
+return other.at(*i) > self.at(*i);
+}) orelse 0;
+}
+
+}
+
+impl View {
+pub fn join(&mut self, other: &View) effects [alloc, trap] {
+self.known.join(&other.known);
+self.fenced.join(&other.fenced);
+self.fence = self.fence.max(other.fence);
+}
+
+}
+
+impl Shadow {
+pub fn new(size2: u64, birth: OrderCell) effects [alloc, trap] -> Shadow {
+return Shadow(unit: 3, size: size2, cells: Vec[OrderCell].filled(usize.truncate(size2.div_ceil(8)), birth), many: Vec[Clock].new(), atoms: BTreeMap[u64, Atom].new());
+}
+
+pub fn before(size2: u64) effects [alloc, trap] -> Shadow {
+return Shadow.new(size2, OrderCell.default());
+}
+
+pub fn cells(&mut self, offset: u64, size2: u64) effects [alloc, trap] -> Range[usize] {
+let end2: u64 = offset + size2;
+let size3 = self.size;
+let fits2 = fn [size3, offset, end2] (unit: u32) -> bool {
+return (offset % (1 << unit) == 0) and ((end2 % (1 << unit) == 0) or (end2 == size3));
+};
+if not fits2(self.unit) {
+let unit2: u32 = (0_u32..self.unit).rev().find(fn [&fits2] (u: &u32) -> bool {
+return fits2(*u);
+}) orelse 0;
+let each: usize = 1_usize << (self.unit - unit2);
+let count2: usize = usize.truncate(self.size.div_ceil(1 << unit2));
+var list2: Vec[OrderCell] = Vec.new();
+for x in self.cells.iter() {
+for x2 in core.iter.repeat_n(*x, each) {
+list2.push(x2);
+}
+}
+self.cells = list2.into_iter().take(count2).collect[Vec[OrderCell]]();
+self.unit = unit2;
+}
+return usize.truncate(offset >> self.unit)..usize.truncate(end2.div_ceil(1 << self.unit));
+}
+
+pub fn touched(&self, offset: u64, size2: u64) effects [alloc, trap] -> Vec[u64] {
+return self.atoms.range(offset.saturating_sub(16)..(offset + size2)).filter(fn [offset] (p0: &(&u64, &Atom)) -> bool {
+let (at2, a) = p0;
+return ((*(*at2)) + u64.from(a.size)) > offset;
+}).map(fn (x: (&u64, &Atom)) -> u64 {
+return *x.0;
+}).collect[Vec[u64]]();
+}
+
+}
+
+impl OrderOrdering {
+pub fn shown(self) -> static str {
+return match self {
+OrderOrdering.relaxed => "Relaxed",
+OrderOrdering.acquire => "Acquire",
+OrderOrdering.release => "Release",
+OrderOrdering.acq_rel => "AcqRel",
+OrderOrdering.seq_cst => "SeqCst",
+};
+}
+
+pub fn of(tag: u128) effects [alloc, trap] -> Option[OrderOrdering] {
+let value: OrderOrdering = match tag {
+0 => OrderOrdering.relaxed,
+1 => OrderOrdering.acquire,
+2 => OrderOrdering.release,
+3 => OrderOrdering.acq_rel,
+4 => OrderOrdering.seq_cst,
+_ => return Option.none,
+};
+return Option.some(value);
+}
+
+pub fn acquires(self) effects [alloc, trap] -> bool {
+return self is OrderOrdering.acquire | OrderOrdering.acq_rel | OrderOrdering.seq_cst;
+}
+
+pub fn releases(self) effects [alloc, trap] -> bool {
+return self is OrderOrdering.release | OrderOrdering.acq_rel | OrderOrdering.seq_cst;
+}
+
+}
+
+impl Race {
+pub fn what(&self) effects [alloc, trap] -> String {
+return String.format(f"data race: this thread {self.mine} memory that another thread has {self.theirs}, and nothing says which of them is first (CON-9)");
+}
+
+}
+
+impl Dice {
+pub fn next(&mut self) effects [alloc, trap] -> u64 {
+self.n0 = self.n0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+var z: u64 = self.n0;
+z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+return z ^ (z >> 31);
+}
+
+pub fn below(&mut self, n: usize) effects [alloc, trap] -> usize {
+return usize.truncate(self.next() % u64.from(n));
+}
+
+}
+
+impl OrderOrder {
+pub fn new(dice: Option[Dice]) effects [alloc, trap] -> OrderOrder {
+return OrderOrder(threads: Vec[Knowledge].from([Knowledge.default()]), now: 0, site: 0, fences: View.default(), count: 0, dice: dice);
+}
+
+pub fn moment(&self) effects [alloc, trap] -> Moment {
+let thread2: u32 = u32.truncate(self.now);
+return Moment(thread: thread2, time: self.threads[self.now].now.known.at(thread2));
+}
+
+pub fn tick(&mut self) effects [alloc, trap] {
+let m: Moment = self.moment();
+self.threads[self.now].now.known.set(Moment(thread: m.thread, time: m.time + 1));
+}
+
+pub fn known(&self) effects [alloc, trap] -> &Clock in self {
+return &self.threads[self.now].now.known;
+}
+
+pub fn start(&mut self) effects [alloc, trap] {
+var now: View = self.threads[self.now].now.clone();
+now.known.set(Moment(thread: u32.truncate(self.threads.len()), time: 1));
+let rest: Knowledge = Knowledge.default();
+self.threads.push(Knowledge(now: now, found: rest.found, released: rest.released));
+self.tick();
+}
+
+pub fn turn_to(&mut self, thread2: usize) effects [alloc, trap] {
+self.now = thread2;
+}
+
+pub fn joined(&mut self, thread2: usize) effects [alloc, trap] {
+let theirs: View = self.threads[thread2].now.clone();
+self.threads[self.now].now.join(&theirs);
+}
+
+pub fn stamp(&self) effects [alloc, trap] -> OrderCell {
+return OrderCell(write: self.moment(), read: Moment.default(), written_at: self.site, read_at: 0);
+}
+
+pub fn born(&self, size2: u64) effects [alloc, trap] -> Shadow {
+return Shadow.new(size2, self.stamp());
+}
+
+pub fn birth(&self, s: &mut Shadow, size2: u64) effects [alloc, trap] {
+let (part, part2): (u32, u64) = (3_u32, size2);
+s.unit = part;
+s.size = part2;
+s.cells.clear();
+s.cells.resize(usize.truncate(size2.div_ceil(8)), self.stamp());
+s.many.clear();
+s.atoms.clear();
+}
+
+pub fn read(&self, s: &mut Shadow, offset: u64, size2: u64) effects [alloc, trap] -> OrderFound[()] {
+let me: Moment = self.moment();
+for i in s.cells(offset, size2) {
+let c = &mut s.cells[i];
+if c.read == me {
+continue;
+}
+if not self.known().knows(c.write) {
+return Result.err(Race(mine: "reads", theirs: "written", thread: c.write.thread, site: Option.some(c.written_at)));
+}
+if c.read.thread == MANY {
+s.many[usize.from(c.read.time)].set(me);
+} else if self.known().knows(c.read) {
+c.read = me;
+} else {
+var both2: Clock = Clock.default();
+both2.set(c.read);
+both2.set(me);
+c.read = Moment(thread: MANY, time: u32.truncate(s.many.len()));
+s.many.push(both2);
+}
+c.read_at = self.site;
+}
+if not s.atoms.is_empty() {
+for a in s.touched(offset, size2) {
+let stores2 = &(*(s.atoms.get(&a) orelse trap("no such key"))).stores;
+if not self.known().covers(stores2) {
+return Result.err(Race(mine: "reads", theirs: "stored atomically", thread: self.known().missing(stores2), site: Option.none));
+}
+}
+}
+return Result.ok(());
+}
+
+pub fn alone(&self, s: &Shadow, i: usize, mine: static str) effects [alloc, trap] -> OrderFound[()] {
+let c = &s.cells[i];
+if not self.known().knows(c.write) {
+return Result.err(Race(mine: mine, theirs: "written", thread: c.write.thread, site: Option.some(c.written_at)));
+}
+if c.read.thread == MANY {
+let all2 = &s.many[usize.from(c.read.time)];
+if not self.known().covers(all2) {
+return Result.err(Race(mine: mine, theirs: "read", thread: self.known().missing(all2), site: Option.none));
+}
+} else if not self.known().knows(c.read) {
+return Result.err(Race(mine: mine, theirs: "read", thread: c.read.thread, site: Option.some(c.read_at)));
+}
+return Result.ok(());
+}
+
+pub fn write(&self, s: &mut Shadow, offset: u64, size2: u64, mine: static str) effects [alloc, trap] -> OrderFound[()] {
+let stamp: OrderCell = self.stamp();
+for i in s.cells(offset, size2) {
+if (s.cells[i].write != stamp.write) or (s.cells[i].read != Moment.default()) {
+(self.alone(&*s, i, mine).get() catch e => return Result.err(e));
+}
+s.cells[i] = stamp;
+}
+if not s.atoms.is_empty() {
+for a in s.touched(offset, size2) {
+(self.settled(&*(s.atoms.get(&a) orelse trap("no such key")), mine).get() catch e2 => return Result.err(e2));
+let _ = s.atoms.remove(&a);
+}
+}
+return Result.ok(());
+}
+
+pub fn settled(&self, a: &Atom, mine: static str) effects [alloc, trap] -> OrderFound[()] {
+for (all2, theirs) in [(&a.stores, "stored atomically"), (&a.loads, "loaded atomically")] {
+if not self.known().covers(all2) {
+return Result.err(Race(mine: mine, theirs: theirs, thread: self.known().missing(all2), site: Option.none));
+}
+}
+return Result.ok(());
+}
+
+pub fn atom(&self, s: &mut Shadow, offset: u64, size2: u32, value: u128, stores2: bool) effects [alloc, trap] -> OrderFound[&mut Atom] in s {
+let mine = stores2 ? "stores atomically" : "loads atomically";
+for i in s.cells(offset, u64.from(size2)) {
+if stores2 {
+(self.alone(&*s, i, mine).get() catch e => return Result.err(e));
+} else if not self.known().knows(s.cells[i].write) {
+return Result.err(Race(mine: mine, theirs: "written", thread: s.cells[i].write.thread, site: Option.some(s.cells[i].written_at)));
+}
+}
+for a in s.touched(offset, u64.from(size2)) {
+if (a, (*(s.atoms.get(&a) orelse trap("no such key"))).size) != (offset, size2) {
+(self.settled(&*(s.atoms.get(&a) orelse trap("no such key")), mine).get() catch e2 => return Result.err(e2));
+let _ = s.atoms.remove(&a);
+}
+}
+return Result.ok(s.atoms.entry(offset).or_insert_with(fn [value, size2] () -> Atom {
+var values: VecDeque[OrderStored] = VecDeque[OrderStored].new();
+values.push_back(OrderStored(value: value, by: Moment.default(), view: View.default(), loads: Clock.default(), number: 0));
+return Atom(size: size2, loads: Clock.default(), stores: Clock.default(), values: values);
+}));
+}
+
+pub fn replaced(&self, by: &OrderStored, order2: OrderOrdering) effects [alloc, trap] -> bool {
+let sees = fn [by] (c: &Clock) -> bool {
+return c.knows(by.by) or by.loads.n0.iter().enumerate().any(fn [c] (p0: (usize, &u32)) -> bool {
+let (i, t) = p0;
+return ((*t) > 0) and ((*t) <= c.at(u32.truncate(i)));
+});
+};
+let me = &self.threads[self.now].now;
+return ((sees(&me.known) or sees(&me.fenced)) or ((by.number != 0) and (by.number < me.fence))) or ((order2 == OrderOrdering.seq_cst) and ((by.number != 0) or sees(&self.fences.known)));
+}
+
+pub fn found(&mut self, stored: &mut OrderStored, order2: OrderOrdering) effects [alloc, trap] {
+let me: Moment = self.moment();
+if stored.loads.at(me.thread) == 0 {
+stored.loads.set(me);
+}
+let k2 = &mut self.threads[self.now];
+if order2.acquires() {
+k2.now.join(&stored.view);
+} else {
+k2.found.join(&stored.view);
+}
+}
+
+pub fn load(&mut self, s: &mut Shadow, offset: u64, size2: u32, value: u128, order2: OrderOrdering, last: bool) effects [alloc, trap] -> OrderFound[u128] {
+let me: Moment = self.moment();
+let atom = (self.atom(s, offset, size2, value, false).get() catch e => return Result.err(e));
+atom.loads.set(me);
+let newest: usize = atom.values.len() - 1;
+let values = &atom.values;
+let oldest: usize = (0_usize..=newest).rev().find(fn [values, &self, order2] (i: &usize) -> bool {
+return ((*i) == 0) or self.replaced(&values[*i], order2);
+}) orelse newest;
+var i2: usize = newest;
+match (last, &mut self.dice) {
+(false, Option.some(d)) => {
+while (i2 > oldest) and (d.below(2) == 0) {
+i2 -= 1;
+}
+}
+_ => {
+}
+}
+if order2 == OrderOrdering.seq_cst {
+self.count += 1;
+}
+let value2: u128 = atom.values[i2].value;
+self.found(&mut atom.values[i2], order2);
+return Result.ok(value2);
+}
+
+pub fn store(&mut self, s: &mut Shadow, offset: u64, size2: u32, p3: (u128, u128), order2: OrderOrdering, after2: bool) effects [alloc, trap] -> OrderFound[()] {
+let (old, new) = p3;
+let me: Moment = self.moment();
+let atom = (self.atom(s, offset, size2, old, true).get() catch e => return Result.err(e));
+var view2: View = View.default();
+if after2 {
+atom.loads.set(me);
+let last = (atom.values.back_mut() orelse trap("there is a value"));
+view2 = last.view.clone();
+self.found(last, order2);
+}
+atom.stores.set(me);
+view2.join(order2.releases() ? (&self.threads[self.now].now) : (&self.threads[self.now].released));
+self.count += ((order2 == OrderOrdering.seq_cst) ? 1 : 0);
+let number2: u64 = (order2 == OrderOrdering.seq_cst) ? self.count : 0;
+atom.values.push_back(OrderStored(value: new, by: me, view: view2, loads: Clock.default(), number: number2));
+if atom.values.len() > ORDER_KEPT {
+let _ = atom.values.pop_front();
+}
+if order2.releases() {
+self.tick();
+}
+return Result.ok(());
+}
+
+pub fn fence(&mut self, order2: OrderOrdering) effects [alloc, trap] {
+let k2 = &mut self.threads[self.now];
+if order2.acquires() {
+let found: View = k2.found.clone();
+k2.now.join(&found);
+}
+if order2 == OrderOrdering.seq_cst {
+self.count += 1;
+k2.now.fence = self.count;
+k2.now.fenced.join(&self.fences.known);
+self.fences.known.join(&k2.now.known);
+}
+if order2.releases() {
+k2.released = k2.now.clone();
+self.tick();
+}
+}
+
+}
+

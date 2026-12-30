@@ -1,0 +1,9 @@
+//! The process that the program is.
+
+use std.sys;
+
+/// Ends the program with a status, which is 0 if all went well. Nothing that is still there is destroyed, so files should be
+/// closed before.
+pub fn exit(status: i32) effects [io] -> never {
+    sys.leave(status);
+}

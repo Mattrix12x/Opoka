@@ -1,0 +1,5 @@
+// expect: hint: a variable is declared with `let` or `var`
+fn five() -> i32 {
+    int x = 5;
+    return x;
+}

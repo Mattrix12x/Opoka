@@ -1,0 +1,8 @@
+use alloc.vec.Vec;
+
+/// Adds the double of the first number, and the first number plus one.
+fn extend(values: &mut Vec[i32]) effects [alloc, trap] {
+    let first: &i32 = &values[0];
+    values.push(*first * 2);
+    values.push(*first + 1);
+}

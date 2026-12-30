@@ -1,0 +1,104 @@
+//! Unsafe code, layout control, memory-mapped I/O, foreign functions and inline assembly.
+
+use core.hint.spin_loop;
+use core.mem.Volatile;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.span.Span;
+use core.sync.Atomic;
+
+/// The register block of a UART, laid out exactly as the hardware defines it.
+@layout(c)
+pub struct UartRegisters {
+    data: Volatile[u32],
+    status: Volatile[u32],
+    control: Volatile[u32],
+}
+
+/// A page-table entry packed into one `u64`, low bits first. `_` fields are reserved bits.
+@layout(bits(u64))
+pub struct PageEntry {
+    pub present: bool,
+    pub writable: bool,
+    pub user: bool,
+    _: u9,
+    pub frame: u40,
+    _: u11,
+    pub no_execute: bool,
+}
+
+/// Padding to a cache line keeps two counters from sharing one.
+@align(64)
+pub struct PaddedCounter {
+    pub value: Atomic[u64],
+}
+
+pub struct Uart {
+    regs: PtrMut[UartRegisters],
+}
+
+/// Raw pointers are not `Send`; this impl states why moving a `Uart` between threads is sound.
+unsafe("a Uart is the only handle to its registers, so moving it moves exclusive access") impl Send for Uart {
+}
+
+impl Uart {
+    /// Unsafe to call: the caller must guarantee the precondition in the `safety` clause.
+    pub unsafe fn at(base: usize) -> Uart
+        safety "base is the address of a UART register block that no other code uses"
+    {
+        return Uart(regs: PtrMut.from_address(base));
+    }
+
+    /// Safe to call: the unsafe block inside relies on the guarantee `at` received.
+    /// Volatile accesses are I/O, so the signature says so.
+    pub fn write_byte(&mut self, byte: u8) effects [io] {
+        unsafe("`at` established that regs points to a UART owned by this value") {
+            let regs: &mut UartRegisters = self.regs.as_mut();
+            while (regs.status.read() & 0x20) == 0 {
+                spin_loop();
+            }
+            regs.data.write(u32.from(byte));
+        }
+    }
+}
+
+extern "c" {
+    fn write(fd: i32, buffer: Ptr[u8], count: usize) effects [block, io] -> isize;
+}
+
+/// Calling a foreign function is unsafe; the block says why this call is sound.
+pub fn write_all(fd: i32, bytes: Span[u8]) effects [block, io] -> bool {
+    var written: isize = 0;
+    unsafe("pointer and length come from one live span, and write does not keep the pointer") {
+        written = write(fd, bytes.ptr(), bytes.len());
+    }
+    let count: usize = usize.try_from(written) orelse return false;
+    return count == bytes.len();
+}
+
+/// Exported with the C calling convention under an exact symbol name.
+@export("opoka_checksum")
+pub unsafe extern "c" fn checksum(data: Ptr[u8], len: usize) effects [] -> u32
+    safety "`data` points to `len` readable bytes that stay alive for the call"
+{
+    var sum: u32 = 0;
+    unsafe("the caller promises that the bytes are there") {
+        let bytes: Span[u8] = Span.from_raw(data, len);
+        for b in bytes {
+            sum = sum.wrapping_add(u32.from(*b));
+        }
+    }
+    return sum;
+}
+
+/// Reads the time-stamp counter. Inline assembly is unsafe and names every operand; it is
+/// I/O unless its options include `pure`.
+@cfg(arch("x86_64"))
+pub fn cycles() effects [io] -> u64 {
+    var low: u32 = 0;
+    var high: u32 = 0;
+    unsafe("rdtsc only reads a counter into eax and edx") {
+        asm("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack));
+    }
+    return (u64.from(high) << 32) | u64.from(low);
+}

@@ -1,0 +1,6 @@
+//! A library for programs without a system.
+
+@export("half")
+pub extern "c" fn half(n: u64) effects [] -> u64 {
+    return n >> 1;
+}

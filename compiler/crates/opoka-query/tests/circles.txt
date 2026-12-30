@@ -1,0 +1,53 @@
+trait M { fn s(&self, x: &dyn M) -> i32; }
+trait M { fn s(&self, x: dyn M); }
+trait M { fn s(&self) -> Box[dyn M]; }
+trait M { fn s(&self, x: &dyn M, y: Self); } fn f(x: &dyn M) { }
+trait M { fn s(&self, x: &dyn N); } trait N { fn t(&self, x: &dyn M); }
+trait M { fn s[X: M](&self, x: X); }
+trait M { type Next: M; fn n(&self) -> Self.Next; }
+trait M { type ref Next: M; fn n(&self) -> Self.Next; } fn f[X: M](x: &X) { let _ = x.n().n().n(); }
+trait M: M { fn s(&self); }
+trait M: N { } trait N: M { } fn f[X: M](x: X) { }
+trait M: N[Self] { } trait N[T] { } fn f[X: M](x: X) { }
+trait M[T: M[T]] { } fn f[X: M[X]](x: X) { }
+trait M[T] { } fn f[X: M[X]](x: X) { }
+type A = A; fn f(x: A) { }
+type A = B; type B = A; fn f(x: A) { }
+type A[T] = Vec[A[T]]; fn f(x: A[u8]) { }
+type A = Option[Box[A]]; fn f(x: A) { }
+const N: usize = N; fn f(x: [u8; {N}]) { }
+const N: usize = M; const M: usize = N + 1; fn f(x: [u8; {N}]) { }
+const N: usize = core.mem.size_of[[u8; {N}]]();
+struct A { x: [u8; {core.mem.size_of[A]()}], }
+struct A { x: [Box[A]; {S}], } const S: usize = core.mem.size_of[A]();
+static S: &u32 = &S;
+fn f() { f(); }
+fn f(x: fn(u32) -> u32) { let g = fn (y: u32) -> u32 { return g(y); }; }
+struct W[T] { t: T, } impl[T: Copy] Copy for W[W[T]] { }
+struct W[T] { t: T, } trait Go { fn go(&self); } impl[T] Go for W[T] where W[W[T]]: Go { fn go(&self) { } }
+trait Go { fn go(&self); } impl[T: Go] Go for T { fn go(&self) { } } fn f() { 1_u8.go(); }
+trait Go { fn go(&self); } struct W[T] { t: T, } impl[T: Go] Go for Vec[T] { fn go(&self) { } } fn f[T](x: Vec[Vec[Vec[T]]]) { x.go(); }
+trait P { type Out; } impl P for u8 { type Out = u8.Out; } fn f(x: u8.Out) { }
+trait P { type Out; } struct A { x: u8, } impl P for A { type Out = A.Out; } fn f(x: A.Out) { }
+trait P { type Out; } struct A { x: u8, } struct B { x: u8, } impl P for A { type Out = B.Out; } impl P for B { type Out = A.Out; } fn f(x: A.Out) { }
+trait P { type Out; } impl[T: P] P for Vec[T] { type Out = Vec[Vec[T]].Out; } impl P for u8 { type Out = u8; } fn f(x: Vec[u8].Out) { }
+fn f[T: Iterator, T.Item = T.Item](x: T) { }
+fn f[T: Iterator, U, T.Item = U, U = T.Item](x: T) { }
+fn f[T: Fn(T) -> T](x: T) { x(x); }
+fn f[T: Fn() -> T](x: T) { x()()(); }
+struct A { f: fn(A) -> A, }
+struct A { f: &dyn fn(A), }
+enum A { @value(core.mem.size_of[A]()) a, }
+@derive(Copy, Clone, PartialEq, Eq, Hash, Format) struct A { x: Option[Box[A]], }
+@derive(PartialEq, Clone, Format) struct A { b: Vec[B], } @derive(PartialEq, Clone, Format) struct B { a: Vec[A], } fn f(a: &A) -> bool { return *a == a.clone(); }
+union A { x: A, }
+struct A { x: B, } struct B { x: C, } struct C { x: A, }
+fn f() effects [alloc, trap] { var v = Vec.new(); v.push(v); }
+fn f() { var x = Option.none; x = Option.some(x); }
+fn f() { let g = fn (x) { return x(x); }; g(g); }
+use a.f; fn f() { }
+use a; fn f() { a.a.a.f(); }
+fn f() fails E -> u32 { return 1; } type E = E;
+const T: u32 = s(); fn s() -> u32 { for i in assert(nope) { } }
+const T: u32 = s(); fn s() -> u32 { for i in 5 { } return 1; }
+const T: u32 = s(); fn s() -> u32 { let g = fn () { return nope; }; g(1); }

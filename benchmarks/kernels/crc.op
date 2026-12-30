@@ -1,0 +1,37 @@
+//! CRC-32 of 200 MB with a table: bytes, shifts and an index that is always in range.
+
+use std.io;
+
+fn table() -> [u32; 256] {
+    var t: [u32; 256] = [0; 256];
+    for i in 0_u32..256 {
+        var c: u32 = i;
+        for _ in 0..8 {
+            c = (c & 1) == 1 ? (c >> 1) ^ 0xedb88320 : c >> 1;
+        }
+        t[usize.truncate(i)] = c;
+    }
+    return t;
+}
+
+const TABLE: [u32; 256] = table();
+
+fn crc(data: Span[u8], start: u32) -> u32 {
+    var c: u32 = ~start;
+    for b in data {
+        c = TABLE[usize.truncate((c ^ u32.from(*b)) & 255)] ^ (c >> 8);
+    }
+    return ~c;
+}
+
+fn main() effects [alloc, io, trap] {
+    var data: Vec[u8] = Vec.new();
+    for i in 0_u32..1000000 {
+        data.push(u8.truncate((i * 7) >> 3));
+    }
+    var c: u32 = 0;
+    for _ in 0..200 {
+        c = crc(data.span(), c);
+    }
+    io.println(f"{c}");
+}

@@ -1,0 +1,201 @@
+//! What vectors of `core.simd` are worth, against plain loops.
+//! run: opc build --release -o vectors vectors.op && ./vectors
+
+use core.simd.Mask;
+use core.simd.Simd;
+use std.io;
+use std.time.Instant;
+
+@inline(never)
+fn dot(a: Span[f32], b: Span[f32]) -> f32 {
+    var s: Simd[f32, 16] = Simd.splat(0.0);
+    var i: usize = 0;
+    while i + 16 <= a.len() {
+        s += Simd[f32, 16].load(a[i..a.len()]) * Simd[f32, 16].load(b[i..b.len()]);
+        i += 16;
+    }
+    return s.sum();
+}
+
+@inline(never)
+fn dot_plain(a: Span[f32], b: Span[f32]) -> f32 {
+    var s: f32 = 0.0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        s += *x * *y;
+    }
+    return s;
+}
+
+@inline(never)
+fn count(a: Span[f32], limit: f32) -> usize {
+    var n: Simd[i32, 16] = Simd.splat(0);
+    var i: usize = 0;
+    while i + 16 <= a.len() {
+        n += Simd[f32, 16].load(a[i..a.len()]).less(Simd.splat(limit)).choose(
+            Simd.splat(1),
+            Simd.splat(0),
+        );
+        i += 16;
+    }
+    return usize.saturate(n.sum());
+}
+
+@inline(never)
+fn count_plain(a: Span[f32], limit: f32) -> usize {
+    var n: usize = 0;
+    for x in a {
+        if *x < limit {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+@inline(never)
+fn sum(a: Span[i32]) -> i32 {
+    var s: Simd[i32, 16] = Simd.splat(0);
+    var i: usize = 0;
+    while i + 16 <= a.len() {
+        s = s.wrapping_plus(Simd.load(a[i..a.len()]));
+        i += 16;
+    }
+    var t: i32 = 0;
+    for x in s.to_array() {
+        t = t.wrapping_add(x);
+    }
+    return t;
+}
+
+@inline(never)
+fn sum_checked(a: Span[i32]) -> i32 {
+    var s: Simd[i32, 16] = Simd.splat(0);
+    var i: usize = 0;
+    while i + 16 <= a.len() {
+        s += Simd.load(a[i..a.len()]);
+        i += 16;
+    }
+    return s.sum();
+}
+
+@inline(never)
+fn sum_plain(a: Span[i32]) -> i32 {
+    var s: i32 = 0;
+    for x in a {
+        s += *x;
+    }
+    return s;
+}
+
+/// The rounds of the Mandelbrot set for eight points of a line.
+@inline(never)
+fn lines(size: usize) -> u32 {
+    var all: u32 = 0;
+    let step: f64 = 3.0 / f64.round_from(size);
+    for row in 0..size {
+        let ci: Simd[f64, 8] = Simd.splat(f64.round_from(row) * step - 1.5);
+        var col: usize = 0;
+        while col < size {
+            var cr: Simd[f64, 8] = Simd.splat(0.0);
+            for k in 0..8_usize {
+                cr[k] = f64.round_from(col + k) * step - 2.0;
+            }
+            var x: Simd[f64, 8] = Simd.splat(0.0);
+            var y: Simd[f64, 8] = Simd.splat(0.0);
+            var n: Simd[f64, 8] = Simd.splat(0.0);
+            for _ in 0..100 {
+                let (xx, yy) = (x * x, y * y);
+                let inside: Mask[8] = (xx + yy).less(Simd.splat(4.0));
+                if not inside.any() {
+                    break;
+                }
+                n += inside.choose(Simd.splat(1.0), Simd.splat(0.0));
+                y = x * y * Simd.splat(2.0) + ci;
+                x = xx - yy + cr;
+            }
+            all = all.wrapping_add(u32.saturate(n.sum()));
+            col += 8;
+        }
+    }
+    return all;
+}
+
+@inline(never)
+fn lines_plain(size: usize) -> u32 {
+    var all: u32 = 0;
+    let step: f64 = 3.0 / f64.round_from(size);
+    for row in 0..size {
+        let ci: f64 = f64.round_from(row) * step - 1.5;
+        for col in 0..size {
+            let cr: f64 = f64.round_from(col) * step - 2.0;
+            var x: f64 = 0.0;
+            var y: f64 = 0.0;
+            for _ in 0..100 {
+                let (xx, yy) = (x * x, y * y);
+                if not (xx + yy < 4.0) {
+                    break;
+                }
+                all = all.wrapping_add(1);
+                y = x * y * 2.0 + ci;
+                x = xx - yy + cr;
+            }
+        }
+    }
+    return all;
+}
+
+fn main() effects [alloc, block, io, trap] {
+    let a: Vec[f32] = (0_u32..4096).map(fn (i: u32) -> f32 {
+        return f32.round_from(i % 7);
+    }).collect();
+    let b: Vec[f32] = (0_u32..4096).map(fn (i: u32) -> f32 {
+        return f32.round_from(i % 5);
+    }).collect();
+    let c: Vec[i32] = (0_i32..4096).collect();
+    for k in 0_usize..9 {
+        let t: Instant = Instant.now();
+        var s: f64 = 0.0;
+        for _ in 0..(k < 7 ? 100000 : 1) {
+            match k {
+                0 => {
+                    s += f64.from(dot(a.span(), b.span()));
+                }
+                1 => {
+                    s += f64.from(dot_plain(a.span(), b.span()));
+                }
+                2 => {
+                    s += f64.round_from(count(a.span(), 3.0));
+                }
+                3 => {
+                    s += f64.round_from(count_plain(a.span(), 3.0));
+                }
+                4 => {
+                    s += f64.from(sum(c.span()));
+                }
+                5 => {
+                    s += f64.from(sum_checked(c.span()));
+                }
+                6 => {
+                    s += f64.from(sum_plain(c.span()));
+                }
+                7 => {
+                    s += f64.from(lines(1024));
+                }
+                _ => {
+                    s += f64.from(lines_plain(1024));
+                }
+            }
+        }
+        let names: [str; 9] = [
+            "dot",
+            "dot plain",
+            "count",
+            "count plain",
+            "sum wrapping",
+            "sum checked",
+            "sum plain",
+            "mandelbrot",
+            "mandelbrot plain",
+        ];
+        io.println(f"{names[k]:18} {s} {t.elapsed().as_micros() / 1000} ms");
+    }
+}

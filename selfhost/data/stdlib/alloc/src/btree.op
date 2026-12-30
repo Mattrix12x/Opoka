@@ -1,0 +1,1587 @@
+//! `BTreeMap` and `BTreeSet`: values found by a key, in the order of the keys.
+
+use alloc.global.Global;
+use alloc.vec.Elements;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.cmp.Ordering;
+use core.fmt.Formatter;
+use core.hash.Hasher;
+use core.iter.FromIterator;
+use core.mem.align_of;
+use core.mem.replace;
+use core.mem.size_of;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.range.Range;
+
+/// What a map ordered by keys of type `K` can be asked with: a `&K`, a `K` that can be copied, or a text if the keys are
+/// texts.
+pub trait OrderOf[ref K] {
+    /// Where this comes relative to a key.
+    fn compare_key(&self, key: &K) -> Ordering;
+}
+
+impl[ref K: Ord] OrderOf[K] for &K {
+    fn compare_key(&self, key: &K) -> Ordering {
+        return (**self).cmp(key);
+    }
+}
+
+impl[ref K: Copy + Ord] OrderOf[K] for K {
+    fn compare_key(&self, key: &K) -> Ordering {
+        return self.cmp(key);
+    }
+}
+
+impl OrderOf[String] for str {
+    fn compare_key(&self, key: &String) -> Ordering {
+        return self.cmp(&key.as_str());
+    }
+}
+
+impl OrderOf[String] for &str {
+    fn compare_key(&self, key: &String) -> Ordering {
+        return (**self).cmp(&key.as_str());
+    }
+}
+
+impl OrderOf[static str] for str {
+    fn compare_key(&self, key: &static str) -> Ordering {
+        return self.cmp(key);
+    }
+}
+
+impl OrderOf[static str] for &String {
+    fn compare_key(&self, key: &static str) -> Ordering {
+        return self.as_str().cmp(key);
+    }
+}
+
+impl OrderOf[str] for &String {
+    fn compare_key(&self, key: &str) -> Ordering {
+        return self.as_str().cmp(key);
+    }
+}
+
+/// How many entries a node has room for.
+const MOST: usize = 11;
+
+/// How many entries each node has at least, but for the root.
+const LEAST: usize = 5;
+
+/// The beginning of the memory of a node. After it come the keys, the values, and in an inner node the links to its
+/// children, of which there is one more than entries: the child `i` has what comes before the entry `i`.
+struct Head[ref K, ref V] {
+    /// The node above, or none for the root.
+    parent: Link[K, V],
+    /// Which child of its parent this is.
+    at: u16,
+    length: u16,
+    /// 0 for a leaf. All leaves are equally far from the root.
+    height: u32,
+}
+
+/// A node of a map, or none. The node is there as long as the map has it, and only code that has borrowed the map uses it.
+@derive(Copy, Clone)
+struct Link[ref K, ref V] {
+    head: PtrMut[Head[K, V]],
+}
+
+/// `at` moved up to where a value with the alignment `align` can be.
+fn aligned(at: usize, align: usize) effects [] -> usize {
+    return at.wrapping_add(align.wrapping_sub(1)) & ~align.wrapping_sub(1);
+}
+
+/// Where the keys of a node begin.
+fn keys_at[ref K, ref V]() effects [] -> usize {
+    return aligned(size_of[Head[K, V]](), align_of[K]());
+}
+
+fn values_at[ref K, ref V]() effects [] -> usize {
+    return aligned(keys_at[K, V]().wrapping_add(size_of[K]().wrapping_mul(MOST)), align_of[V]());
+}
+
+fn edges_at[ref K, ref V]() effects [] -> usize {
+    return aligned(
+        values_at[K, V]().wrapping_add(size_of[V]().wrapping_mul(MOST)),
+        align_of[Link[K, V]](),
+    );
+}
+
+impl[ref K, ref V] Link[K, V] {
+    fn none() effects [] -> Link[K, V] {
+        return Link(head: PtrMut.null());
+    }
+
+    fn is_none(self) effects [] -> bool {
+        return self.head.is_null();
+    }
+
+    fn layout(height: u32) effects [] -> Layout {
+        let edges: usize = size_of[Link[K, V]]().wrapping_mul(MOST.wrapping_add(1));
+        return Layout(
+            size: edges_at[K, V]().wrapping_add(height == 0 ? 0 : edges),
+            align: align_of[Head[K, V]]().max(align_of[K]()).max(align_of[V]()),
+        );
+    }
+
+    /// A node without entries and without a parent.
+    fn make(height: u32) effects [alloc, trap] -> Link[K, V] {
+        assert(size_of[K]() <= 0xff_ffff_ffff and size_of[V]() <= 0xff_ffff_ffff);
+        let layout: Layout = Link[K, V].layout(height);
+        let memory: PtrMut[u8] = Global().allocate(layout) catch _ => trap("out of memory");
+        let head: PtrMut[Head[K, V]] = memory.cast();
+        unsafe("the memory is new and has the layout of a node") {
+            head.write(Head(parent: Link.none(), at: 0, length: 0, height: height));
+        }
+        return Link(head: head);
+    }
+
+    /// Gives the memory of a node back. Its entries are not destroyed.
+    fn free(self) effects [] {
+        let layout: Layout = Link[K, V].layout(self.height());
+        unsafe("the node came from `make`, and its map has no link to it any more") {
+            Global().deallocate(self.head.cast(), layout);
+        }
+    }
+
+    fn len(self) effects [] -> usize {
+        unsafe("the node is there") {
+            return usize.from(self.head.to_ref().length);
+        }
+    }
+
+    fn set_len(self, count: usize) effects [] {
+        unsafe("the node is there") {
+            self.head.to_mut().length = u16.truncate(count);
+        }
+    }
+
+    fn height(self) effects [] -> u32 {
+        unsafe("the node is there") {
+            return self.head.to_ref().height;
+        }
+    }
+
+    fn parent(self) effects [] -> Link[K, V] in self {
+        unsafe("the node is there") {
+            return self.head.to_ref().parent;
+        }
+    }
+
+    /// Which child of its parent a node is.
+    fn at(self) effects [] -> usize {
+        unsafe("the node is there") {
+            return usize.from(self.head.to_ref().at);
+        }
+    }
+
+    /// Where the key `i` is, which need not be there.
+    fn key(self, i: usize) effects [] -> PtrMut[K] {
+        unsafe("`i` is at most the number of keys that there is room for") {
+            return self.head.cast[u8]().add(keys_at[K, V]()).cast[K]().add(i);
+        }
+    }
+
+    fn value(self, i: usize) effects [] -> PtrMut[V] {
+        unsafe("`i` is at most the number of values that there is room for") {
+            return self.head.cast[u8]().add(values_at[K, V]()).cast[V]().add(i);
+        }
+    }
+
+    fn edge(self, i: usize) effects [] -> PtrMut[Link[K, V]] {
+        unsafe("this is an inner node, and `i` is at most the number of children that there is room for") {
+            return self.head.cast[u8]().add(edges_at[K, V]()).cast[Link[K, V]]().add(i);
+        }
+    }
+
+    /// The child `i` of an inner node.
+    fn child(self, i: usize) effects [] -> Link[K, V] in self {
+        unsafe("an inner node has a child before each entry and one after the last") {
+            return self.edge(i).read();
+        }
+    }
+
+    /// Tells the children from `i` on who their parent is and where they are.
+    fn number_from(self, i: usize) effects [] {
+        for k in i..=self.len() {
+            let child: Link[K, V] = self.child(k);
+            unsafe("the child is there") {
+                let head: &mut Head[K, V] = child.head.to_mut();
+                head.parent = self;
+                head.at = u16.truncate(k);
+            }
+        }
+    }
+
+    /// Puts an entry at `i`, and what comes after it one place further. There is room for it.
+    fn put(self in [key, value], i: usize, key: K, value: V) effects [] {
+        let after: usize = self.len().wrapping_sub(i);
+        unsafe("the node has fewer than `MOST` entries") {
+            self.key(i.wrapping_add(1)).copy_from(self.key(i).as_ptr(), after);
+            self.value(i.wrapping_add(1)).copy_from(self.value(i).as_ptr(), after);
+            self.key(i).write(key);
+            self.value(i).write(value);
+        }
+        self.set_len(self.len().wrapping_add(1));
+    }
+
+    /// Puts an entry into an inner node at `i`, with the child that comes after it.
+    fn put_with(
+        self in [key, value, child],
+        i: usize,
+        key: K,
+        value: V,
+        child: Link[K, V],
+    ) effects [] {
+        let after: usize = self.len().wrapping_sub(i);
+        unsafe("the node has at most `MOST` children") {
+            self.edge(i.wrapping_add(2)).copy_from(self.edge(i.wrapping_add(1)).as_ptr(), after);
+            self.edge(i.wrapping_add(1)).write(child);
+        }
+        self.put(i, key, value);
+        self.number_from(i.wrapping_add(1));
+    }
+
+    /// Takes the entry `i` out and moves those after it together. An inner node keeps all of its children.
+    fn take(self, i: usize) effects [] -> (K, V) in self {
+        let after: usize = self.len().wrapping_sub(i).wrapping_sub(1);
+        unsafe("the entry is there, and is not looked at again") {
+            let out: (K, V) = (self.key(i).read(), self.value(i).read());
+            self.key(i).copy_from(self.key(i.wrapping_add(1)).as_ptr(), after);
+            self.value(i).copy_from(self.value(i.wrapping_add(1)).as_ptr(), after);
+            self.set_len(self.len().wrapping_sub(1));
+            return out;
+        }
+    }
+
+    /// Moves `count` entries of `from`, which begin at `i`, behind those of this node.
+    fn append(self in from, from: Link[K, V], i: usize, count: usize) effects [] {
+        let n: usize = self.len();
+        unsafe("they are there, there is room for them, and the caller forgets the old ones") {
+            self.key(n).copy_from(from.key(i).as_ptr(), count);
+            self.value(n).copy_from(from.value(i).as_ptr(), count);
+        }
+        self.set_len(n.wrapping_add(count));
+    }
+
+    /// Divides a full node: the entry `i` is given out, and those after it go into a new node.
+    fn split(self, i: usize) effects [alloc, trap] -> (K, V, Link[K, V]) in self {
+        let right: Link[K, V] = Link.make(self.height());
+        let count: usize = self.len().wrapping_sub(i).wrapping_sub(1);
+        right.append(self, i.wrapping_add(1), count);
+        if self.height() > 0 {
+            unsafe("the children after the entry `i` move, and this node forgets them") {
+                right.edge(0).copy_from(
+                    self.edge(i.wrapping_add(1)).as_ptr(),
+                    count.wrapping_add(1),
+                );
+            }
+            right.number_from(0);
+        }
+        self.set_len(i);
+        unsafe("the entry is behind those that this node still has") {
+            return (self.key(i).read(), self.value(i).read(), right);
+        }
+    }
+
+    /// The first leaf below this node, which may be itself.
+    fn first_leaf(self) effects [] -> Link[K, V] in self {
+        var node: Link[K, V] = self;
+        while node.height() > 0 {
+            node = node.child(0);
+        }
+        return node;
+    }
+
+    fn last_leaf(self) effects [] -> Link[K, V] in self {
+        var node: Link[K, V] = self;
+        while node.height() > 0 {
+            node = node.child(node.len());
+        }
+        return node;
+    }
+
+    /// Frees this node and all below it. Their entries are not destroyed.
+    fn free_all(self) effects [] {
+        if self.height() > 0 {
+            for i in 0..=self.len() {
+                self.child(i).free_all();
+            }
+        }
+        self.free();
+    }
+}
+
+/// The place of an entry. The one after the last entry is behind all in the last leaf.
+@derive(Copy, Clone)
+struct Place[ref K, ref V] {
+    node: Link[K, V],
+    i: usize,
+}
+
+impl[ref K, ref V] Place[K, V] {
+    fn is(self, other: Place[K, V]) effects [] -> bool {
+        return self.node.head == other.node.head and self.i == other.i;
+    }
+
+    /// If this is behind all entries of a leaf, the entry that comes next, in a node above. If there is none, this place.
+    fn settled(self) effects [] -> Place[K, V] in self {
+        var p: Place[K, V] = self;
+        while p.i >= p.node.len() {
+            let above: Link[K, V] = p.node.parent();
+            if above.is_none() {
+                return self;
+            }
+            p = Place(node: above, i: p.node.at());
+        }
+        return p;
+    }
+
+    /// The place of the entry after this one.
+    fn next(self) effects [] -> Place[K, V] in self {
+        let i: usize = self.i.wrapping_add(1);
+        if self.node.height() > 0 {
+            return Place(node: self.node.child(i).first_leaf(), i: 0);
+        }
+        return Place(node: self.node, i: i).settled();
+    }
+
+    /// The place of the entry before this one, which there is.
+    fn before(self) effects [] -> Place[K, V] in self {
+        if self.node.height() > 0 {
+            let leaf: Link[K, V] = self.node.child(self.i).last_leaf();
+            return Place(node: leaf, i: leaf.len().wrapping_sub(1));
+        }
+        var p: Place[K, V] = self;
+        while p.i == 0 {
+            p = Place(node: p.node.parent(), i: p.node.at());
+        }
+        return Place(node: p.node, i: p.i.wrapping_sub(1));
+    }
+
+    fn key(self) effects [] -> static &K {
+        unsafe("the entry is there, and whoever uses this keeps the map borrowed") {
+            return self.node.key(self.i).to_ref();
+        }
+    }
+
+    fn value(self) effects [] -> static &V {
+        unsafe("the entry is there, and whoever uses this keeps the map borrowed") {
+            return self.node.value(self.i).to_ref();
+        }
+    }
+
+    fn value_mut(self) effects [] -> static &mut V {
+        unsafe("the entry is there, and whoever uses this keeps the map borrowed exclusively") {
+            return self.node.value(self.i).to_mut();
+        }
+    }
+}
+
+/// Values that are found by a key and stay in the order of their keys. Finding, adding and removing look at a number of
+/// keys that grows like the logarithm of the size of the map.
+///
+/// `HashMap` is faster if nothing asks for the order of the keys.
+pub struct BTreeMap[ref K, ref V] {
+    /// None as long as there has been no entry.
+    root: Link[K, V],
+    length: usize,
+}
+
+unsafe("the map owns its nodes and what is in them") impl[
+    ref K: Send,
+    ref V: Send,
+] Send for BTreeMap[K, V] {
+}
+
+unsafe("a shared map only gives shared borrows of what is in it") impl[
+    ref K: Sync,
+    ref V: Sync,
+] Sync for BTreeMap[K, V] {
+}
+
+impl[ref K, ref V] BTreeMap[K, V] {
+    /// An empty map, which has no memory yet.
+    pub fn new() effects [] -> BTreeMap[K, V] {
+        return BTreeMap(root: Link.none(), length: 0);
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.length;
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.length == 0;
+    }
+
+    /// Destroys all entries.
+    pub fn clear(&mut self) effects [] {
+        let _ = replace(self, BTreeMap.new());
+    }
+
+    fn first_place(&self) effects [] -> Place[K, V] in *self {
+        if self.root.is_none() {
+            return Place(node: self.root, i: 0);
+        }
+        return Place(node: self.root.first_leaf(), i: 0);
+    }
+
+    fn end_place(&self) effects [] -> Place[K, V] in *self {
+        if self.root.is_none() {
+            return Place(node: self.root, i: 0);
+        }
+        let leaf: Link[K, V] = self.root.last_leaf();
+        return Place(node: leaf, i: leaf.len());
+    }
+
+    /// Borrows of the keys and of their values, in pairs, by rising keys.
+    pub fn iter(&self) effects [] -> Iter[K, V] in self {
+        return Iter(
+            map: self,
+            front: self.first_place(),
+            back: self.end_place(),
+            left: self.length,
+        );
+    }
+
+    /// The same, with values that can be changed.
+    pub fn iter_mut(&mut self) effects [] -> IterMut[K, V] in self {
+        let (front, back, left) = (self.first_place(), self.end_place(), self.length);
+        return IterMut(map: self, front: front, back: back, left: left);
+    }
+
+    pub fn keys(&self) effects [] -> Keys[K, V] in self {
+        return Keys(inner: self.iter());
+    }
+
+    pub fn values(&self) effects [] -> Values[K, V] in self {
+        return Values(inner: self.iter());
+    }
+
+    pub fn values_mut(&mut self) effects [] -> ValuesMut[K, V] in self {
+        return ValuesMut(inner: self.iter_mut());
+    }
+
+    /// The entry with the smallest key.
+    pub fn first_key_value(&self) effects [] -> Option[(&K, &V)] in self {
+        return self.iter().next();
+    }
+
+    /// The entry with the largest key.
+    pub fn last_key_value(&self) effects [] -> Option[(&K, &V)] in self {
+        return self.iter().next_back();
+    }
+
+    /// Takes the entry with the smallest key out.
+    @discardable
+    pub fn pop_first(&mut self) effects [] -> Option[(K, V)] in *self {
+        if self.length == 0 {
+            return Option.none;
+        }
+        return Option.some(self.take(self.first_place()));
+    }
+
+    /// Takes the entry with the largest key out.
+    @discardable
+    pub fn pop_last(&mut self) effects [] -> Option[(K, V)] in *self {
+        if self.length == 0 {
+            return Option.none;
+        }
+        return Option.some(self.take(self.end_place().before()));
+    }
+
+    /// Keeps only the entries for which `keep` is true.
+    pub fn retain[F: FnMut(&K, &mut V) effects [trap, F] -> bool](
+        &mut self,
+        keep: F,
+    ) effects [alloc, trap, F] {
+        var f: F = keep;
+        let old: BTreeMap[K, V] = replace(self, BTreeMap.new());
+        for (k, v) in old {
+            var value: V = v;
+            let (p, q) = (Ptr.from(&k), PtrMut.from(&mut value));
+            var wanted: bool = false;
+            unsafe("both are there, and `keep` cannot hold what it borrows for longer than the call") {
+                wanted = f(p.to_ref(), q.to_mut());
+            }
+            if wanted {
+                let end: Place[K, V] = self.end_place();
+                let _ = self.add(end, k, value);
+            }
+        }
+    }
+
+    /// Puts a new entry where the search for its key has ended, which is in a leaf, and gives its place.
+    fn add(
+        &mut self in [end, key, value],
+        end: Place[K, V],
+        key: K,
+        value: V,
+    ) effects [alloc, trap] -> Place[K, V] in [end, *self] {
+        self.length += 1;
+        if self.root.is_none() {
+            self.root = Link.make(0);
+            self.root.put(0, key, value);
+            return Place(node: self.root, i: 0);
+        }
+        var node: Link[K, V] = end.node;
+        var i: usize = end.i;
+        if node.len() < MOST {
+            node.put(i, key, value);
+            return Place(node: node, i: i);
+        }
+        let (middle, in_right) = cut(i);
+        let (up_key, up_value, right) = node.split(middle);
+        let place: Place[K, V] = in_right ? Place(node: right, i: i - middle - 1) : end;
+        place.node.put(place.i, key, value);
+        // The entry in the middle goes into the node above, with the new node behind it.
+        var k: K = up_key;
+        var v: V = up_value;
+        var new: Link[K, V] = right;
+        loop {
+            let above: Link[K, V] = node.parent();
+            if above.is_none() {
+                let top: Link[K, V] = Link.make(node.height() + 1);
+                unsafe("a new inner node has no children yet") {
+                    top.edge(0).write(node);
+                }
+                top.number_from(0);
+                top.put_with(0, k, v, new);
+                self.root = top;
+                return place;
+            }
+            i = node.at();
+            if above.len() < MOST {
+                above.put_with(i, k, v, new);
+                return place;
+            }
+            let (m, r) = cut(i);
+            let (next_key, next_value, next) = above.split(m);
+            if r {
+                next.put_with(i - m - 1, k, v, new);
+            } else {
+                above.put_with(i, k, v, new);
+            }
+            k = next_key;
+            v = next_value;
+            new = next;
+            node = above;
+        }
+    }
+
+    /// Takes out an entry that is there.
+    fn take(&mut self, place: Place[K, V]) effects [] -> (K, V) in [place, *self] {
+        self.length = self.length.wrapping_sub(1);
+        if place.node.height() == 0 {
+            let out: (K, V) = place.node.take(place.i);
+            self.fill(place.node);
+            return out;
+        }
+        // The entry before it is the last of a leaf, and takes its place.
+        let leaf: Link[K, V] = place.node.child(place.i).last_leaf();
+        let (k, v) = leaf.take(leaf.len().wrapping_sub(1));
+        unsafe("the old entry moves out and the other one in") {
+            let (p, q) = (place.node.key(place.i), place.node.value(place.i));
+            let out: (K, V) = (p.read(), q.read());
+            p.write(k);
+            q.write(v);
+            self.fill(leaf);
+            return out;
+        }
+    }
+
+    /// Gives a node that has lost an entry others from its neighbours, if it has too few.
+    fn fill(&mut self, start: Link[K, V]) effects [] {
+        var node: Link[K, V] = start;
+        while node.len() < LEAST {
+            let above: Link[K, V] = node.parent();
+            if above.is_none() {
+                break;
+            }
+            let at: usize = node.at();
+            if at > 0 and above.child(at.wrapping_sub(1)).len() > LEAST {
+                from_left(above, at.wrapping_sub(1));
+                return;
+            }
+            if at < above.len() and above.child(at.wrapping_add(1)).len() > LEAST {
+                from_right(above, at);
+                return;
+            }
+            join(above, at > 0 ? at.wrapping_sub(1) : at);
+            node = above;
+        }
+        if self.root.len() == 0 and self.root.height() > 0 {
+            let old: Link[K, V] = self.root;
+            self.root = old.child(0);
+            unsafe("the node is there") {
+                self.root.head.to_mut().parent = Link.none();
+            }
+            old.free();
+        }
+    }
+}
+
+/// Where to divide a full node that gets a new entry at `i`, and whether that belongs behind the middle.
+fn cut(i: usize) effects [] -> (usize, bool) {
+    let middle: usize = i < 5 ? 4 : (i > 6 ? 6 : 5);
+    return (middle, i > middle);
+}
+
+/// Moves the last entry of the child `i` up, and the entry between it and the next child down into that one.
+fn from_left[ref K, ref V](above: Link[K, V], i: usize) effects [] {
+    let (left, right) = (above.child(i), above.child(i.wrapping_add(1)));
+    if left.height() > 0 {
+        let count: usize = right.len().wrapping_add(1);
+        unsafe("there is room for another child, and the left node gives its last one up below") {
+            right.edge(1).copy_from(right.edge(0).as_ptr(), count);
+            right.edge(0).write(left.child(left.len()));
+        }
+    }
+    let (k, v) = left.take(left.len().wrapping_sub(1));
+    let (p, q) = (above.key(i), above.value(i));
+    unsafe("the entry above moves out and the other one in") {
+        right.put(0, p.read(), q.read());
+        p.write(k);
+        q.write(v);
+    }
+    if right.height() > 0 {
+        right.number_from(0);
+    }
+}
+
+/// Moves the first entry of the child after `i` up, and the entry between them down into the child `i`.
+fn from_right[ref K, ref V](above: Link[K, V], i: usize) effects [] {
+    let (left, right) = (above.child(i), above.child(i.wrapping_add(1)));
+    let (p, q) = (above.key(i), above.value(i));
+    let n: usize = left.len();
+    if left.height() > 0 {
+        unsafe("there is room for another child, and the right node moves its others together") {
+            left.edge(n.wrapping_add(1)).write(right.child(0));
+            right.edge(0).copy_from(right.edge(1).as_ptr(), right.len());
+        }
+    }
+    let (k, v) = right.take(0);
+    unsafe("the entry above moves out and the other one in") {
+        left.put(n, p.read(), q.read());
+        p.write(k);
+        q.write(v);
+    }
+    if left.height() > 0 {
+        left.number_from(n.wrapping_add(1));
+        right.number_from(0);
+    }
+}
+
+/// Makes one node of the children `i` and `i + 1` and the entry between them.
+fn join[ref K, ref V](above: Link[K, V], i: usize) effects [] {
+    let (left, right) = (above.child(i), above.child(i.wrapping_add(1)));
+    let n: usize = left.len();
+    let after: usize = above.len().wrapping_sub(i).wrapping_sub(1);
+    let (k, v) = above.take(i);
+    unsafe("the link to the right node is given up, and those behind it move together") {
+        above.edge(i.wrapping_add(1)).copy_from(above.edge(i.wrapping_add(2)).as_ptr(), after);
+    }
+    above.number_from(i.wrapping_add(1));
+    left.put(n, k, v);
+    let count: usize = right.len();
+    left.append(right, 0, count);
+    if left.height() > 0 {
+        unsafe("together they have at most `MOST` entries, and the right node ends here") {
+            left.edge(n.wrapping_add(1)).copy_from(right.edge(0).as_ptr(), count.wrapping_add(1));
+        }
+        left.number_from(n.wrapping_add(1));
+    }
+    right.free();
+}
+
+impl[ref K: Ord, ref V] BTreeMap[K, V] {
+    /// A map with the pairs of an array, a view, a vector or an iterator.
+    pub fn from[ref E: Elements[(K, V)]](
+        pairs: E,
+    ) effects [alloc, trap, E] -> BTreeMap[K, V] in pairs {
+        var m: BTreeMap[K, V] = BTreeMap.new();
+        m.extend(pairs);
+        return m;
+    }
+
+    /// Adds pairs. The value of a key that is there already is replaced.
+    pub fn extend[ref E: Elements[(K, V)]](&mut self in pairs, pairs: E) effects [alloc, trap, E] {
+        var rest: E.Rest = pairs.elements();
+        loop {
+            let (k, v) = E.next_of(&mut rest) orelse break;
+            self.insert(k, v);
+        }
+    }
+
+    /// Where a key is, or where in a leaf it would be, and whether it is there.
+    fn find[ref Q: OrderOf[K]](&self, key: &Q) -> (Place[K, V], bool) in *self {
+        var node: Link[K, V] = self.root;
+        if node.is_none() {
+            return (Place(node: node, i: 0), false);
+        }
+        loop {
+            var i: usize = 0;
+            let count: usize = node.len();
+            while i < count {
+                match key.compare_key(Place(node: node, i: i).key()) {
+                    Ordering.greater => {
+                        i += 1;
+                    }
+                    Ordering.equal => {
+                        return (Place(node: node, i: i), true);
+                    }
+                    Ordering.less => {
+                        break;
+                    }
+                }
+            }
+            if node.height() == 0 {
+                return (Place(node: node, i: i), false);
+            }
+            node = node.child(i);
+        }
+    }
+
+    /// The first entry whose key is not before `key`, or not before and not equal to it if `past` is true.
+    fn bound[ref Q: OrderOf[K]](&self, key: &Q, past: bool) -> Place[K, V] in *self {
+        let (place, found) = self.find(key);
+        if found {
+            return past ? place.next() : place;
+        }
+        return place.node.is_none() ? place : place.settled();
+    }
+
+    /// The value of a key.
+    pub fn get[ref Q: OrderOf[K]](&self, key: Q) -> Option[&V] in self {
+        let (place, found) = self.find(&key);
+        return found ? Option.some(place.value()) : Option.none;
+    }
+
+    /// The value of a key, which can be changed.
+    pub fn get_mut[ref Q: OrderOf[K]](&mut self, key: Q) -> Option[&mut V] in self {
+        let (place, found) = self.find(&key);
+        return found ? Option.some(place.value_mut()) : Option.none;
+    }
+
+    pub fn contains_key[ref Q: OrderOf[K]](&self, key: Q) -> bool {
+        let (_, found) = self.find(&key);
+        return found;
+    }
+
+    /// Gives a key a value. If the key was there, its old value is returned.
+    @discardable
+    pub fn insert(
+        &mut self in [key, value],
+        key: K,
+        value: V,
+    ) effects [alloc, trap] -> Option[V] in *self {
+        let (place, found) = self.find(& &key);
+        if found {
+            return Option.some(replace(place.value_mut(), value));
+        }
+        let _ = self.add(place, key, value);
+        return Option.none;
+    }
+
+    /// Takes a key out and gives its value.
+    @discardable
+    pub fn remove[ref Q: OrderOf[K]](&mut self, key: Q) -> Option[V] in *self {
+        let (_, value) = self.remove_entry(key) orelse return Option.none;
+        return Option.some(value);
+    }
+
+    /// Takes a key out and gives it with its value.
+    pub fn remove_entry[ref Q: OrderOf[K]](&mut self, key: Q) -> Option[(K, V)] in *self {
+        let (place, found) = self.find(&key);
+        return found ? Option.some(self.take(place)) : Option.none;
+    }
+
+    /// The place of a key, whether it is there or not: `*m.entry(k).or_insert(0) += 1;`.
+    pub fn entry(&mut self in key, key: K) -> Entry[K, V] in [self, key] {
+        let (place, found) = self.find(& &key);
+        return Entry(map: self, place: place, found: found, key: key);
+    }
+
+    /// The entries whose keys are in a range: `m.range(a..b)` without `b`, or `m.range(a..=b)` with it.
+    pub fn range[ref Q: OrderOf[K]](&self, keys: Range[Q]) -> Iter[K, V] in self {
+        return self.between(self.bound(&keys.start, false), &keys.end, keys.inclusive);
+    }
+
+    /// The entries from a key on.
+    pub fn range_from[ref Q: OrderOf[K]](&self, key: Q) -> Iter[K, V] in self {
+        return Iter(map: self, front: self.bound(&key, false), back: self.end_place(), left: 0);
+    }
+
+    /// The entries before a key.
+    pub fn range_to[ref Q: OrderOf[K]](&self, key: Q) -> Iter[K, V] in self {
+        return self.between(self.first_place(), &key, false);
+    }
+
+    /// The same as `range`, with values that can be changed.
+    pub fn range_mut[ref Q: OrderOf[K]](&mut self, keys: Range[Q]) -> IterMut[K, V] in self {
+        let Iter(front, back, ..) = self.range(keys);
+        return IterMut(map: self, front: front, back: back, left: 0);
+    }
+
+    /// The entries from a place up to a key, or none if the place is behind it.
+    fn between[ref Q: OrderOf[K]](
+        &self,
+        front: Place[K, V],
+        end: &Q,
+        inclusive: bool,
+    ) -> Iter[K, V] in [self, front] {
+        var back: Place[K, V] = self.bound(end, inclusive);
+        if not front.is(back) and not front.is(self.end_place()) {
+            match end.compare_key(front.key()) {
+                Ordering.less => {
+                    back = front;
+                }
+                _ => {
+                }
+            }
+        } else {
+            back = front;
+        }
+        return Iter(map: self, front: front, back: back, left: 0);
+    }
+}
+
+/// The place of a key in a map.
+pub ref struct Entry[ref K, ref V] {
+    map: &mut BTreeMap[K, V],
+    /// Where the key is, or where it would be.
+    place: Place[K, V],
+    found: bool,
+    key: K,
+}
+
+impl[ref K, ref V] Entry[K, V] {
+    /// The value of the key, which is `value` if there was none.
+    @discardable
+    pub fn or_insert(self in value, value: V) effects [alloc, trap] -> &mut V in [self, value] {
+        let Entry(map, place, found, key) = self;
+        return found ? place.value_mut() : map.add(place, key, value).value_mut();
+    }
+
+    /// The value of the key, which is what `make` gives if there was none.
+    @discardable
+    pub fn or_insert_with[F: FnOnce() effects [trap, F] -> V](
+        self in make,
+        make: F,
+    ) effects [alloc, trap, F] -> &mut V in [self, make] {
+        let Entry(map, place, found, key) = self;
+        return found ? place.value_mut() : map.add(place, key, make()).value_mut();
+    }
+
+    /// Changes the value if there is one.
+    pub fn and_modify[F: FnOnce(&mut V) effects [trap, F]](
+        self,
+        change: F,
+    ) effects [trap, F] -> Entry[K, V] in self {
+        if self.found {
+            change(self.place.value_mut());
+        }
+        return self;
+    }
+}
+
+impl[ref K, ref V: Default] Entry[K, V] {
+    /// The value of the key, which is the default of its type if there was none.
+    @discardable
+    pub fn or_default(self) effects [alloc, trap] -> &mut V in self {
+        let Entry(map, place, found, key) = self;
+        return found ? place.value_mut() : map.add(place, key, V.default()).value_mut();
+    }
+}
+
+impl[ref K, ref V] Drop for BTreeMap[K, V] {
+    fn drop(&mut self) effects [] {
+        if self.root.is_none() {
+            return;
+        }
+        var place: Place[K, V] = self.first_place();
+        for _ in 0..self.length {
+            unsafe("the entry is there, and is not looked at again") {
+                place.node.key(place.i).destroy();
+                place.node.value(place.i).destroy();
+            }
+            place = place.next();
+        }
+        self.root.free_all();
+    }
+}
+
+/// Borrows of the keys and values of a map, or of a part of it.
+pub ref struct Iter[ref K, ref V] {
+    map: &BTreeMap[K, V],
+    front: Place[K, V],
+    /// The place after the last entry.
+    back: Place[K, V],
+    /// How many there are at least.
+    left: usize,
+}
+
+impl[ref K, ref V] Iterator for Iter[K, V] {
+    type Item = (&K, &V);
+
+    fn next(&mut self) effects [] -> Option[(&K, &V)] in *self {
+        let place: Place[K, V] = self.front;
+        if place.is(self.back) {
+            return Option.none;
+        }
+        self.front = place.next();
+        self.left = self.left.saturating_sub(1);
+        return Option.some((place.key(), place.value()));
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}
+
+impl[ref K, ref V] DoubleEndedIterator for Iter[K, V] {
+    fn next_back(&mut self) effects [] -> Option[(&K, &V)] in *self {
+        if self.front.is(self.back) {
+            return Option.none;
+        }
+        let place: Place[K, V] = self.back.before();
+        self.back = place;
+        self.left = self.left.saturating_sub(1);
+        return Option.some((place.key(), place.value()));
+    }
+}
+
+/// Borrows of the keys and values of a map, where the values can be changed.
+pub ref struct IterMut[ref K, ref V] {
+    map: &mut BTreeMap[K, V],
+    front: Place[K, V],
+    back: Place[K, V],
+    left: usize,
+}
+
+impl[ref K, ref V] Iterator for IterMut[K, V] {
+    type Item = (&K, &mut V);
+
+    fn next(&mut self) effects [] -> Option[(&K, &mut V)] in *self {
+        let place: Place[K, V] = self.front;
+        if place.is(self.back) {
+            return Option.none;
+        }
+        self.front = place.next();
+        self.left = self.left.saturating_sub(1);
+        return Option.some((place.key(), place.value_mut()));
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}
+
+impl[ref K, ref V] DoubleEndedIterator for IterMut[K, V] {
+    fn next_back(&mut self) effects [] -> Option[(&K, &mut V)] in *self {
+        if self.front.is(self.back) {
+            return Option.none;
+        }
+        let place: Place[K, V] = self.back.before();
+        self.back = place;
+        self.left = self.left.saturating_sub(1);
+        return Option.some((place.key(), place.value_mut()));
+    }
+}
+
+pub ref struct Keys[ref K, ref V] {
+    inner: Iter[K, V],
+}
+
+impl[ref K, ref V] Iterator for Keys[K, V] {
+    type Item = &K;
+
+    fn next(&mut self) effects [] -> Option[&K] in *self {
+        let (k, _) = self.inner.next() orelse return Option.none;
+        return Option.some(k);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.left;
+    }
+}
+
+impl[ref K, ref V] DoubleEndedIterator for Keys[K, V] {
+    fn next_back(&mut self) effects [] -> Option[&K] in *self {
+        let (k, _) = self.inner.next_back() orelse return Option.none;
+        return Option.some(k);
+    }
+}
+
+pub ref struct Values[ref K, ref V] {
+    inner: Iter[K, V],
+}
+
+impl[ref K, ref V] Iterator for Values[K, V] {
+    type Item = &V;
+
+    fn next(&mut self) effects [] -> Option[&V] in *self {
+        let (_, v) = self.inner.next() orelse return Option.none;
+        return Option.some(v);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.left;
+    }
+}
+
+impl[ref K, ref V] DoubleEndedIterator for Values[K, V] {
+    fn next_back(&mut self) effects [] -> Option[&V] in *self {
+        let (_, v) = self.inner.next_back() orelse return Option.none;
+        return Option.some(v);
+    }
+}
+
+pub ref struct ValuesMut[ref K, ref V] {
+    inner: IterMut[K, V],
+}
+
+impl[ref K, ref V] Iterator for ValuesMut[K, V] {
+    type Item = &mut V;
+
+    fn next(&mut self) effects [] -> Option[&mut V] in *self {
+        let place: Place[K, V] = self.inner.front;
+        if place.is(self.inner.back) {
+            return Option.none;
+        }
+        self.inner.front = place.next();
+        self.inner.left = self.inner.left.saturating_sub(1);
+        return Option.some(place.value_mut());
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.left;
+    }
+}
+
+/// The keys and values themselves.
+pub struct IntoIter[ref K, ref V] {
+    /// The nodes, whose entries from `front` on are still there.
+    root: Link[K, V],
+    front: Place[K, V],
+    back: Place[K, V],
+    left: usize,
+}
+
+unsafe("it owns the nodes and what is left in them") impl[
+    ref K: Send,
+    ref V: Send,
+] Send for IntoIter[K, V] {
+}
+
+impl[ref K, ref V] IntoIter[K, V] {
+    /// Moves an entry out that is not looked at again.
+    fn read(place: Place[K, V]) effects [] -> (K, V) in place {
+        unsafe("the entry is there, and the caller has moved past it") {
+            return (place.node.key(place.i).read(), place.node.value(place.i).read());
+        }
+    }
+}
+
+impl[ref K, ref V] Iterator for IntoIter[K, V] {
+    type Item = (K, V);
+
+    fn next(&mut self) effects [] -> Option[(K, V)] in *self {
+        if self.left == 0 {
+            return Option.none;
+        }
+        let place: Place[K, V] = self.front;
+        self.front = place.next();
+        self.left = self.left.wrapping_sub(1);
+        return Option.some(IntoIter.read(place));
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}
+
+impl[ref K, ref V] DoubleEndedIterator for IntoIter[K, V] {
+    fn next_back(&mut self) effects [] -> Option[(K, V)] in *self {
+        if self.left == 0 {
+            return Option.none;
+        }
+        let place: Place[K, V] = self.back.before();
+        self.back = place;
+        self.left = self.left.wrapping_sub(1);
+        return Option.some(IntoIter.read(place));
+    }
+}
+
+impl[ref K, ref V] Drop for IntoIter[K, V] {
+    /// Destroys the entries that nobody has taken.
+    fn drop(&mut self) effects [] {
+        loop {
+            let _ = self.next() orelse break;
+        }
+        if not self.root.is_none() {
+            self.root.free_all();
+        }
+    }
+}
+
+impl[ref K, ref V] IntoIterator for BTreeMap[K, V] {
+    type Iter = IntoIter[K, V];
+
+    fn into_iter(self) effects [] -> IntoIter[K, V] in self {
+        var m: BTreeMap[K, V] = self;
+        let (front, back) = (m.first_place(), m.end_place());
+        let root: Link[K, V] = replace(&mut m.root, Link.none());
+        return IntoIter(root: root, front: front, back: back, left: replace(&mut m.length, 0));
+    }
+}
+
+impl[ref K, ref V] IntoIterator for &BTreeMap[K, V] {
+    type Iter = Iter[K, V];
+
+    fn into_iter(self) effects [] -> Iter[K, V] in self {
+        return self.iter();
+    }
+}
+
+impl[ref K, ref V] IntoIterator for &mut BTreeMap[K, V] {
+    type Iter = IterMut[K, V];
+
+    fn into_iter(self) effects [] -> IterMut[K, V] in self {
+        return self.iter_mut();
+    }
+}
+
+impl[ref K: Ord, ref V] FromIterator[(K, V)] for BTreeMap[K, V] {
+    fn from_iter[ref I: Iterator, I.Item = (K, V)](
+        source: I,
+    ) effects [alloc, trap, I] -> BTreeMap[K, V] in source {
+        var m: BTreeMap[K, V] = BTreeMap.new();
+        var rest: I = source;
+        for (k, v) in &mut rest {
+            m.insert(k, v);
+        }
+        return m;
+    }
+}
+
+impl[ref K, ref V] Default for BTreeMap[K, V] {
+    fn default() effects [] -> BTreeMap[K, V] {
+        return BTreeMap.new();
+    }
+}
+
+impl[ref K: Clone, ref V: Clone] Clone for BTreeMap[K, V] {
+    fn clone(&self) effects [alloc, trap] -> BTreeMap[K, V] in *self {
+        var m: BTreeMap[K, V] = BTreeMap.new();
+        for (k, v) in self.iter() {
+            let end: Place[K, V] = m.end_place();
+            let _ = m.add(end, k.clone(), v.clone());
+        }
+        return m;
+    }
+}
+
+impl[ref K: PartialEq, ref V: PartialEq] PartialEq for BTreeMap[K, V] {
+    fn eq(&self, other: &BTreeMap[K, V]) -> bool {
+        if self.length != other.length {
+            return false;
+        }
+        for ((k, v), (l, w)) in self.iter().zip(other.iter()) {
+            if *k != *l or *v != *w {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+impl[ref K: Eq, ref V: Eq] Eq for BTreeMap[K, V] {
+}
+
+impl[ref K: PartialOrd, ref V: PartialOrd] PartialOrd for BTreeMap[K, V] {
+    /// Entry by entry, the first ones first. Of two maps that begin alike, the shorter one is less.
+    fn partial_cmp(&self, other: &BTreeMap[K, V]) -> Option[Ordering] {
+        for (a, b) in self.iter().zip(other.iter()) {
+            let c: Ordering = a.partial_cmp(&b) orelse return Option.none;
+            if c != Ordering.equal {
+                return Option.some(c);
+            }
+        }
+        return Option.some(self.length.cmp(&other.length));
+    }
+}
+
+impl[ref K: Ord, ref V: Ord] Ord for BTreeMap[K, V] {
+    fn cmp(&self, other: &BTreeMap[K, V]) -> Ordering {
+        for (a, b) in self.iter().zip(other.iter()) {
+            let c: Ordering = a.cmp(&b);
+            if c != Ordering.equal {
+                return c;
+            }
+        }
+        return self.length.cmp(&other.length);
+    }
+}
+
+impl[ref K: Hash, ref V: Hash] Hash for BTreeMap[K, V] {
+    fn hash[H: Hasher](&self, state: &mut H) {
+        self.length.hash(state);
+        for (k, v) in self.iter() {
+            k.hash(state);
+            v.hash(state);
+        }
+    }
+}
+
+impl[ref K: Format, ref V: Format] Format for BTreeMap[K, V] {
+    fn format(&self, out: &mut Formatter) {
+        var before: str = "";
+        out.write_str("{");
+        for (k, v) in self.iter() {
+            out.write(f"{before}{k}: {v}");
+            before = ", ";
+        }
+        out.write_str("}");
+    }
+}
+
+/// Values of which each is there once, in their order.
+pub struct BTreeSet[ref T] {
+    map: BTreeMap[T, ()],
+}
+
+impl[ref T] BTreeSet[T] {
+    /// An empty set, which has no memory yet.
+    pub fn new() effects [] -> BTreeSet[T] {
+        return BTreeSet(map: BTreeMap.new());
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.map.length;
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.map.length == 0;
+    }
+
+    pub fn clear(&mut self) effects [] {
+        self.map.clear();
+    }
+
+    /// Borrows of the values, the smallest first.
+    pub fn iter(&self) effects [] -> Keys[T, ()] in self {
+        return self.map.keys();
+    }
+
+    /// The smallest value.
+    pub fn first(&self) effects [] -> Option[&T] in self {
+        return self.iter().next();
+    }
+
+    /// The largest value.
+    pub fn last(&self) effects [] -> Option[&T] in self {
+        return self.iter().next_back();
+    }
+
+    /// Takes the smallest value out.
+    @discardable
+    pub fn pop_first(&mut self) effects [] -> Option[T] in *self {
+        let (x, _) = self.map.pop_first() orelse return Option.none;
+        return Option.some(x);
+    }
+
+    /// Takes the largest value out.
+    @discardable
+    pub fn pop_last(&mut self) effects [] -> Option[T] in *self {
+        let (x, _) = self.map.pop_last() orelse return Option.none;
+        return Option.some(x);
+    }
+
+    /// Keeps only the values for which `keep` is true.
+    pub fn retain[F: FnMut(&T) effects [trap, F] -> bool](
+        &mut self,
+        keep: F,
+    ) effects [alloc, trap, F] {
+        var f: F = keep;
+        self.map.retain(fn [&mut f] (x: &T, _nothing: &mut ()) -> bool {
+            return f(x);
+        });
+    }
+}
+
+impl[ref T: Ord] BTreeSet[T] {
+    /// A set of the values of an array, a view, a vector or an iterator.
+    pub fn from[ref E: Elements[T]](values: E) effects [alloc, trap, E] -> BTreeSet[T] in values {
+        var s: BTreeSet[T] = BTreeSet.new();
+        s.extend(values);
+        return s;
+    }
+
+    pub fn extend[ref E: Elements[T]](&mut self in values, values: E) effects [alloc, trap, E] {
+        var rest: E.Rest = values.elements();
+        loop {
+            self.insert(E.next_of(&mut rest) orelse break);
+        }
+    }
+
+    /// Adds a value. The result is whether it is new.
+    @discardable
+    pub fn insert(&mut self in value, value: T) effects [alloc, trap] -> bool {
+        let (place, found) = self.map.find(& &value);
+        if not found {
+            let _ = self.map.add(place, value, ());
+        }
+        return not found;
+    }
+
+    /// Takes a value out. The result is whether it was there.
+    @discardable
+    pub fn remove[ref Q: OrderOf[T]](&mut self, value: Q) -> bool {
+        return self.map.remove_entry(value).is_some();
+    }
+
+    pub fn contains[ref Q: OrderOf[T]](&self, value: Q) -> bool {
+        return self.map.contains_key(value);
+    }
+
+    /// The values in a range: `s.range(a..b)` without `b`, or `s.range(a..=b)` with it.
+    pub fn range[ref Q: OrderOf[T]](&self, values: Range[Q]) -> Keys[T, ()] in self {
+        return Keys(inner: self.map.range(values));
+    }
+
+    /// The values from one on.
+    pub fn range_from[ref Q: OrderOf[T]](&self, value: Q) -> Keys[T, ()] in self {
+        return Keys(inner: self.map.range_from(value));
+    }
+
+    /// The values before one.
+    pub fn range_to[ref Q: OrderOf[T]](&self, value: Q) -> Keys[T, ()] in self {
+        return Keys(inner: self.map.range_to(value));
+    }
+
+    /// The values that are in both.
+    pub fn intersection(&self, other: &BTreeSet[T]) effects [] -> Merge[T] in [self, other] {
+        return merge(self, other, false, true, false);
+    }
+
+    /// The values of this set that `other` does not have.
+    pub fn difference(&self, other: &BTreeSet[T]) effects [] -> Merge[T] in [self, other] {
+        return merge(self, other, true, false, false);
+    }
+
+    /// The values that are in one of them or in both.
+    pub fn union(&self, other: &BTreeSet[T]) effects [] -> Merge[T] in [self, other] {
+        return merge(self, other, true, true, true);
+    }
+
+    /// The values that only one of them has.
+    pub fn symmetric_difference(
+        &self,
+        other: &BTreeSet[T],
+    ) effects [] -> Merge[T] in [self, other] {
+        return merge(self, other, true, false, true);
+    }
+
+    pub fn is_subset(&self, other: &BTreeSet[T]) -> bool {
+        return self.len() <= other.len() and self.difference(other).next().is_none();
+    }
+
+    pub fn is_superset(&self, other: &BTreeSet[T]) -> bool {
+        return other.is_subset(self);
+    }
+
+    /// Whether they have no value in common.
+    pub fn is_disjoint(&self, other: &BTreeSet[T]) -> bool {
+        return self.intersection(other).next().is_none();
+    }
+}
+
+fn merge[ref T](
+    a: &BTreeSet[T],
+    b: &BTreeSet[T],
+    only_a: bool,
+    both: bool,
+    only_b: bool,
+) effects [] -> Merge[T] in [a, b] {
+    return Merge(
+        a: a,
+        b: b,
+        front_a: a.map.first_place(),
+        front_b: b.map.first_place(),
+        back_a: a.map.end_place(),
+        back_b: b.map.end_place(),
+        only_a: only_a,
+        both: both,
+        only_b: only_b,
+    );
+}
+
+/// The values of two sets in their order, or some of them.
+pub ref struct Merge[ref T] {
+    a: &BTreeSet[T],
+    b: &BTreeSet[T],
+    /// The next value of each, and the place after its last.
+    front_a: Place[T, ()],
+    front_b: Place[T, ()],
+    back_a: Place[T, ()],
+    back_b: Place[T, ()],
+    /// Whether the values that only the first set has are wanted.
+    only_a: bool,
+    both: bool,
+    only_b: bool,
+}
+
+impl[ref T: Ord] Iterator for Merge[T] {
+    type Item = &T;
+
+    fn next(&mut self) -> Option[&T] in *self {
+        loop {
+            let (a, b) = (self.front_a, self.front_b);
+            let (no_a, no_b) = (a.is(self.back_a), b.is(self.back_b));
+            if no_a and no_b {
+                return Option.none;
+            }
+            let order: Ordering = no_a ? Ordering.greater : (no_b ? Ordering.less : a.key().cmp(
+                b.key(),
+            ));
+            var wanted: bool = self.both;
+            if order == Ordering.less {
+                wanted = self.only_a;
+            } else {
+                self.front_b = b.next();
+            }
+            if order == Ordering.greater {
+                wanted = self.only_b;
+            } else {
+                self.front_a = a.next();
+            }
+            if wanted {
+                return Option.some(order == Ordering.greater ? b.key() : a.key());
+            }
+        }
+    }
+}
+
+/// The values themselves.
+pub struct IntoValues[ref T] {
+    inner: IntoIter[T, ()],
+}
+
+impl[ref T] Iterator for IntoValues[T] {
+    type Item = T;
+
+    fn next(&mut self) effects [] -> Option[T] in *self {
+        let (x, _) = self.inner.next() orelse return Option.none;
+        return Option.some(x);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.left;
+    }
+}
+
+impl[ref T] DoubleEndedIterator for IntoValues[T] {
+    fn next_back(&mut self) effects [] -> Option[T] in *self {
+        let (x, _) = self.inner.next_back() orelse return Option.none;
+        return Option.some(x);
+    }
+}
+
+impl[ref T] IntoIterator for BTreeSet[T] {
+    type Iter = IntoValues[T];
+
+    fn into_iter(self) effects [] -> IntoValues[T] in self {
+        return IntoValues(inner: self.map.into_iter());
+    }
+}
+
+impl[ref T] IntoIterator for &BTreeSet[T] {
+    type Iter = Keys[T, ()];
+
+    fn into_iter(self) effects [] -> Keys[T, ()] in self {
+        return self.iter();
+    }
+}
+
+impl[ref T: Ord] FromIterator[T] for BTreeSet[T] {
+    fn from_iter[ref I: Iterator, I.Item = T](
+        source: I,
+    ) effects [alloc, trap, I] -> BTreeSet[T] in source {
+        var s: BTreeSet[T] = BTreeSet.new();
+        var rest: I = source;
+        for x in &mut rest {
+            s.insert(x);
+        }
+        return s;
+    }
+}
+
+impl[ref T] Default for BTreeSet[T] {
+    fn default() effects [] -> BTreeSet[T] {
+        return BTreeSet.new();
+    }
+}
+
+impl[ref T: Clone] Clone for BTreeSet[T] {
+    fn clone(&self) effects [alloc, trap] -> BTreeSet[T] in *self {
+        return BTreeSet(map: self.map.clone());
+    }
+}
+
+impl[ref T: PartialEq] PartialEq for BTreeSet[T] {
+    fn eq(&self, other: &BTreeSet[T]) -> bool {
+        return self.map == other.map;
+    }
+}
+
+impl[ref T: Eq] Eq for BTreeSet[T] {
+}
+
+impl[ref T: PartialOrd] PartialOrd for BTreeSet[T] {
+    fn partial_cmp(&self, other: &BTreeSet[T]) -> Option[Ordering] {
+        return self.map.partial_cmp(&other.map);
+    }
+}
+
+impl[ref T: Ord] Ord for BTreeSet[T] {
+    fn cmp(&self, other: &BTreeSet[T]) -> Ordering {
+        return self.map.cmp(&other.map);
+    }
+}
+
+impl[ref T: Hash] Hash for BTreeSet[T] {
+    fn hash[H: Hasher](&self, state: &mut H) {
+        self.map.hash(state);
+    }
+}
+
+impl[ref T: Format] Format for BTreeSet[T] {
+    fn format(&self, out: &mut Formatter) {
+        var before: str = "";
+        out.write_str("{");
+        for x in self.iter() {
+            out.write(f"{before}{x}");
+            before = ", ";
+        }
+        out.write_str("}");
+    }
+}
+
+impl[ref K: Ord, ref V] core.iter.Extend[(K, V)] for BTreeMap[K, V] {
+    fn with_one(self, value: (K, V)) effects [alloc, trap] -> BTreeMap[K, V] in [self, value] {
+        var out: BTreeMap[K, V] = self;
+        out.insert(value.0, value.1);
+        return out;
+    }
+}
+
+impl[ref T: Ord] core.iter.Extend[T] for BTreeSet[T] {
+    fn with_one(self, value: T) effects [alloc, trap] -> BTreeSet[T] in [self, value] {
+        var out: BTreeSet[T] = self;
+        out.insert(value);
+        return out;
+    }
+}

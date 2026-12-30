@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+opoka-asm = { path = "crates/opoka-asm" }
+opoka-bind = { path = "crates/opoka-bind" }
+opoka-codegen-cranelift = { path = "crates/opoka-codegen-cranelift" }
+opoka-codegen-llvm = { path = "crates/opoka-codegen-llvm" }
+opoka-diag = { path = "crates/opoka-diag" }
+opoka-interp = { path = "crates/opoka-interp" }
+opoka-library = { path = "crates/opoka-library" }
+opoka-doc = { path = "crates/opoka-doc" }
+opoka-lsp = { path = "crates/opoka-lsp" }
+opoka-lint = { path = "crates/opoka-lint" }
+opoka-link = { path = "crates/opoka-link" }
+opoka-lir = { path = "crates/opoka-lir" }
+opoka-lower = { path = "crates/opoka-lower" }
+opoka-mir = { path = "crates/opoka-mir" }
+opoka-opt = { path = "crates/opoka-opt" }
+opoka-own = { path = "crates/opoka-own" }
+opoka-package = { path = "crates/opoka-package" }
+opoka-protocol = { path = "crates/opoka-protocol" }
+opoka-query = { path = "crates/opoka-query" }
+opoka-target = { path = "crates/opoka-target" }
+opoka-types = { path = "crates/opoka-types" }
+opoka-tree = { path = "crates/opoka-tree" }
+opoka-syntax = { path = "crates/opoka-syntax" }
+blake3 = { version = "1.8", features = ["pure"] } # no C compiler needed to build
+rustc-hash = "2.1"
+serde_json = "1"
+toml_edit = "0.25"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# The code generator would otherwise be slow in every test.
+[profile.dev.package."*"]
+opt-level = 2

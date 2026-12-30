@@ -1,0 +1,7 @@
+// expect: hint: `match` gives a value only as an initialiser
+fn describe(x: u8) -> u32 {
+    return 1 + match x {
+        0 => 10,
+        _ => 20,
+    };
+}

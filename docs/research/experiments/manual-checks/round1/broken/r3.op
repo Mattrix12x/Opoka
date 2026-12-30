@@ -1,0 +1,9 @@
+fn sum_between(values: &[i32], low: i32, high: i32) -> i32 {
+    let mut sum = 0;
+    for v in values.iter() {
+        if *v > low && *v < high {
+            sum += *v;
+        }
+    }
+    sum
+}

@@ -1,0 +1,207 @@
+//! Sizes, and moving values in and out of places.
+
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "intrinsic" {
+    fn size_of_type[ref linear T]() effects [] -> usize;
+    fn align_of_type[ref linear T]() effects [] -> usize;
+    fn type_name_of[ref linear T]() effects [] -> static str;
+    fn needs_drop_type[ref linear T]() effects [] -> bool;
+    fn variant_of[ref linear T](value: &T) effects [] -> u32;
+    fn forget_value[ref linear T](value: T) effects [];
+    fn volatile_read[T: Copy](p: Ptr[T]) effects [io] -> T;
+    fn volatile_write[T: Copy](p: PtrMut[T], value: T) effects [io];
+}
+
+/// The size of a type in bytes.
+pub fn size_of[ref linear T]() effects [] -> usize {
+    return size_of_type[T]();
+}
+
+/// The alignment of a type in bytes.
+pub fn align_of[ref linear T]() effects [] -> usize {
+    return align_of_type[T]();
+}
+
+/// The name of a type as it is written in a program, without `static` and without the modules that it comes from. It is for
+/// messages: two different types can have the same name.
+pub fn type_name[ref linear T]() effects [] -> static str {
+    return type_name_of[T]();
+}
+
+/// Whether destroying a value of a type does anything.
+pub fn needs_drop[ref linear T]() effects [] -> bool {
+    return needs_drop_type[T]();
+}
+
+/// The position of a value's variant in the declaration of its enum, from 0.
+pub fn variant_index[ref linear T](value: &T) effects [] -> u32 {
+    return variant_of(value);
+}
+
+/// Room for a value that is not there yet.
+union Room[T: Copy] {
+    empty: (),
+    value: T,
+}
+
+/// A value whose bytes are all zero, as `{0}` makes it in C.
+pub unsafe fn zeroed[T: Copy]() effects [] -> T
+    safety "a `T` whose bytes are all zero is a value of its type"
+{
+    var room: Room[T] = Room(empty: ());
+    unsafe("this writes every byte, and the caller promises that they are a value") {
+        PtrMut.from(&mut room).write_bytes(0, 1);
+        return room.value;
+    }
+}
+
+/// Stores a value in a place and returns the one that was there.
+pub fn replace[ref linear T](place: &mut T in value, value: T) effects [] -> T in *place {
+    let p: PtrMut[T] = PtrMut.from(place);
+    unsafe("the old value moves out and the new one takes its place, with nothing in between") {
+        let old: T = p.read();
+        p.write(value);
+        return old;
+    }
+}
+
+/// Gives the value of a place, which has the default of its type then.
+pub fn take[ref T: Default](place: &mut T) effects [alloc, trap] -> T in *place {
+    return replace(place, T.default());
+}
+
+/// Exchanges the values of two places.
+pub fn swap[ref linear T](a: &mut T in *b, b: &mut T in *a) effects [] {
+    let (p, q) = (PtrMut.from(a), PtrMut.from(b));
+    unsafe("both values are moved out before either place is written") {
+        let x: T = p.read();
+        let y: T = q.read();
+        p.write(y);
+        q.write(x);
+    }
+}
+
+/// A value that is not destroyed when what holds it is.
+pub struct ManuallyDrop[ref T] {
+    value: T,
+}
+
+impl[ref T] ManuallyDrop[T] {
+    pub fn new(value: T) effects [] -> ManuallyDrop[T] in value {
+        return ManuallyDrop(value: value);
+    }
+
+    pub fn get(&self) effects [] -> &T in self {
+        return &self.value;
+    }
+
+    /// Where the value is.
+    pub fn ptr(&mut self) effects [] -> PtrMut[T] {
+        return PtrMut.from(&mut self.value);
+    }
+}
+
+/// Ends a value without destroying it. A linear value is discarded only here (TYP-32).
+pub unsafe fn forget[ref linear T](value: T) effects []
+    safety "nothing relies on the value being destroyed or consumed"
+{
+    forget_value(value);
+}
+
+/// A cell in device memory: every access happens exactly once, as written (HW-1).
+@layout(c)
+pub struct Volatile[T: Copy] {
+    value: T,
+}
+
+impl[T: Copy] Volatile[T] {
+    pub fn read(&self) effects [io] -> T {
+        return volatile_read(Ptr.from(self).cast[T]());
+    }
+
+    pub fn write(&mut self, value: T) effects [io] {
+        volatile_write(PtrMut.from(self).cast[T](), value);
+    }
+}
+
+/// The eight bytes behind a pointer as one number, in the order of the machine.
+internal unsafe fn load_u64(p: Ptr[u8]) effects [] -> u64
+    safety "eight bytes can be read there, at any address"
+{
+    var x: u64 = 0;
+    unsafe("the caller promises the bytes, and a `u64` has space for them") {
+        PtrMut.from(&mut x).cast[u8]().copy_from(p, 8);
+    }
+    return x;
+}
+
+/// The same with four bytes.
+internal unsafe fn load_u32(p: Ptr[u8]) effects [] -> u32
+    safety "four bytes can be read there, at any address"
+{
+    var x: u32 = 0;
+    unsafe("the caller promises the bytes, and a `u32` has space for them") {
+        PtrMut.from(&mut x).cast[u8]().copy_from(p, 4);
+    }
+    return x;
+}
+
+/// The position of the first byte `b` among `count` bytes, or `count` if there is none.
+pub unsafe fn find_byte(p: Ptr[u8], count: usize, b: u8) effects [] -> usize
+    safety "`count` bytes can be read there"
+{
+    let ones: u64 = 0x0101_0101_0101_0101;
+    let all: u64 = u64.from(b).wrapping_mul(ones);
+    var i: usize = 0;
+    unsafe("every place is before the end") {
+        while count.wrapping_sub(i) >= 8 {
+            // A byte of `x` is 0 where the text has `b`, and the lowest bit in `zero` is that of the first such byte.
+            // Every machine that Opoka builds for has the lowest byte of a number first.
+            let x: u64 = load_u64(p.add(i)) ^ all;
+            let zero: u64 = x.wrapping_sub(ones) & ~x & 0x8080_8080_8080_8080;
+            if zero != 0 {
+                return i.wrapping_add(usize.from(zero.trailing_zeros() / 8));
+            }
+            i = i.wrapping_add(8);
+        }
+        while i < count and p.add(i).read() != b {
+            i = i.wrapping_add(1);
+        }
+    }
+    return i;
+}
+
+/// Whether `count` bytes at two places are the same.
+pub unsafe fn same_bytes(p: Ptr[u8], q: Ptr[u8], count: usize) effects [] -> bool
+    safety "`count` bytes can be read at both places"
+{
+    unsafe("every place is before the end, because the last words are counted from there") {
+        if count >= 8 {
+            var i: usize = 0;
+            let last: usize = count.wrapping_sub(8);
+            while i < last {
+                if load_u64(p.add(i)) != load_u64(q.add(i)) {
+                    return false;
+                }
+                i = i.wrapping_add(8);
+            }
+            return load_u64(p.add(last)) == load_u64(q.add(last));
+        }
+        if count >= 4 {
+            let last: usize = count.wrapping_sub(4);
+            return ((load_u32(p) ^ load_u32(q)) | (load_u32(p.add(last)) ^ load_u32(
+                q.add(last),
+            ))) == 0;
+        }
+        if count == 0 {
+            return true;
+        }
+        // The first, the middle and the last of one to three
+        let (m, last) = (count / 2, count.wrapping_sub(1));
+        return ((p.read() ^ q.read()) | (p.add(m).read() ^ q.add(m).read()) | (p.add(
+            last,
+        ).read() ^ q.add(last).read())) == 0;
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "opoka-bind"
+description = "Declarations for Opoka from headers of C, which Clang reads, and headers of C from Opoka"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-codegen-llvm.workspace = true
+opoka-mir.workspace = true
+opoka-query.workspace = true
+opoka-syntax.workspace = true
+opoka-target.workspace = true
+opoka-tree.workspace = true
+opoka-types.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

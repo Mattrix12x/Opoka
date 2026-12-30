@@ -1,0 +1,76 @@
+//! Text: string views, owned strings, characters, bytes and formatting.
+
+use core.fmt;
+
+/// `str` is a view of UTF-8 bytes; string literals are views of static data.
+pub fn greeting(formal: bool) -> static str {
+    return formal ? "Good morning" : "hi";
+}
+
+/// An f-string is a `fmt.Args` that borrows its operands. Turning it into a `String`
+/// allocates, so the signature says so.
+pub fn describe(name: str, count: u32, ratio: f64) effects [alloc, trap] -> String {
+    return String.format(f"{name}: {count} items, {ratio:.2} full, {{braces}} escaped");
+}
+
+/// Writing an f-string to a fixed buffer does not allocate.
+pub fn device_label(out: &mut fmt.FixedBuffer[64], id: u16) effects [] -> bool {
+    return out.write(f"device-{id:04x}");
+}
+
+pub fn first_char(text: str) -> Option[char] {
+    return text.chars().next();
+}
+
+/// A byte string is a view of static bytes. Bytes are not text: no UTF-8 is implied.
+pub fn is_script(line: Span[u8]) -> bool {
+    return line.starts_with(b"#!");
+}
+
+/// A byte literal is a number of type `u8`, and a character literal is a `char`.
+pub fn hex_digit(b: u8) -> Option[u8] {
+    match b {
+        b'0'..=b'9' => {
+            return Option.some(b - b'0');
+        }
+        b'a'..=b'f' => {
+            return Option.some(b - b'a' + 10);
+        }
+        _ => {
+            return Option.none;
+        }
+    }
+}
+
+const COMMENT: u8 = b'#';
+
+/// In a pattern, a name in upper case is a constant, and one in lower case a new variable.
+pub fn starts_code(first: u8) -> bool {
+    match first {
+        COMMENT | b'\n' => {
+            return false;
+        }
+        other => {
+            return other != b' ';
+        }
+    }
+}
+
+/// `t.0.1` is two tuple-field accesses, never a float.
+pub fn inner(pair: ((u8, u16), u32)) -> u16 {
+    return pair.0.1;
+}
+
+@test
+fn text_works() effects [alloc, trap] {
+    let s: String = describe("disk", 3, 0.5);
+    assert(s.as_str() == "disk: 3 items, 0.50 full, {braces} escaped");
+    assert(first_char("été") == Option.some('\u{e9}'));
+    assert(inner(((1, 2), 3)) == 2);
+    let newline: char = '\n';
+    assert(newline == '\x0a');
+    assert(b'\n' == 10 and b'\'' == 39 and b'\xff' == 255 and b'"' == 34);
+    assert(hex_digit(b'c') == Option.some(12) and hex_digit(b'g') == Option.none);
+    assert(starts_code(b'a') and not starts_code(COMMENT) and not starts_code(b' '));
+    assert(greeting(false).len() == 2);
+}

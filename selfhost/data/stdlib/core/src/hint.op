@@ -1,0 +1,35 @@
+//! Hints to the processor that change no result.
+
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "intrinsic" {
+    fn spin_hint() effects [];
+}
+
+/// Gives back what it gets, in a way that the compiler does not look into. A measurement needs it, so that the work is not
+/// left out, and code whose time must not depend on a secret.
+@inline(never)
+pub fn black_box[T: Copy](value: T) effects [] -> T {
+    var place: T = value;
+    var p: PtrMut[T] = PtrMut.from(&mut place);
+    unsafe("the assembly does nothing, so `p` still points to the value, which nobody else knows") {
+        asm("/* {0} */", inout(reg) p, options(pure, readonly));
+        return p.read();
+    }
+}
+
+/// Counts as a use of a value that the compiler cannot look into. It costs nothing but having the value in memory. For
+/// the compiler, somebody outside sees the value.
+@inline(always)
+pub fn keep[ref T](value: &T) effects [io] {
+    let p: Ptr[T] = Ptr.from(value);
+    unsafe("the assembly does nothing") {
+        asm("/* {0} */", in(reg) p, options(nostack));
+    }
+}
+
+/// Tells the processor that the program is waiting in a loop.
+pub fn spin_loop() effects [] {
+    spin_hint();
+}

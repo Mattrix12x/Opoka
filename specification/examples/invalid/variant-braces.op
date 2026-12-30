@@ -1,0 +1,4 @@
+// expect: hint: a variant's payload is written in parentheses
+enum Shape {
+    circle { radius: f32 },
+}

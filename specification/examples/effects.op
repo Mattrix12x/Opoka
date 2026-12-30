@@ -1,0 +1,56 @@
+//! Effects: declared in signatures, checked, and generic for higher-order code.
+
+use core.sync.Atomic;
+use core.sync.Ordering;
+use std.thread;
+
+/// No clause means the default effect set, {trap}. `effects []` promises none at all.
+pub fn clamp(value: i32, low: i32, high: i32) effects [] -> i32 {
+    return value < low ? low : (value > high ? high : value);
+}
+
+/// Higher-order code is generic over the callback's effects.
+pub fn apply_all[F: FnMut(i32) effects [E] -> i32, effect E](
+    values: SpanMut[i32],
+    f: &mut F,
+) effects [E] {
+    for v in values {
+        *v = f(*v);
+    }
+}
+
+/// Collecting allocates, and allocation failure traps, plus whatever the callback does.
+pub fn mapped[F: Fn(i32) effects [E] -> i32, effect E](
+    values: Span[i32],
+    f: &F,
+) effects [alloc, trap, E] -> Vec[i32] {
+    var out: Vec[i32] = Vec.with_capacity(values.len());
+    for v in values {
+        out.push(f(*v));
+    }
+    return out;
+}
+
+/// Blocking is an effect, so it cannot be called where blocking is forbidden.
+pub fn wait_for(flag: &Atomic[bool]) effects [block] {
+    while not flag.load(Ordering.acquire) {
+        thread.yield_now();
+    }
+}
+
+static TICKS: Atomic[u64] = Atomic.new(0);
+
+/// An interrupt handler may not allocate, block or trap; the compiler checks every call.
+@interrupt
+fn timer_tick() effects [] {
+    let _ = TICKS.fetch_add_wrapping(1, Ordering.relaxed);
+}
+
+@test
+fn effects_compose() effects [alloc, trap] {
+    let doubled: Vec[i32] = mapped([1, 2, 3].span(), &fn (x: i32) -> i32 {
+        return x * 2;
+    });
+    assert(doubled.len() == 3);
+    assert(clamp(15, 0, 10) == 10);
+}

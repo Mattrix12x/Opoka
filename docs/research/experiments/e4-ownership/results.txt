@@ -1,0 +1,44 @@
+| Crate | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| nom | 229 | 0 | 10 | 22 | 0 | 0 | 2 | 0 | 0 | 1 | 0 | 0 | 0 |
+| winnow | 592 | 6 | 87 | 22 | 12 | 0 | 0 | 0 | 3 | 2 | 0 | 0 | 0 |
+| httparse | 54 | 13 | 12 | 0 | 9 | 0 | 0 | 0 | 1 | 2 | 2 | 0 | 0 |
+| gimli | 782 | 0 | 174 | 13 | 8 | 4 | 3 | 0 | 1 | 12 | 9 | 0 | 0 |
+| object | 1694 | 24 | 335 | 414 | 23 | 59 | 0 | 18 | 13 | 112 | 92 | 10 | 7 |
+| minicbor | 263 | 0 | 69 | 4 | 39 | 7 | 0 | 0 | 15 | 2 | 9 | 0 | 2 |
+| csv-core | 56 | 0 | 17 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| heapless | 404 | 0 | 261 | 4 | 0 | 16 | 0 | 0 | 0 | 29 | 0 | 0 | 0 |
+| smallvec | 99 | 0 | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
+| arrayvec | 123 | 0 | 29 | 0 | 0 | 1 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| hashbrown | 402 | 2 | 218 | 17 | 0 | 14 | 0 | 0 | 15 | 61 | 2 | 0 | 0 |
+| indexmap | 393 | 2 | 253 | 18 | 2 | 4 | 2 | 1 | 13 | 39 | 0 | 0 | 0 |
+| slab | 43 | 0 | 18 | 1 | 0 | 2 | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
+| tinyvec | 186 | 1 | 59 | 0 | 2 | 2 | 0 | 0 | 1 | 5 | 1 | 0 | 0 |
+| smoltcp | 1340 | 13 | 154 | 44 | 10 | 1 | 0 | 0 | 11 | 57 | 0 | 1 | 1 |
+| usb-device | 92 | 0 | 30 | 0 | 3 | 0 | 0 | 0 | 2 | 7 | 3 | 1 | 0 |
+| virtio-drivers | 350 | 6 | 16 | 2 | 2 | 0 | 0 | 0 | 3 | 4 | 1 | 0 | 0 |
+| x86_64 | 242 | 0 | 38 | 0 | 4 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 |
+| uart_16550 | 24 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| embedded-sdmmc | 155 | 0 | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 |
+| bbqueue | 30 | 0 | 17 | 0 | 6 | 0 | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
+| embedded-hal | 79 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| linked_list_allocator | 23 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| buddy_system_allocator | 27 | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| talc | 58 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| bumpalo | 189 | 12 | 86 | 11 | 16 | 4 | 0 | 35 | 3 | 11 | 2 | 4 | 0 |
+| typed-arena | 5 | 0 | 7 | 0 | 0 | 1 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+
+ 0 fn: borrows only in parameters                  7934  69.33%
+ 1 fn: stores one argument in another                79   0.69%
+ 2 fn: result borrows from an argument             1941  16.96%
+ 3 fn: result borrows what `&self` borrows          572   5.00%
+ 4 fn: result borrows what `&mut self` borrows      136   1.19%
+ 5 fn: the same, in an iterator                     115   1.00%
+ 6 fn: closure that returns a borrow                  7   0.06%
+ 7 fn: borrow in heap memory                         54   0.47%
+ 8 fn: result borrows from no argument               81   0.71%
+ 9 type: one lifetime                               378   3.30%
+10 type: several lifetimes                          121   1.06%
+11 type: borrow in heap memory                       16   0.14%
+12 trait: lifetime parameter                         10   0.09%
+   all 11444; functions without a borrow 2508; associated types that are borrows 364; lending associated types 12; merged 127

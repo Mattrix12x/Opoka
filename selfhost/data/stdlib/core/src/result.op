@@ -1,0 +1,58 @@
+//! `Result`: the outcome of a call that can fail, kept as a value (TYP-22).
+
+/// What a failing call returned, or the error it failed with. A function does not return one to
+/// signal its own failure; it declares `fails`.
+@derive(PartialEq, Eq, Hash, Clone, Copy, Format)
+pub enum Result[ref linear T, E] {
+    ok(T),
+    err(E),
+}
+
+impl[ref T, E] Result[T, E] {
+    /// Calls `f` and keeps what comes of it.
+    pub fn catching[F: FnOnce() fails E effects [X] -> T, effect X](
+        f: F,
+    ) effects [X] -> Result[T, E] in f {
+        let value: T = f() catch e => return Result.err(e);
+        return Result.ok(value);
+    }
+
+    /// The value, or a failure with the error.
+    pub fn get(self) fails E effects [] -> T in self {
+        match self {
+            Result.ok(value) => {
+                return value;
+            }
+            Result.err(e) => {
+                fail e;
+            }
+        }
+    }
+
+    /// The value, if there is one. The error is dropped.
+    pub fn ok(self) effects [] -> Option[T] in self {
+        match self {
+            Result.ok(value) => {
+                return Option.some(value);
+            }
+            Result.err(_) => {
+                return Option.none;
+            }
+        }
+    }
+
+    pub fn is_err(&self) effects [] -> bool {
+        return not self.is_ok();
+    }
+
+    pub fn is_ok(&self) effects [] -> bool {
+        match self {
+            Result.ok(_) => {
+                return true;
+            }
+            Result.err(_) => {
+                return false;
+            }
+        }
+    }
+}

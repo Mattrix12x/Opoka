@@ -1,0 +1,77 @@
+# Rules that no test names, and where they are tested. A line has a rule, a file and the name of a test in it, or a rule, `-` and the reason why
+# there is nothing to test. `opspec.py check` compares this list with the specification: a test names each rule, or it stands here.
+
+LEX-4   compiler/crates/opoka-syntax/tests/laws.rs layout_does_not_change_the_canonical_text
+LEX-20  compiler/crates/opoka-syntax/tests/laws.rs every_source_builds_a_valid_tree_and_survives_printing
+SYN-4   compiler/crates/opoka-syntax/tests/form.rs each_rule_is_reported_under_its_code
+CAN-2   compiler/crates/opoka-syntax/tests/laws.rs the_example_files_are_in_canonical_form
+CAN-3   compiler/crates/opoka-syntax/tests/laws.rs the_example_files_are_in_canonical_form
+CAN-4   compiler/crates/opoka-syntax/tests/laws.rs the_example_files_are_in_canonical_form
+CAN-5   compiler/crates/opoka-syntax/tests/laws.rs the_chapter_examples_are_in_canonical_form
+CAN-6   compiler/crates/opoka-syntax/tests/laws.rs long_signatures_and_calls_break_at_their_outermost_list
+CAN-7   compiler/crates/opoka-syntax/tests/laws.rs long_signatures_and_calls_break_at_their_outermost_list
+CAN-9   compiler/crates/opoka-syntax/tests/laws.rs contracts_and_long_safety_clauses_go_on_their_own_lines
+CAN-10  compiler/crates/opoka-syntax/tests/laws.rs canonical_lexemes_and_order
+CAN-11  compiler/crates/opoka-syntax/tests/laws.rs comments_stay_where_they_are_written
+CAN-12  compiler/crates/opoka-syntax/tests/laws.rs canonical_lexemes_and_order
+MEM-38  compiler/crates/opoka-query/tests/small_scope.rs what_is_accepted_is_sound
+EFF-14  tests/run/rules_effects.op eff_5_operations_without_effects
+EFF-16  tests/hosted/tasks.op tasks_take_turns
+EFF-18  compiler/crates/opoka-driver/tests/programs.rs c_and_opoka_call_each_other
+EFF-20  compiler/crates/opoka-driver/tests/programs.rs lir_as_text_is_the_program
+ERR-12  compiler/crates/opoka-driver/tests/programs.rs traps_say_what_is_wrong
+ERR-13  compiler/crates/opoka-driver/tests/programs.rs traps_say_what_is_wrong
+ERR-15  -  It allows something, and this compiler does not do it.
+CON-9   compiler/crates/opoka-driver/tests/programs.rs mistakes_between_threads_are_found
+CON-11  tests/hosted/tasks.op a_scope_lends_what_is_around_it
+CON-12  tests/hosted/tasks.op a_task_waits_for_what_a_thread_does
+CON-13  tests/hosted/tasks.op executors_on_two_threads_talk
+CON-18  tests/native/threads.op accesses_have_one_order
+CON-19  tests/races/races.op both_write
+CON-20  tests/run/atomics.op devices
+MOD-9   compiler/crates/opoka-query/tests/verdicts.rs programs_like_those_of_the_library
+MOD-15  compiler/crates/opoka-driver/tests/programs.rs builds_are_reproducible
+MOD-18  compiler/crates/opoka-driver/tests/tools.rs tests_are_chosen_and_told_in_order
+CMP-8   compiler/crates/opoka-syntax/src/derive.rs derived_code_is_ordinary_code
+ATT-1   compiler/crates/opoka-syntax/tests/form.rs each_rule_is_reported_under_its_code
+ATT-4   compiler/crates/opoka-syntax/tests/laws.rs the_chapter_examples_are_in_canonical_form
+UNS-5   compiler/crates/opoka-driver/tests/programs.rs undefined_behaviour_is_noticed
+UNS-8   -  It is what the author of unsafe code promises.
+UNS-10  compiler/crates/opoka-driver/tests/programs.rs undefined_behaviour_is_noticed
+FFI-8   -  A program that breaks it is undefined, and only the foreign code can keep it.
+FFI-9   tests/run/c_strings.op strings_from_pointers
+FFI-10  tests/run/c_tables.op functions_have_addresses
+HW-1    tests/run/atomics.op devices
+HW-2    compiler/crates/opoka-driver/tests/freestanding.rs a_program_says_something_and_traps
+HW-3    tests/native/assembly.op pure_results_and_exact_registers
+HW-4    tests/run/atomics.op fences
+HW-5    compiler/crates/opoka-driver/tests/freestanding.rs a_program_says_something_and_traps
+HW-6    compiler/crates/opoka-driver/tests/features.rs a_program_and_the_system_agree_about_the_processor
+CTR-5   tests/traps/traps.op precondition
+CTR-8   -  It allows something, and this compiler does not do it.
+HOL-3   tests/hosted/holes.op what_is_not_written_yet
+HOL-5   compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation
+REP-1   compiler/crates/opoka-tree/src/lib.rs schema_matches_the_specification
+REP-2   -  It is about later versions.
+REP-3   compiler/crates/opoka-syntax/tests/laws.rs comments_attach_to_the_nodes_the_rules_name
+REP-4   compiler/crates/opoka-tree/src/lib.rs spans_are_not_part_of_equality
+REP-5   compiler/crates/opoka-syntax/tests/laws.rs parentheses_are_exactly_those_the_grammar_needs
+REP-6   compiler/crates/opoka-syntax/tests/encodings.rs decoders_reject_what_is_not_canonical
+REP-8   compiler/crates/opoka-syntax/src/decl.rs every_kind_of_declaration_has_its_path
+REP-10  compiler/crates/opoka-tree/src/path.rs walking_and_getting_agree
+PRO-5   compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation
+PRO-6   compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation
+PRO-7   compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation
+ATT-12  compiler/crates/opoka-lint/tests/lints.rs programs_get_their_remarks
+HOL-2   compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation
+REP-13  compiler/crates/opoka-syntax/tests/encodings.rs json_and_bin_round_trip_every_source
+REP-14  compiler/crates/opoka-syntax/tests/encodings.rs decoders_reject_damaged_input_without_crashing
+REP-15  compiler/crates/opoka-syntax/tests/encodings.rs hashes_ignore_comments_and_layout
+REP-17  compiler/crates/opoka-syntax/tests/edits.rs a_batch_is_refused_as_a_whole
+REP-18  compiler/crates/opoka-syntax/tests/edits.rs envelopes
+PRO-2   compiler/crates/opoka-protocol/tests/conformance.rs descriptions_match_the_methods
+PRO-3   compiler/crates/opoka-protocol/tests/conformance.rs odd_input_does_not_stop_the_server
+PRO-9   compiler/crates/opoka-query/tests/codes.rs every_message_has_a_program
+PRO-10  compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation
+PRO-11  compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation
+PRO-12  compiler/crates/opoka-protocol/tests/conformance.rs the_server_plays_every_conversation

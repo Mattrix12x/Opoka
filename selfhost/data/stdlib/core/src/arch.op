@@ -1,0 +1,227 @@
+//! What belongs to one kind of processor.
+
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+extern "intrinsic" {
+    /// Whether the processor that the program runs on has a feature, such as `"avx2"`. The name is
+    /// written in the call as a text. A feature of another kind of processor is not there.
+    pub fn has_feature(name: static str) effects [] -> bool;
+
+    /// The number of the bit of a feature in what `ask` gives.
+    fn feature_number(name: static str) effects [] -> u32;
+}
+
+/// What the processor has: a bit for each feature, and the highest one when that has been found out.
+static KNOWN: Atomic[u64] = Atomic.new(0);
+
+/// Whether the processor has the feature with a number. The compiler calls this for `has_feature`.
+@allow(unused_item, "the compiler calls it")
+fn detected(number: u32) effects [] -> bool {
+    var known: u64 = KNOWN.load(Ordering.relaxed);
+    if known == 0 {
+        known = ask() | (1 << 63);
+        KNOWN.store(known, Ordering.relaxed);
+    }
+    return bit(known, number);
+}
+
+fn bit(register: u64, number: u32) effects [] -> bool {
+    return (register.wrapping_shr(u64.from(number)) & 1) == 1;
+}
+
+/// The bit of a feature, if the processor has it.
+fn put(number: u32, has: bool) effects [] -> u64 {
+    return has ? 1_u64.wrapping_shl(u64.from(number)) : 0;
+}
+
+/// What the instruction `cpuid` answers to a question: the registers `eax`, `ebx`, `ecx` and `edx`.
+@cfg(arch("x86_64"))
+fn cpuid(leaf: u32, part: u32) effects [] -> [u32; 4] {
+    var a: u32 = leaf;
+    var b: u64 = 0;
+    var c: u32 = part;
+    var d: u32 = 0;
+    unsafe("every processor of this kind has the instruction, and `rbx`, which is not free, is put back") {
+        asm(
+            "mov {0}, rbx",
+            "cpuid",
+            "xchg {0}, rbx",
+            out(reg) b,
+            inout("eax") a,
+            inout("ecx") c,
+            out("edx") d,
+            options(pure, nomem, nostack),
+        );
+    }
+    return [a, u32.truncate(b), c, d];
+}
+
+@cfg(arch("x86_64"))
+fn ask() effects [] -> u64 {
+    let first: u64 = u64.from(cpuid(1, 0)[2]);
+    let next: [u32; 4] = cpuid(0, 0)[0] >= 7 ? cpuid(7, 0) : [0; 4];
+    let (more, last): (u64, u64) = (u64.from(next[1]), u64.from(next[2]));
+    let extended: bool = cpuid(0x8000_0000, 0)[0] > 0x8000_0000;
+    let other: u64 = extended ? u64.from(cpuid(0x8000_0001, 0)[2]) : 0;
+    // The registers of AVX are there for a program only if its system keeps them when it changes to another one.
+    var kept: u32 = 0;
+    if bit(first, 27) {
+        unsafe("the bit says that the instruction is there, and it only reads") {
+            asm(
+                "xgetbv",
+                in("ecx") 0_u32,
+                out("eax") kept,
+                out("edx"),
+                options(pure, nomem, nostack),
+            );
+        }
+    }
+    let avx: bool = (kept & 6) == 6;
+    let wide: bool = (kept & 0xe6) == 0xe6;
+    return put(feature_number("sse3"), bit(first, 0)) | put(
+        feature_number("pclmulqdq"),
+        bit(first, 1),
+    ) | put(feature_number("ssse3"), bit(first, 9)) | put(
+        feature_number("fma"),
+        avx and bit(first, 12),
+    ) | put(feature_number("cmpxchg16b"), bit(first, 13)) | put(
+        feature_number("sse4.1"),
+        bit(first, 19),
+    ) | put(feature_number("sse4.2"), bit(first, 20)) | put(
+        feature_number("movbe"),
+        bit(first, 22),
+    ) | put(feature_number("popcnt"), bit(first, 23)) | put(
+        feature_number("aes"),
+        bit(first, 25),
+    ) | put(feature_number("avx"), avx and bit(first, 28)) | put(
+        feature_number("f16c"),
+        avx and bit(first, 29),
+    ) | put(feature_number("rdrand"), bit(first, 30)) | put(
+        feature_number("bmi1"),
+        bit(more, 3),
+    ) | put(feature_number("avx2"), avx and bit(more, 5)) | put(
+        feature_number("bmi2"),
+        bit(more, 8),
+    ) | put(feature_number("avx512f"), wide and bit(more, 16)) | put(
+        feature_number("avx512dq"),
+        wide and bit(more, 17),
+    ) | put(feature_number("rdseed"), bit(more, 18)) | put(
+        feature_number("adx"),
+        bit(more, 19),
+    ) | put(feature_number("avx512cd"), wide and bit(more, 28)) | put(
+        feature_number("sha"),
+        bit(more, 29),
+    ) | put(feature_number("avx512bw"), wide and bit(more, 30)) | put(
+        feature_number("avx512vl"),
+        wide and bit(more, 31),
+    ) | put(feature_number("avx512vbmi"), wide and bit(last, 1)) | put(
+        feature_number("avx512bitalg"),
+        wide and bit(last, 12),
+    ) | put(feature_number("avx512vpopcntdq"), wide and bit(last, 14)) | put(
+        feature_number("lzcnt"),
+        bit(other, 5),
+    );
+}
+
+/// A number of 4 bits in a register.
+@cfg(arch("aarch64"))
+fn field(register: u64, at: u32) effects [] -> u64 {
+    return register.wrapping_shr(u64.from(at)) & 15;
+}
+
+/// The registers that say what the processor has are for systems. Linux answers for them when a program asks.
+@cfg(arch("aarch64"))
+fn ask() effects [] -> u64 {
+    var a: u64 = 0;
+    var b: u64 = 0;
+    var c: u64 = 0;
+    var p: u64 = 0;
+    var q: u64 = 0;
+    var z: u64 = 0;
+    unsafe("these registers can only be read") {
+        asm(
+            "mrs {0}, S3_0_C0_C6_0",
+            "mrs {1}, S3_0_C0_C6_1",
+            "mrs {2}, S3_0_C0_C6_2",
+            "mrs {3}, S3_0_C0_C4_0",
+            "mrs {4}, S3_0_C0_C4_1",
+            "mrs {5}, S3_0_C0_C4_4",
+            out(reg) a,
+            out(reg) b,
+            out(reg) c,
+            out(reg) p,
+            out(reg) q,
+            out(reg) z,
+            options(pure, nomem, nostack),
+        );
+    }
+    let sve: bool = field(p, 32) > 0;
+    return put(feature_number("aes"), field(a, 4) > 0) | put(
+        feature_number("sha2"),
+        field(a, 12) > 0,
+    ) | put(feature_number("sha3"), field(a, 12) > 1 and field(a, 32) > 0) | put(
+        feature_number("crc"),
+        field(a, 16) > 0,
+    ) | put(feature_number("lse"), field(a, 20) > 1) | put(
+        feature_number("rdm"),
+        field(a, 28) > 0,
+    ) | put(feature_number("dotprod"), field(a, 44) > 0) | put(
+        feature_number("paca"),
+        field(b, 4) > 0 or field(b, 8) > 0 or field(c, 12) > 0,
+    ) | put(feature_number("rcpc"), field(b, 20) > 0) | put(
+        feature_number("bf16"),
+        field(b, 44) > 0,
+    ) | put(feature_number("i8mm"), field(b, 52) > 0) | put(
+        feature_number("fp16"),
+        field(p, 16) == 1,
+    ) | put(feature_number("bti"), field(q, 0) > 0) | put(feature_number("sve"), sve) | put(
+        feature_number("sve2"),
+        sve and field(z, 0) > 0,
+    );
+}
+
+/// The registers of the code that an interrupt or an exception has interrupted (ATT-7). When the
+/// handler returns, that code goes on with what is in here.
+@cfg(arch("x86_64"))
+@layout(c)
+@derive(Copy, Clone, Format)
+pub struct InterruptFrame {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rbp: u64,
+    pub rbx: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rax: u64,
+    /// The code that the processor gives for some exceptions, and 0 for the others.
+    pub error: u64,
+    /// Where the code goes on.
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+/// The registers of the code that an interrupt or an exception has interrupted (ATT-7). When the
+/// handler returns, that code goes on with what is in here.
+@cfg(arch("aarch64"))
+@layout(c)
+@derive(Copy, Clone, Format)
+pub struct InterruptFrame {
+    /// The registers `x0` to `x30`.
+    pub x: [u64; 31],
+    /// Where the code goes on: `elr_el1`.
+    pub elr: u64,
+    /// The state of the processor there: `spsr_el1`.
+    pub spsr: u64,
+}

@@ -1,0 +1,934 @@
+//! Views of contiguous values (TYP-18).
+
+use core.cmp.Ordering;
+use core.hash.Hasher;
+use core.mem.ManuallyDrop;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.range.Range;
+
+extern "intrinsic" {
+    fn span_make[ref linear T](p: Ptr[T], count: usize) effects [] -> static Span[T];
+    fn span_ptr[ref linear T](v: Span[T]) effects [] -> Ptr[T];
+    fn span_len[ref linear T](v: Span[T]) effects [] -> usize;
+    fn span_mut_make[ref linear T](p: PtrMut[T], count: usize) effects [] -> static SpanMut[T];
+    fn span_mut_view[ref linear T](v: &SpanMut[T]) effects [] -> Span[T] in v;
+}
+
+/// A shared view of values that lie next to each other.
+pub struct Span[ref linear T] {
+}
+
+/// An exclusive view of values that lie next to each other.
+pub struct SpanMut[ref linear T] {
+}
+
+impl[ref linear T] Span[T] {
+    pub unsafe fn from_raw(p: Ptr[T], count: usize) effects [] -> static Span[T]
+        safety "`p` points to `count` live values that nothing writes while the view is used"
+    {
+        return span_make(p, count);
+    }
+
+    pub fn len(self) effects [] -> usize {
+        return span_len(self);
+    }
+
+    pub fn is_empty(self) effects [] -> bool {
+        return self.len() == 0;
+    }
+
+    pub fn ptr(self) effects [] -> Ptr[T] {
+        return span_ptr(self);
+    }
+
+    /// The element at `i`, or `none` if there is none.
+    pub fn get(self, i: usize) effects [] -> Option[&T] in self {
+        if i >= self.len() {
+            return Option.none;
+        }
+        unsafe("i is below the length") {
+            return Option.some(self.ptr().add(i).to_ref());
+        }
+    }
+
+    /// The elements of a range, or `none` if the range is not inside. Unlike `v[a..b]`, it cannot trap.
+    pub fn get_range(self, r: Range[usize]) effects [] -> Option[Span[T]] in self {
+        let end: usize = r.inclusive ? r.end.saturating_add(1) : r.end;
+        if r.start > end or end > self.len() {
+            return Option.none;
+        }
+        unsafe("the range is inside") {
+            return Option.some(Span.from_raw(self.ptr().add(r.start), end.wrapping_sub(r.start)));
+        }
+    }
+
+    pub fn first(self) effects [] -> Option[&T] in self {
+        return self.get(0);
+    }
+
+    pub fn last(self) effects [] -> Option[&T] in self {
+        return self.is_empty() ? Option.none : self.get(self.len().wrapping_sub(1));
+    }
+
+    /// The first `middle` elements, and the others.
+    pub fn split_at(self, middle: usize) -> (Span[T], Span[T]) in self {
+        return (self[0..middle], self[middle..self.len()]);
+    }
+
+    /// An iterator over borrows of the elements, for the methods of `Iterator`.
+    pub fn iter(self) effects [] -> Items[T] in self {
+        return Items(rest: self);
+    }
+
+    /// Views of `size` elements each, one after the other. The last one may be shorter.
+    pub fn chunks(self, size: usize) -> Chunks[T] in self {
+        assert(size > 0);
+        return Chunks(rest: self, size: size);
+    }
+
+    /// Views of `size` elements that lie next to each other: the first at 0, the next at 1, and so on.
+    pub fn windows(self, size: usize) -> Windows[T] in self {
+        assert(size > 0);
+        return Windows(rest: self, size: size);
+    }
+
+    /// How many elements stand before the first one for which `test` is false. No element after that one may pass it.
+    pub fn partition_point[F: FnMut(&T) effects [trap, F] -> bool](
+        self,
+        test: F,
+    ) effects [trap, F] -> usize {
+        var passes: F = test;
+        var low: usize = 0_usize;
+        var high: usize = self.len();
+        while low < high {
+            let middle: usize = low + (high - low) / 2;
+            if passes(&self[middle]) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
+    }
+}
+
+impl[ref T: Ord] Span[T] {
+    /// Whether no element is less than the one before it.
+    pub fn is_sorted(self) -> bool {
+        for i in 1..self.len() {
+            if self[i] < self[i - 1] {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// Where `value` is in a sorted view: `Result.ok(i)`. If it is not there, `Result.err(i)` is where it could be put.
+    pub fn binary_search(self, value: &T) -> Result[usize, usize] {
+        let i: usize = self.partition_point(fn [value] (x: &T) -> bool {
+            return *x < *value;
+        });
+        return i < self.len() and self[i] == *value ? Result.ok(i) : Result.err(i);
+    }
+}
+
+impl[ref T: PartialEq] Span[T] {
+    pub fn ends_with(self, suffix: Span[T]) -> bool {
+        return suffix.len() <= self.len() and self[self.len() - suffix.len()..self.len()] == suffix;
+    }
+
+    pub fn starts_with(self, prefix: Span[T]) -> bool {
+        if prefix.len() > self.len() {
+            return false;
+        }
+        for i in 0..prefix.len() {
+            if self[i] != prefix[i] {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    pub fn contains(self, value: &T) -> bool {
+        for x in self {
+            if *x == *value {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+/// The elements of a view, one after the other.
+pub ref struct Items[ref linear T] {
+    rest: Span[T],
+}
+
+impl[ref linear T] Iterator for Items[T] {
+    type Item = &T;
+
+    fn next(&mut self) -> Option[&T] in *self {
+        let rest: Span[T] = self.rest;
+        let first: &T = rest.first() orelse return Option.none;
+        unsafe("there is a first element, and the others come after it") {
+            self.rest = Span.from_raw(rest.ptr().add(1), rest.len().wrapping_sub(1));
+        }
+        return Option.some(first);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.rest.len();
+    }
+}
+
+impl[ref linear T] Items[T] {
+    /// The next elements as a view, at most `count` of them. The iterator goes on behind them.
+    pub fn take_span(&mut self, count: usize) effects [] -> Span[T] in *self {
+        let rest: Span[T] = self.rest;
+        let n: usize = count < rest.len() ? count : rest.len();
+        unsafe("`n` is at most the length") {
+            self.rest = Span.from_raw(rest.ptr().add(n), rest.len().wrapping_sub(n));
+            return Span.from_raw(rest.ptr(), n);
+        }
+    }
+}
+
+impl[ref linear T] DoubleEndedIterator for Items[T] {
+    fn next_back(&mut self) effects [] -> Option[&T] in *self {
+        let rest: Span[T] = self.rest;
+        let last: &T = rest.last() orelse return Option.none;
+        unsafe("there is a last element, and the others come before it") {
+            self.rest = Span.from_raw(rest.ptr(), rest.len().wrapping_sub(1));
+        }
+        return Option.some(last);
+    }
+}
+
+impl[ref linear T] core.iter.ExactSizeIterator for Items[T] {
+}
+
+/// Exclusive borrows of the elements of a view, one after the other.
+pub ref struct ItemsMut[ref linear T] {
+    rest: SpanMut[T],
+}
+
+impl[ref linear T] Iterator for ItemsMut[T] {
+    type Item = &mut T;
+
+    fn next(&mut self) effects [] -> Option[&mut T] in *self {
+        let count: usize = self.rest.len();
+        if count == 0 {
+            return Option.none;
+        }
+        let p: PtrMut[T] = self.rest.ptr();
+        unsafe("the first element is given away, and the view that stays has only the others") {
+            self.rest = SpanMut.from_raw(p.add(1), count.wrapping_sub(1));
+            return Option.some(p.to_mut());
+        }
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.rest.len();
+    }
+}
+
+impl[ref linear T] DoubleEndedIterator for ItemsMut[T] {
+    fn next_back(&mut self) effects [] -> Option[&mut T] in *self {
+        let count: usize = self.rest.len();
+        if count == 0 {
+            return Option.none;
+        }
+        let p: PtrMut[T] = self.rest.ptr();
+        unsafe("the last element is given away, and the view that stays has only the others") {
+            self.rest = SpanMut.from_raw(p, count.wrapping_sub(1));
+            return Option.some(p.add(count.wrapping_sub(1)).to_mut());
+        }
+    }
+}
+
+impl[ref linear T] core.iter.ExactSizeIterator for ItemsMut[T] {
+}
+
+/// Views of `size` elements each, one after the other. The last one may be shorter.
+pub ref struct Chunks[ref linear T] {
+    rest: Span[T],
+    size: usize,
+}
+
+impl[ref linear T] Iterator for Chunks[T] {
+    type Item = Span[T];
+
+    fn next(&mut self) -> Option[Span[T]] in *self {
+        let rest: Span[T] = self.rest;
+        if rest.is_empty() {
+            return Option.none;
+        }
+        let n: usize = self.size.min(rest.len());
+        self.rest = rest[n..rest.len()];
+        return Option.some(rest[0..n]);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        let count: usize = self.rest.len();
+        let whole: usize = count.checked_div(self.size) orelse return 0;
+        return whole.wrapping_mul(self.size) == count ? whole : whole.wrapping_add(1);
+    }
+}
+
+impl[ref linear T] core.iter.ExactSizeIterator for Chunks[T] {
+}
+
+/// Views of `size` elements that lie next to each other, each one element further than the one before.
+pub ref struct Windows[ref linear T] {
+    rest: Span[T],
+    size: usize,
+}
+
+impl[ref linear T] Iterator for Windows[T] {
+    type Item = Span[T];
+
+    fn next(&mut self) -> Option[Span[T]] in *self {
+        let rest: Span[T] = self.rest;
+        if rest.len() < self.size {
+            return Option.none;
+        }
+        self.rest = rest[1..rest.len()];
+        return Option.some(rest[0..self.size]);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.rest.len().wrapping_add(1).saturating_sub(self.size);
+    }
+}
+
+impl[ref linear T] core.iter.ExactSizeIterator for Windows[T] {
+}
+
+impl[ref T] IntoIterator for Span[T] {
+    type Iter = Items[T];
+
+    fn into_iter(self) effects [] -> Items[T] in self {
+        return self.iter();
+    }
+}
+
+impl[ref T, const N: usize] IntoIterator for &[T; N] {
+    type Iter = Items[T];
+
+    fn into_iter(self) effects [] -> Items[T] in self {
+        return self.span().iter();
+    }
+}
+
+impl[ref T, const N: usize] IntoIterator for [T; N] {
+    type Iter = ArrayItems[T, N];
+
+    fn into_iter(self) effects [] -> ArrayItems[T, N] in self {
+        return ArrayItems(memory: ManuallyDrop.new(self), next: 0, end: N);
+    }
+}
+
+/// The elements of an array that a loop takes apart.
+pub struct ArrayItems[ref T, const N: usize] {
+    /// The elements from `next` to `end` are still there.
+    memory: ManuallyDrop[[T; N]],
+    next: usize,
+    end: usize,
+}
+
+impl[ref T, const N: usize] ArrayItems[T, N] {
+    fn place(&mut self, i: usize) effects [] -> PtrMut[T] {
+        unsafe("`i` is at most the length of the array") {
+            return self.memory.ptr().cast[T]().add(i);
+        }
+    }
+}
+
+impl[ref T, const N: usize] Iterator for ArrayItems[T, N] {
+    type Item = T;
+
+    fn next(&mut self) effects [] -> Option[T] in *self {
+        let i: usize = self.next;
+        if i == self.end {
+            return Option.none;
+        }
+        self.next = i.wrapping_add(1);
+        unsafe("the element is still there, and is never looked at again") {
+            return Option.some(self.place(i).read());
+        }
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.end.wrapping_sub(self.next);
+    }
+}
+
+impl[ref T, const N: usize] DoubleEndedIterator for ArrayItems[T, N] {
+    fn next_back(&mut self) effects [] -> Option[T] in *self {
+        if self.next == self.end {
+            return Option.none;
+        }
+        self.end = self.end.wrapping_sub(1);
+        unsafe("the element is still there, and is never looked at again") {
+            return Option.some(self.place(self.end).read());
+        }
+    }
+}
+
+impl[ref T, const N: usize] core.iter.ExactSizeIterator for ArrayItems[T, N] {
+}
+
+impl[ref T, const N: usize] Drop for ArrayItems[T, N] {
+    /// Destroys the elements that nobody has taken.
+    fn drop(&mut self) effects [] {
+        while self.next != self.end {
+            let i: usize = self.next;
+            self.next = i.wrapping_add(1);
+            unsafe("the element is still there, and is never looked at again") {
+                self.place(i).destroy();
+            }
+        }
+    }
+}
+
+impl[ref linear T] SpanMut[T] {
+    pub unsafe fn from_raw(p: PtrMut[T], count: usize) effects [] -> static SpanMut[T]
+        safety "`p` points to `count` live values that nothing else uses while the view is used"
+    {
+        return span_mut_make(p, count);
+    }
+
+    /// A shared view of the same elements.
+    pub fn as_span(&self) effects [] -> Span[T] in self {
+        return span_mut_view(self);
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.as_span().len();
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.len() == 0;
+    }
+
+    pub fn ptr(&mut self) effects [] -> PtrMut[T] {
+        return self.as_span().ptr().as_mut_ptr();
+    }
+
+    /// Two views that share no element, so both can be changed at once.
+    pub fn split_at_mut(self, middle: usize) -> (SpanMut[T], SpanMut[T]) in self {
+        var whole: SpanMut[T] = self;
+        let count: usize = whole.len();
+        assert(middle <= count);
+        let p: PtrMut[T] = whole.ptr();
+        unsafe("the two parts lie inside the view and do not overlap") {
+            return (SpanMut.from_raw(p, middle), SpanMut.from_raw(p.add(middle), count - middle));
+        }
+    }
+
+    /// Exchanges two elements.
+    pub fn swap(&mut self, i: usize, j: usize) {
+        let count: usize = self.len();
+        assert(i < count and j < count);
+        let p: PtrMut[T] = self.ptr();
+        unsafe("both indexes are inside the view, and a value is read before it is overwritten") {
+            let x: T = p.add(i).read();
+            p.add(i).copy_from(p.add(j).as_ptr(), 1);
+            p.add(j).write(x);
+        }
+    }
+}
+
+impl[ref T: Copy] SpanMut[T] {
+    pub fn fill(&mut self in value, value: T) {
+        for i in 0..self.len() {
+            self[i] = value;
+        }
+    }
+
+    pub fn copy_from(&mut self in source, source: Span[T]) {
+        assert(self.len() == source.len());
+        for i in 0..source.len() {
+            self[i] = source[i];
+        }
+    }
+}
+
+impl[ref T: Ord] SpanMut[T] {
+    /// Sorts the elements in place, without allocating. Equal elements stay in their order.
+    pub fn sort(&mut self) {
+        self.sort_by(fn (a: &T, b: &T) -> Ordering {
+            return a.cmp(b);
+        });
+    }
+}
+
+impl[ref T] SpanMut[T] {
+    /// Exclusive borrows of the elements, one after the other.
+    pub fn iter_mut(self) effects [] -> ItemsMut[T] in self {
+        return ItemsMut(rest: self);
+    }
+
+    /// The element at `i`, or `none` if there is none.
+    pub fn get_mut(self, i: usize) effects [] -> Option[&mut T] in self {
+        var whole: SpanMut[T] = self;
+        if i >= whole.len() {
+            return Option.none;
+        }
+        unsafe("`i` is below the length, and the view is given up for the element") {
+            return Option.some(whole.ptr().add(i).to_mut());
+        }
+    }
+
+    /// The elements of a range, or `none` if the range is not inside. Unlike `v[a..b]`, it cannot trap.
+    pub fn get_range_mut(self, r: Range[usize]) effects [] -> Option[SpanMut[T]] in self {
+        var whole: SpanMut[T] = self;
+        let end: usize = r.inclusive ? r.end.saturating_add(1) : r.end;
+        if r.start > end or end > whole.len() {
+            return Option.none;
+        }
+        unsafe("the range is inside, and the view is given up for its part") {
+            return Option.some(
+                SpanMut.from_raw(whole.ptr().add(r.start), end.wrapping_sub(r.start)),
+            );
+        }
+    }
+
+    pub fn first_mut(self) effects [] -> Option[&mut T] in self {
+        return self.get_mut(0);
+    }
+
+    pub fn last_mut(self) effects [] -> Option[&mut T] in self {
+        let count: usize = self.len();
+        return self.get_mut(count.wrapping_sub(1));
+    }
+
+    /// Puts the elements in the opposite order.
+    pub fn reverse(&mut self) {
+        let count: usize = self.len();
+        for i in 0..count / 2 {
+            self.swap(i, count - 1 - i);
+        }
+    }
+
+    /// Moves the first `count` elements to the end.
+    pub fn rotate_left(&mut self, count: usize) {
+        let n: usize = self.len();
+        assert(count <= n);
+        self.reverse_between(0, count);
+        self.reverse_between(count, n);
+        self.reverse();
+    }
+
+    /// Moves the last `count` elements to the start.
+    pub fn rotate_right(&mut self, count: usize) {
+        assert(count <= self.len());
+        self.rotate_left(self.len() - count);
+    }
+
+    fn reverse_between(&mut self, start: usize, end: usize) {
+        var i: usize = start;
+        var j: usize = end;
+        while i + 1 < j {
+            j -= 1;
+            self.swap(i, j);
+            i += 1;
+        }
+    }
+
+    /// Sorts the elements in place by the order that `order` gives, without allocating. Equal elements stay in their
+    /// order.
+    pub fn sort_by[F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+        &mut self,
+        order: F,
+    ) effects [trap, F] {
+        var f: F = order;
+        let n: usize = self.len();
+        let block: usize = 12;
+        var start: usize = 0;
+        while start < n {
+            let end: usize = n - start < block ? n : start + block;
+            unsafe("the elements are initialised") {
+                insertion_sort(self.ptr().add(start), 1, end - start, &mut f);
+            }
+            start = end;
+        }
+        var width: usize = block;
+        while width < n {
+            var low: usize = 0;
+            while n - low > width {
+                let middle: usize = low + width;
+                let high: usize = n - middle < width ? n : middle + width;
+                self.merge(low, middle, high, &mut f);
+                low = high;
+            }
+            width = width.saturating_mul(2);
+        }
+    }
+
+    /// Sorts the elements in place by what `key` gives for each, without allocating. Equal elements stay in their order.
+    pub fn sort_by_key[ref K: Ord, F: FnMut(&T) effects [trap, F] -> K](
+        &mut self,
+        key: F,
+    ) effects [trap, F] {
+        var f: F = key;
+        self.sort_by(fn [&mut f] (a: &T, b: &T) -> Ordering {
+            return f(a).cmp(&f(b));
+        });
+    }
+
+    /// Merges two sorted parts that lie next to each other, by exchanging elements only (the algorithm SymMerge of
+    /// P. S. Kim and A. Kutzner).
+    fn merge[F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+        &mut self,
+        a: usize,
+        m: usize,
+        b: usize,
+        f: &mut F,
+    ) effects [trap, F] {
+        if a >= m or m >= b or f(&self[m], &self[m - 1]) != Ordering.less {
+            return;
+        }
+        if m - a == 1 {
+            // One element goes to its place among those after it.
+            var low: usize = m;
+            var high: usize = b;
+            while low < high {
+                let h: usize = low + (high - low) / 2;
+                if f(&self[h], &self[a]) == Ordering.less {
+                    low = h + 1;
+                } else {
+                    high = h;
+                }
+            }
+            for k in a..low - 1 {
+                self.swap(k, k + 1);
+            }
+            return;
+        }
+        if b - m == 1 {
+            // One element goes to its place among those before it.
+            var low: usize = a;
+            var high: usize = m;
+            while low < high {
+                let h: usize = low + (high - low) / 2;
+                if f(&self[m], &self[h]) == Ordering.less {
+                    high = h;
+                } else {
+                    low = h + 1;
+                }
+            }
+            var k: usize = m;
+            while k > low {
+                self.swap(k, k - 1);
+                k -= 1;
+            }
+            return;
+        }
+        let middle: usize = a + (b - a) / 2;
+        let sum: usize = middle + m;
+        var start: usize = m > middle ? sum - b : a;
+        var end: usize = m > middle ? middle : m;
+        let last: usize = sum - 1;
+        while start < end {
+            let c: usize = start + (end - start) / 2;
+            if f(&self[last - c], &self[c]) == Ordering.less {
+                end = c;
+            } else {
+                start = c + 1;
+            }
+        }
+        let stop: usize = sum - start;
+        if start < m and m < stop {
+            self.reverse_between(start, m);
+            self.reverse_between(m, stop);
+            self.reverse_between(start, stop);
+        }
+        self.merge(a, start, middle, f);
+        self.merge(middle, stop, b, f);
+    }
+}
+
+/// Sorts `count` elements of which the first `sorted` are in order, by putting each one in its place.
+unsafe fn insertion_sort[ref T, F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+    p: PtrMut[T],
+    sorted: usize,
+    count: usize,
+    f: &mut F,
+) effects [trap, F]
+    safety "`p` leads to `count` elements that nothing else uses"
+{
+    unsafe("every index is below `count`, and `x` is out of its place only until the loop has found the new one") {
+        for i in sorted..count {
+            var j: usize = i;
+            if f(p.add(i).to_ref(), p.add(i.wrapping_sub(1)).to_ref()) != Ordering.less {
+                continue;
+            }
+            let x: ManuallyDrop[T] = ManuallyDrop.new(p.add(i).read());
+            loop {
+                p.add(j).copy_from(p.add(j.wrapping_sub(1)).as_ptr(), 1);
+                j = j.wrapping_sub(1);
+                if j == 0 or f(x.get(), p.add(j.wrapping_sub(1)).to_ref()) != Ordering.less {
+                    break;
+                }
+            }
+            p.add(j).write(Ptr.from(x.get()).read());
+        }
+    }
+}
+
+/// Puts four elements in order into `to`. No step depends on how a comparison ends, so the processor has nothing to guess.
+unsafe fn sort_four[ref T, F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+    p: PtrMut[T],
+    to: PtrMut[T],
+    f: &mut F,
+) effects [trap, F]
+    safety "`p` leads to four elements, and `to` to space for four"
+{
+    unsafe("all places are below 4, and in the end every element has been copied once") {
+        let first: bool = f(p.add(1).to_ref(), p.to_ref()) == Ordering.less;
+        let second: bool = f(p.add(3).to_ref(), p.add(2).to_ref()) == Ordering.less;
+        // `a` comes before `b`, and `c` before `d`.
+        let (a, b) = (p.add(first ? 1 : 0), p.add(first ? 0 : 1));
+        let (c, d) = (p.add(second ? 3 : 2), p.add(second ? 2 : 3));
+        let low: bool = f(c.to_ref(), a.to_ref()) == Ordering.less;
+        let high: bool = f(d.to_ref(), b.to_ref()) == Ordering.less;
+        let left: PtrMut[T] = low ? a : (high ? c : b);
+        let right: PtrMut[T] = high ? d : (low ? b : c);
+        let swapped: bool = f(right.to_ref(), left.to_ref()) == Ordering.less;
+        to.copy_from((low ? c : a).as_ptr(), 1);
+        to.add(1).copy_from((swapped ? right : left).as_ptr(), 1);
+        to.add(2).copy_from((swapped ? left : right).as_ptr(), 1);
+        to.add(3).copy_from((high ? b : d).as_ptr(), 1);
+    }
+}
+
+/// How many elements at the start are in order, or in the opposite order with no two of them equal.
+unsafe fn first_run[ref T, F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+    p: PtrMut[T],
+    count: usize,
+    f: &mut F,
+) effects [trap, F] -> (usize, bool)
+    safety "`p` leads to `count` elements"
+{
+    if count < 2 {
+        return (count, false);
+    }
+    var end: usize = 2;
+    unsafe("`end` stays below `count`") {
+        let falls: bool = f(p.add(1).to_ref(), p.to_ref()) == Ordering.less;
+        while end < count and (f(
+            p.add(end).to_ref(),
+            p.add(end.wrapping_sub(1)).to_ref(),
+        ) == Ordering.less) == falls {
+            end = end.wrapping_add(1);
+        }
+        return (end, falls);
+    }
+}
+
+/// Sorts with a buffer, by merging parts that are in order already. Equal elements stay in their order.
+pub unsafe fn merge_sort[ref T, F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+    p: PtrMut[T],
+    count: usize,
+    buffer: PtrMut[T],
+    f: &mut F,
+) effects [trap, F]
+    safety "`p` leads to `count` elements that nothing else uses, and `buffer` to space for half as many, rounded up, if there are more than 16"
+{
+    unsafe("the promise of the caller holds for the parts too") {
+        let (run, falls) = first_run(p, count, f);
+        if run == count {
+            if falls {
+                SpanMut.from_raw(p, count).reverse();
+            }
+        } else if count <= 16 {
+            insertion_sort(p, falls ? 1 : run, count, f);
+        } else {
+            let middle: usize = count / 2;
+            sort_part(p, middle, buffer, false, f);
+            sort_part(p.add(middle), count.wrapping_sub(middle), buffer, false, f);
+            merge_with(p, middle, count, buffer, f);
+        }
+    }
+}
+
+/// Sorts `count` elements at `p`, and leaves them there or at `other`.
+unsafe fn sort_part[ref T, F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+    p: PtrMut[T],
+    count: usize,
+    other: PtrMut[T],
+    leave: bool,
+    f: &mut F,
+) effects [trap, F]
+    safety "both lead to space for `count` elements, those at `p` are there, and there are at least 4"
+{
+    unsafe("the parts lie between 0 and `count`, and each has at least 4 elements") {
+        if count >= 8 {
+            // The halves go down to the caches one after the other, before anything larger is touched again.
+            let middle: usize = count / 2;
+            sort_part(p, middle, other, not leave, f);
+            sort_part(p.add(middle), count.wrapping_sub(middle), other.add(middle), not leave, f);
+            if leave {
+                merge_ends(p, middle, count, other, f);
+            } else {
+                merge_ends(other, middle, count, p, f);
+            }
+            return;
+        }
+        sort_four(p, other, f);
+        if leave {
+            other.add(4).copy_from(p.add(4).as_ptr(), count.wrapping_sub(4));
+            insertion_sort(other, 4, count, f);
+        } else {
+            p.copy_from(other.as_ptr(), 4);
+            insertion_sort(p, 4, count, f);
+        }
+    }
+}
+
+/// Merges two sorted parts of nearly the same length into `to`, from both ends at once: the processor does the two sides
+/// at the same time, because neither waits for the other.
+unsafe fn merge_ends[ref T, F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+    p: PtrMut[T],
+    middle: usize,
+    count: usize,
+    to: PtrMut[T],
+    f: &mut F,
+) effects [trap, F]
+    safety "`p` leads to `count` elements, `to` to other space for as many, and `middle` is half of `count`"
+{
+    unsafe("no side takes more than half of `count` steps, and neither part is shorter than that") {
+        let second: PtrMut[T] = p.add(middle);
+        if f(second.to_ref(), second.sub(1).to_ref()) != Ordering.less {
+            to.copy_from(p.as_ptr(), count);
+            return;
+        }
+        // What is left of the first part begins at `i` and ends at `x`, and what is left of the second one is from `j` to `y`.
+        var i: usize = 0;
+        var j: usize = 0;
+        var x: usize = middle;
+        var y: usize = count.wrapping_sub(middle);
+        for k in 0..middle {
+            let (a, b) = (p.add(i), second.add(j));
+            let later: bool = f(b.to_ref(), a.to_ref()) == Ordering.less;
+            to.add(k).copy_from((later ? b : a).as_ptr(), 1);
+            j = j.wrapping_add(later ? 1 : 0);
+            i = i.wrapping_add(later ? 0 : 1);
+            let (c, d) = (p.add(x).sub(1), second.add(y).sub(1));
+            let earlier: bool = f(d.to_ref(), c.to_ref()) == Ordering.less;
+            to.add(count.wrapping_sub(k)).sub(1).copy_from((earlier ? c : d).as_ptr(), 1);
+            x = x.wrapping_sub(earlier ? 1 : 0);
+            y = y.wrapping_sub(earlier ? 0 : 1);
+        }
+        if count > middle.wrapping_mul(2) {
+            let first: bool = i < x;
+            to.add(middle).copy_from((first ? p.add(i) : second.add(j)).as_ptr(), 1);
+            i = i.wrapping_add(first ? 1 : 0);
+            j = j.wrapping_add(first ? 0 : 1);
+        }
+        // Only an order that contradicts itself lets the sides miss each other. Then some element would be there twice.
+        assert(i == x and j == y);
+    }
+}
+
+/// Merges two sorted parts, of which the first has `middle` elements and both together `count`. The smaller one goes into the
+/// buffer first.
+unsafe fn merge_with[ref T, F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+    p: PtrMut[T],
+    middle: usize,
+    count: usize,
+    buffer: PtrMut[T],
+    f: &mut F,
+) effects [trap, F]
+    safety "`p` leads to `count` elements, and `buffer` to space for the smaller part"
+{
+    unsafe("`to` never passes a value that has not been moved yet, and in the end every value is there once") {
+        if f(p.add(middle).to_ref(), p.add(middle.wrapping_sub(1)).to_ref()) != Ordering.less {
+            return;
+        }
+        let after: usize = count.wrapping_sub(middle);
+        // The steps of both loops do not depend on how a comparison ends: half of the guesses would be wrong.
+        if middle <= after {
+            buffer.copy_from(p.as_ptr(), middle);
+            // `i` elements of the first part and `j` of the second one are in their places.
+            var i: usize = 0;
+            var j: usize = 0;
+            let second: PtrMut[T] = p.add(middle);
+            while i != middle and j != after {
+                let (a, b) = (buffer.add(i), second.add(j));
+                let later: bool = f(b.to_ref(), a.to_ref()) == Ordering.less;
+                p.add(i.wrapping_add(j)).copy_from((later ? b : a).as_ptr(), 1);
+                j = j.wrapping_add(later ? 1 : 0);
+                i = i.wrapping_add(later ? 0 : 1);
+            }
+            // What is left of the second part is where it belongs.
+            p.add(i.wrapping_add(j)).copy_from(buffer.add(i).as_ptr(), middle.wrapping_sub(i));
+            return;
+        }
+        buffer.copy_from(p.add(middle).as_ptr(), after);
+        // `i` elements of the first part and `j` of the second one are not in their places yet.
+        var i: usize = middle;
+        var j: usize = after;
+        while i != 0 and j != 0 {
+            let (a, b) = (p.add(i.wrapping_sub(1)), buffer.add(j.wrapping_sub(1)));
+            let later: bool = f(b.to_ref(), a.to_ref()) == Ordering.less;
+            p.add(i.wrapping_add(j).wrapping_sub(1)).copy_from((later ? a : b).as_ptr(), 1);
+            i = i.wrapping_sub(later ? 1 : 0);
+            j = j.wrapping_sub(later ? 0 : 1);
+        }
+        p.copy_from(buffer.as_ptr(), j);
+    }
+}
+
+/// Whether two views have equal elements. The compiler takes this for `==`, whose effects are those of the elements'
+/// comparison (EFF-11), so there is no check of an index here.
+pub fn same[ref T: PartialEq](a: Span[T], b: Span[T]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let (p, q) = (a.ptr(), b.ptr());
+    for i in 0..a.len() {
+        unsafe("`i` is below both lengths") {
+            if *p.add(i).to_ref() != *q.add(i).to_ref() {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// The order of two views by their first elements that differ, or else by their lengths.
+pub fn partial_order[ref T: PartialOrd](a: Span[T], b: Span[T]) -> Option[Ordering] {
+    let (p, q) = (a.ptr(), b.ptr());
+    for i in 0..a.len().min(b.len()) {
+        unsafe("`i` is below both lengths") {
+            let c: Option[Ordering] = p.add(i).to_ref().partial_cmp(q.add(i).to_ref());
+            if c != Option.some(Ordering.equal) {
+                return c;
+            }
+        }
+    }
+    return Option.some(a.len().cmp(&b.len()));
+}
+
+pub fn order[ref T: Ord](a: Span[T], b: Span[T]) -> Ordering {
+    let (p, q) = (a.ptr(), b.ptr());
+    for i in 0..a.len().min(b.len()) {
+        unsafe("`i` is below both lengths") {
+            let c: Ordering = p.add(i).to_ref().cmp(q.add(i).to_ref());
+            if c != Ordering.equal {
+                return c;
+            }
+        }
+    }
+    return a.len().cmp(&b.len());
+}
+
+pub fn hash_into[ref T: Hash, H: Hasher](values: Span[T], state: &mut H) {
+    state.write_u64(u64.from(values.len()));
+    for x in values {
+        x.hash(state);
+    }
+}

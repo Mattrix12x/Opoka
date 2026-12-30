@@ -1,0 +1,193 @@
+//! Raw pointers (TYP-26, UNS-11).
+
+extern "intrinsic" {
+    fn ptr_read[ref linear T](p: Ptr[T]) effects [] -> T;
+    fn ptr_write[ref linear T](p: PtrMut[T], value: T) effects [];
+    fn ptr_add[ref linear T](p: Ptr[T], count: isize) effects [] -> Ptr[T];
+    fn ptr_cast[ref linear T, ref linear U](p: Ptr[T]) effects [] -> Ptr[U];
+    fn ptr_addr[ref linear T](p: Ptr[T]) effects [] -> usize;
+    fn ptr_from_addr[ref linear T](address: usize) effects [] -> Ptr[T];
+    fn ptr_of[ref linear T](place: &T) effects [] -> Ptr[T];
+    fn ptr_ref[ref linear T](p: Ptr[T]) effects [] -> static &T;
+    fn ptr_ref_mut[ref linear T](p: Ptr[T]) effects [] -> static &mut T;
+    fn ptr_const[ref linear T](p: PtrMut[T]) effects [] -> Ptr[T];
+    fn ptr_mut[ref linear T](p: Ptr[T]) effects [] -> PtrMut[T];
+    fn ptr_copy[ref linear T](to: PtrMut[T], from: Ptr[T], count: usize) effects [];
+    fn ptr_fill[ref linear T](to: PtrMut[T], byte: u8, count: usize) effects [];
+    fn drop_in_place[ref T](p: PtrMut[T]) effects [];
+}
+
+/// A pointer to a `T` that is only read.
+pub struct Ptr[ref linear T] {
+}
+
+/// A pointer to a `T` that may be written.
+pub struct PtrMut[ref linear T] {
+}
+
+impl[ref linear T] Ptr[T] {
+    pub fn from(place: &T) effects [] -> Ptr[T] {
+        return ptr_of(place);
+    }
+
+    pub fn null() effects [] -> Ptr[T] {
+        return ptr_from_addr(0);
+    }
+
+    /// A pointer to whatever is at an address.
+    pub fn from_address(address: usize) effects [] -> Ptr[T] {
+        return ptr_from_addr(address);
+    }
+
+    pub fn addr(self) effects [] -> usize {
+        return ptr_addr(self);
+    }
+
+    pub fn is_null(self) effects [] -> bool {
+        return self == Ptr.null();
+    }
+
+    pub fn cast[ref linear U](self) effects [] -> Ptr[U] {
+        return ptr_cast(self);
+    }
+
+    pub fn as_mut_ptr(self) effects [] -> PtrMut[T] {
+        return ptr_mut(self);
+    }
+
+    pub unsafe fn read(self) effects [] -> T
+        safety "the pointer is aligned and points to a live, initialised `T`"
+    {
+        return ptr_read(self);
+    }
+
+    pub unsafe fn add(self, count: usize) effects [] -> Ptr[T]
+        safety "the result stays in the same allocation, or one element past its end"
+    {
+        return ptr_add(self, isize.truncate(count));
+    }
+
+    pub unsafe fn sub(self, count: usize) effects [] -> Ptr[T]
+        safety "the result stays in the same allocation"
+    {
+        return ptr_add(self, isize.truncate(count).wrapping_neg());
+    }
+
+    pub unsafe fn as_ref(&self) effects [] -> &T in self
+        safety "what `read` requires, for as long as the borrow is used, and nothing writes there"
+    {
+        return ptr_ref(*self);
+    }
+
+    /// A borrow that nothing ties to a place. Give it to something that limits its use.
+    pub unsafe fn to_ref(self) effects [] -> static &T
+        safety "what `as_ref` requires; the caller keeps the borrow from being used for longer"
+    {
+        return ptr_ref(self);
+    }
+}
+
+impl[ref linear T] PtrMut[T] {
+    pub fn from(place: &mut T) effects [] -> PtrMut[T] {
+        return ptr_mut(ptr_of(place));
+    }
+
+    pub fn null() effects [] -> PtrMut[T] {
+        return ptr_mut(ptr_from_addr(0));
+    }
+
+    /// A pointer to whatever is at an address.
+    pub fn from_address(address: usize) effects [] -> PtrMut[T] {
+        return ptr_mut(ptr_from_addr(address));
+    }
+
+    pub fn addr(self) effects [] -> usize {
+        return ptr_addr(ptr_const(self));
+    }
+
+    pub fn is_null(self) effects [] -> bool {
+        return self == PtrMut.null();
+    }
+
+    pub fn cast[ref linear U](self) effects [] -> PtrMut[U] {
+        return ptr_mut(ptr_cast(ptr_const(self)));
+    }
+
+    pub fn as_ptr(self) effects [] -> Ptr[T] {
+        return ptr_const(self);
+    }
+
+    pub unsafe fn read(self) effects [] -> T
+        safety "the pointer is aligned and points to a live, initialised `T`"
+    {
+        return ptr_read(ptr_const(self));
+    }
+
+    /// Stores a value without destroying what was there.
+    pub unsafe fn write(self, value: T) effects []
+        safety "the pointer is aligned and points to live memory for a `T`"
+    {
+        ptr_write(self, value);
+    }
+
+    pub unsafe fn add(self, count: usize) effects [] -> PtrMut[T]
+        safety "the result stays in the same allocation, or one element past its end"
+    {
+        return ptr_mut(ptr_add(ptr_const(self), isize.truncate(count)));
+    }
+
+    pub unsafe fn sub(self, count: usize) effects [] -> PtrMut[T]
+        safety "the result stays in the same allocation"
+    {
+        return ptr_mut(ptr_add(ptr_const(self), isize.truncate(count).wrapping_neg()));
+    }
+
+    /// Copies `count` values from another place; the two may overlap.
+    pub unsafe fn copy_from(self, source: Ptr[T], count: usize) effects []
+        safety "both pointers are aligned and point to live memory for `count` values"
+    {
+        ptr_copy(self, source, count);
+    }
+
+    /// Gives every byte of `count` values the value `byte`, as `memset` does.
+    pub unsafe fn write_bytes(self, byte: u8, count: usize) effects []
+        safety "the pointer is aligned and valid for writing `count` values, and what they hold needs no destruction"
+    {
+        ptr_fill(self, byte, count);
+    }
+
+    pub unsafe fn as_ref(&self) effects [] -> &T in self
+        safety "what `read` requires, for as long as the borrow is used, and nothing writes there"
+    {
+        return ptr_ref(ptr_const(*self));
+    }
+
+    /// A borrow that nothing ties to a place. Give it to something that limits its use.
+    pub unsafe fn to_ref(self) effects [] -> static &T
+        safety "what `as_ref` requires; the caller keeps the borrow from being used for longer"
+    {
+        return ptr_ref(ptr_const(self));
+    }
+
+    pub unsafe fn as_mut(&mut self) effects [] -> &mut T in self
+        safety "what `read` requires, and nothing else uses the memory while the borrow is used"
+    {
+        return ptr_ref_mut(ptr_const(*self));
+    }
+
+    /// An exclusive borrow that nothing ties to a place. Give it to something that limits its use.
+    pub unsafe fn to_mut(self) effects [] -> static &mut T
+        safety "what `as_mut` requires; the caller keeps the borrow from being used for longer"
+    {
+        return ptr_ref_mut(ptr_const(self));
+    }
+}
+
+impl[ref T] PtrMut[T] {
+    /// Destroys the value that the pointer points to.
+    pub unsafe fn destroy(self) effects []
+        safety "the pointer points to an initialised `T` that nothing uses afterwards"
+    {
+        drop_in_place(self);
+    }
+}

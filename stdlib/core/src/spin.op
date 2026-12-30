@@ -1,0 +1,99 @@
+//! A lock for programs without an operating system, where nothing can put a thread to sleep: whoever waits looks at
+//! it again and again. With a system, `std.sync.Mutex` is better.
+
+use core.cell.Interior;
+use core.fmt.Formatter;
+use core.hint.spin_loop;
+use core.ops.Deref;
+use core.ops.DerefMut;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+/// A value that one thread at a time can use.
+///
+/// A handler of interrupts must not wait for a lock that the code which it interrupted may have: that would never end.
+/// Such code turns the interrupts off first, or the handler uses `try_lock`.
+pub struct SpinLock[T] {
+    taken: Atomic[bool],
+    value: Interior[T],
+}
+
+unsafe("one thread at a time has access to the value") impl[T: Send] Sync for SpinLock[T] {
+}
+
+impl[T] SpinLock[T] {
+    pub fn new(value: T) effects [] -> SpinLock[T] {
+        return SpinLock(taken: Atomic.new(false), value: Interior.new(value));
+    }
+
+    /// Waits until nobody else uses the value.
+    @allow(needless_effect, "it waits, though no system call says so")
+    pub fn lock(&self) effects [block] -> SpinGuard[T] in self {
+        while self.taken.swap(true, Ordering.acquire) {
+            // Only reading does not take the memory away from the thread that will write to it.
+            while self.taken.load(Ordering.relaxed) {
+                spin_loop();
+            }
+        }
+        return SpinGuard(lock: self, value: self.value.get());
+    }
+
+    /// Access to the value if nobody uses it now.
+    pub fn try_lock(&self) effects [] -> Option[SpinGuard[T]] in self {
+        if self.taken.swap(true, Ordering.acquire) {
+            return Option.none;
+        }
+        return Option.some(SpinGuard(lock: self, value: self.value.get()));
+    }
+
+    pub fn into_inner(self) effects [] -> T {
+        let SpinLock(value, ..) = self;
+        return value.into_inner();
+    }
+}
+
+/// Access to the value of a `SpinLock`: `*guard` is that value. Nobody else has access until the guard ends.
+@must_not_suspend("a task that wants the lock would hold up this thread for ever")
+pub ref struct SpinGuard[T] {
+    lock: &SpinLock[T],
+    value: PtrMut[T],
+}
+
+unsafe("the lock can be given back by another thread than the one that has taken it") impl[
+    T: Send,
+] Send for SpinGuard[T] {
+}
+
+unsafe("a shared guard gives shared borrows of the value") impl[T: Sync] Sync for SpinGuard[T] {
+}
+
+impl[T] Deref for SpinGuard[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        unsafe("the guard has the lock") {
+            return self.value.as_ref();
+        }
+    }
+}
+
+impl[T] DerefMut for SpinGuard[T] {
+    fn target_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the guard has the lock, and is borrowed exclusively") {
+            return self.value.as_mut();
+        }
+    }
+}
+
+impl[T] Drop for SpinGuard[T] {
+    fn drop(&mut self) effects [] {
+        self.lock.taken.store(false, Ordering.release);
+    }
+}
+
+impl[T: Format] Format for SpinGuard[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}

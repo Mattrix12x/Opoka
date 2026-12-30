@@ -1,0 +1,4 @@
+// expect: a string is written in double quotes
+fn greet() {
+    say('hello');
+}

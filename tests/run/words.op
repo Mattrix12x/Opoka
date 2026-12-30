@@ -1,0 +1,183 @@
+// Texts: searching, splitting, reading and putting together.
+use core.num.Integer;
+use core.num.ParseError;
+
+@test
+fn places_in_a_text() {
+    let s: str = "one, two, three";
+    assert(
+        s.find(", ") == Option.some(3) and s.rfind(", ") == Option.some(8) and s.find(
+            "four",
+        ).is_none(),
+    );
+    assert(s.find('t') == Option.some(5) and s.rfind('t') == Option.some(10));
+    assert(
+        s.find(fn (c: char) -> bool {
+            return not c.is_ascii_alphabetic();
+        }) == Option.some(3),
+    );
+    assert(
+        s.starts_with("one") and s.starts_with('o') and s.ends_with("three") and not s.ends_with(
+            "two",
+        ),
+    );
+    assert(s.contains("two") and not s.contains('x') and "".find("") == Option.some(0));
+    assert(
+        s.strip_prefix("one") == Option.some(", two, three") and s.strip_suffix('e') == Option.some(
+            "one, two, thre",
+        ),
+    );
+    assert(
+        "żółw".find('w') == Option.some(6) and "żółw".rfind('ó') == Option.some(
+            2,
+        ) and "żółw".chars().rev().next() == Option.some('w'),
+    );
+    assert(
+        "żółw".char_indices().last() == Option.some((6, 'w')) and "aaa".rfind("aa") == Option.some(
+            1,
+        ),
+    );
+    assert(
+        "żó".get(0..2) == Option.some("ż") and "żó".get(0..1).is_none() and "żó".get(
+            2..9,
+        ).is_none(),
+    );
+    assert(
+        "a=b=c".split_once('=') == Option.some(("a", "b=c")) and "ab".split_once("--").is_none(),
+    );
+    assert(
+        '7'.is_ascii_alphanumeric() and not '_'.is_ascii_alphanumeric() and 'Q'.to_ascii_lowercase() == 'q',
+    );
+}
+
+@test
+fn parts_of_a_text() effects [alloc, trap] {
+    let a: Vec[str] = "a, b,, c,".split(',').collect();
+    assert(a == Vec.from(["a", " b", "", " c", ""]));
+    let b: Vec[str] = "a--b----c".split("--").collect();
+    assert(b == Vec.from(["a", "b", "", "c"]) and "".split(',').count() == 1);
+    let c: Vec[str] = "k=v=w".splitn(2, '=').collect();
+    assert(c == Vec.from(["k", "v=w"]) and "k=v=w".rsplit_once('=') == Option.some(("k=v", "w")));
+    let d: Vec[str] = "  two\twords \n".split_whitespace().collect();
+    assert(d == Vec.from(["two", "words"]));
+    let e: Vec[str] = "x\r\n\ny\n".lines().collect();
+    assert(
+        e == Vec.from(["x", "", "y"]) and "".lines().next().is_none() and "\n".lines().count() == 1,
+    );
+    let f: Vec[str] = "1a22b3".split(fn (c: char) -> bool {
+        return c.is_ascii_alphabetic();
+    }).collect();
+    assert(f == Vec.from(["1", "22", "3"]));
+    assert(
+        " \u{2003}x \u{a0}".trim() == "x" and "  x ".trim_start() == "x " and "  x ".trim_end() == "  x" and "  ".trim() == "",
+    );
+}
+
+fn reads[T: core.num.Parse + PartialEq](text: str, value: T) -> bool {
+    let x: T = text.parse() catch _ => return false;
+    return x == value;
+}
+
+fn why(text: str) -> ParseError {
+    let _ = text.parse[i8]() catch e => return e;
+    trap("this can be read");
+}
+
+@test
+fn numbers_from_text() {
+    assert(
+        reads("42", 42_u8) and reads("-128", -128_i8) and reads("+7", 7_i64) and reads(
+            "007",
+            7_usize,
+        ),
+    );
+    assert(
+        reads("340282366920938463463374607431768211455", u128.MAX) and reads(
+            "-170141183460469231731687303715884105728",
+            i128.MIN,
+        ),
+    );
+    assert(
+        why("") == ParseError.empty and why("-") == ParseError.empty and why(
+            "128",
+        ) == ParseError.too_large,
+    );
+    assert(
+        why("-129") == ParseError.too_large and why("1 ") == ParseError.bad_digit(
+            position: 1,
+        ) and why("0x1") == ParseError.bad_digit(position: 1),
+    );
+    assert(("-1".parse[u32]() catch _ => 9) == 9 and ("256".parse[u8]() catch _ => 9) == 9);
+    assert(
+        (u32.from_str_radix("ff", 16) catch _ => 0) == 255 and (i8.from_str_radix(
+            "-1000",
+            2,
+        ) catch _ => 0) == -8,
+    );
+    assert(
+        reads("1.5", 1.5_f64) and reads("-2e-3", -0.002_f64) and reads(".5", 0.5_f32) and reads(
+            "1e400",
+            f64.INFINITY,
+        ),
+    );
+    assert(
+        reads("0.1", 0.1_f64) and reads(
+            "123456789012345678901234567890",
+            123456789012345678901234567890.0_f64,
+        ),
+    );
+    // Just in the middle between two floats, and a little more.
+    assert(
+        reads("9007199254740993", 9007199254740992.0_f64) and reads(
+            "9007199254740993.0000000000000000000000001",
+            9007199254740994.0_f64,
+        ),
+    );
+    assert(reads("4.9e-324", f64.from_bits(1)) and reads("2.4703282292062327e-324", 0.0_f64));
+    assert(
+        not reads("1.2.3", 1.2_f64) and not reads("e5", 0.0_f64) and not reads(
+            "1e",
+            1.0_f64,
+        ) and not reads("", 0.0_f64),
+    );
+    assert(
+        reads("true", true) and not reads("True", true) and reads("ż", 'ż') and not reads(
+            "ab",
+            'a',
+        ),
+    );
+}
+
+@test
+fn new_texts() effects [alloc, trap] {
+    assert(
+        "a-b-c".replace("-", ", ").as_str() == "a, b, c" and "a1b2".replace(
+            fn (c: char) -> bool {
+                return c.is_ascii_digit();
+            },
+            "",
+        ).as_str() == "ab",
+    );
+    assert("ab".repeat(3).as_str() == "ababab" and "ab".repeat(0).is_empty());
+    let names: Vec[String] = Vec.from([String.from("x"), String.from("y")]);
+    assert(names.join(" + ").as_str() == "x + y" and ["a", "b", "c"].join("").as_str() == "abc");
+    let reversed: String = "stół".chars().rev().collect();
+    let glued: String = ["ab", "cd"].iter().copied().collect();
+    assert(reversed.as_str() == "łóts" and glued.as_str() == "abcd");
+    assert(
+        "Straße".to_ascii_uppercase().as_str() == "STRAßE" and "ABC".eq_ignore_ascii_case("abc"),
+    );
+    var s: String = String.from("hllo");
+    s.insert(1, 'é');
+    s.insert_str(0, "> ");
+    assert(s.as_str() == "> héllo" and s.remove(3) == 'é');
+    s.truncate(4);
+    assert(s.as_str() == "> hl" and s.trim_start().len() == 4);
+    let back: Vec[u8] = s.into_bytes();
+    assert(
+        (String.from_utf8(back) orelse String.new()).as_str() == "> hl" and String.from_utf8(
+            Vec.from([0xff_u8]),
+        ).is_none(),
+    );
+    assert("ÀB".to_ascii_lowercase().as_str() == "Àb");
+}

@@ -1,0 +1,282 @@
+//! Random numbers that are the same for the same seed. `std.random` has seeds from the system.
+//!
+//! Whoever sees some of the numbers can calculate the others. For keys and passwords, take the bytes of `std.random.fill`.
+
+use core.range.Range;
+
+/// A generator of random numbers (xoshiro256++ by Blackman and Vigna). A clone gives the same numbers again.
+///
+///     var r: Random = Random.new(7);
+///     let die: u32 = r.range(1..=6);
+@derive(Clone, PartialEq, Eq)
+pub struct Random {
+    state: [u64; 4],
+}
+
+impl Random {
+    /// The generator for a seed. Seeds that differ in one digit give numbers that have nothing in common.
+    pub fn new(seed: u64) effects [] -> Random {
+        var next: u64 = seed;
+        var state: [u64; 4] = [0; 4];
+        for s in state.span_mut() {
+            // SplitMix64 makes the state of the seed, and never all zeros.
+            next = next.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            var z: u64 = next;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            *s = z ^ (z >> 31);
+        }
+        return Random(state: state);
+    }
+
+    /// 64 random bits.
+    pub fn next_u64(&mut self) effects [] -> u64 {
+        let s: &[u64; 4] = &self.state;
+        let (a, b, c, d) = (at(s, 0), at(s, 1), at(s, 2), at(s, 3));
+        let (c1, d1) = (c ^ a, d ^ b);
+        self.state = [a ^ d1, b ^ c1, c1 ^ (b << 17), d1.rotate_left(45)];
+        return a.wrapping_add(d).rotate_left(23).wrapping_add(a);
+    }
+
+    pub fn next_u32(&mut self) effects [] -> u32 {
+        return u32.truncate(self.next_u64() >> 32);
+    }
+
+    /// A number from 0 up to `end`, without `end`. Each is equally likely.
+    pub fn below(&mut self, end: u64) -> u64 {
+        assert(end > 0);
+        // The upper half of the product is the result. The first few values of the lower half would come once too often.
+        loop {
+            let p: u128 = u128.from(self.next_u64()).wrapping_mul(u128.from(end));
+            let low: u64 = u64.truncate(p);
+            if low >= end or low >= end.wrapping_neg() % end {
+                return u64.truncate(p >> 64);
+            }
+        }
+    }
+
+    /// A number in a range: `r.range(0..n)`, `r.range(1..=6)` or `r.range(-1.0..1.0)`. An empty range traps.
+    pub fn range[T: Uniform](&mut self, values: Range[T]) -> T {
+        return T.pick(self, values);
+    }
+
+    /// A number from 0 up to 1, without 1. All multiples of 2^-53 are equally likely.
+    pub fn unit(&mut self) effects [] -> f64 {
+        return f64.round_from(self.next_u64() >> 11) * 1.1102230246251565e-16;
+    }
+
+    /// `true` with a probability from 0.0 to 1.0.
+    pub fn chance(&mut self, probability: f64) effects [] -> bool {
+        return self.unit() < probability;
+    }
+
+    /// A number of the normal distribution with the mean 0 and the deviation 1.
+    pub fn normal(&mut self) effects [] -> f64 {
+        loop {
+            // A point in the circle, by the method of Marsaglia.
+            let (x, y) = (2.0 * self.unit() - 1.0, 2.0 * self.unit() - 1.0);
+            let s: f64 = x * x + y * y;
+            if s < 1.0 and s > 0.0 {
+                return x * (-2.0 * s.ln() / s).sqrt();
+            }
+        }
+    }
+
+    /// Puts values into a random order. Each order is equally likely.
+    pub fn shuffle[ref T](&mut self, values: SpanMut[T]) {
+        let v: SpanMut[T] = values;
+        for i in (1..v.len()).rev() {
+            v.swap(i, usize.truncate(self.below(u64.from(i) + 1)));
+        }
+    }
+
+    /// One of the values, or `none` if there is none.
+    pub fn choose[ref T](&mut self, values: Span[T]) -> Option[&T] in values {
+        if values.is_empty() {
+            return Option.none;
+        }
+        return values.get(usize.truncate(self.below(u64.from(values.len()))));
+    }
+
+    /// Fills a view with random bytes.
+    pub fn fill(&mut self, bytes: SpanMut[u8]) effects [] {
+        var left: u64 = 0;
+        var i: u32 = 0;
+        for b in bytes {
+            if (i & 7) == 0 {
+                left = self.next_u64();
+            }
+            *b = u8.truncate(left);
+            left = left >> 8;
+            i = i.wrapping_add(1);
+        }
+    }
+
+    /// Another generator, for a part of the work that has to give the same numbers whatever the others do.
+    pub fn split(&mut self) effects [] -> Random {
+        return Random.new(self.next_u64());
+    }
+}
+
+/// Numbers of which a generator can pick one in a range.
+pub trait Uniform: Copy {
+    fn pick(r: &mut Random, values: Range[Self]) -> static Self;
+}
+
+impl Uniform for f64 {
+    fn pick(r: &mut Random, values: Range[f64]) -> f64 {
+        assert(values.start < values.end);
+        let x: f64 = values.start + r.unit() * (values.end - values.start);
+        // Rounding can give the end, which does not belong to the range.
+        return x < values.end or values.inclusive ? x : values.start;
+    }
+}
+
+impl Uniform for f32 {
+    fn pick(r: &mut Random, values: Range[f32]) -> f32 {
+        assert(values.start < values.end);
+        let part: f32 = f32.round_from(r.next_u64() >> 40) * 5.9604645e-08;
+        let x: f32 = values.start + part * (values.end - values.start);
+        return x < values.end or values.inclusive ? x : values.start;
+    }
+}
+
+/// How many numbers there are between two, or 0 for all 2^64.
+fn count(distance: u64, inclusive: bool) -> u64 {
+    assert(distance > 0 or inclusive);
+    return inclusive ? distance.wrapping_add(1) : distance;
+}
+
+fn up_to(r: &mut Random, distance: u64, inclusive: bool) -> u64 {
+    let n: u64 = count(distance, inclusive);
+    return n == 0 ? r.next_u64() : r.below(n);
+}
+
+/// One of the four numbers.
+fn at(state: &[u64; 4], i: usize) effects [] -> u64 {
+    return *(state.span().get(i) orelse return 0);
+}
+
+impl Uniform for u8 {
+    fn pick(r: &mut Random, values: Range[u8]) -> u8 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            u8.truncate(
+                up_to(r, u64.from(values.end.wrapping_sub(values.start)), values.inclusive),
+            ),
+        );
+    }
+}
+
+impl Uniform for u16 {
+    fn pick(r: &mut Random, values: Range[u16]) -> u16 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            u16.truncate(
+                up_to(r, u64.from(values.end.wrapping_sub(values.start)), values.inclusive),
+            ),
+        );
+    }
+}
+
+impl Uniform for u32 {
+    fn pick(r: &mut Random, values: Range[u32]) -> u32 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            u32.truncate(
+                up_to(r, u64.from(values.end.wrapping_sub(values.start)), values.inclusive),
+            ),
+        );
+    }
+}
+
+impl Uniform for u64 {
+    fn pick(r: &mut Random, values: Range[u64]) -> u64 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            up_to(r, values.end.wrapping_sub(values.start), values.inclusive),
+        );
+    }
+}
+
+impl Uniform for usize {
+    fn pick(r: &mut Random, values: Range[usize]) -> usize {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            usize.truncate(
+                up_to(r, u64.from(values.end.wrapping_sub(values.start)), values.inclusive),
+            ),
+        );
+    }
+}
+
+impl Uniform for i8 {
+    fn pick(r: &mut Random, values: Range[i8]) -> i8 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            i8.truncate(
+                up_to(
+                    r,
+                    u64.from(u8.truncate(values.end.wrapping_sub(values.start))),
+                    values.inclusive,
+                ),
+            ),
+        );
+    }
+}
+
+impl Uniform for i16 {
+    fn pick(r: &mut Random, values: Range[i16]) -> i16 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            i16.truncate(
+                up_to(
+                    r,
+                    u64.from(u16.truncate(values.end.wrapping_sub(values.start))),
+                    values.inclusive,
+                ),
+            ),
+        );
+    }
+}
+
+impl Uniform for i32 {
+    fn pick(r: &mut Random, values: Range[i32]) -> i32 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            i32.truncate(
+                up_to(
+                    r,
+                    u64.from(u32.truncate(values.end.wrapping_sub(values.start))),
+                    values.inclusive,
+                ),
+            ),
+        );
+    }
+}
+
+impl Uniform for i64 {
+    fn pick(r: &mut Random, values: Range[i64]) -> i64 {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            i64.truncate(
+                up_to(r, u64.truncate(values.end.wrapping_sub(values.start)), values.inclusive),
+            ),
+        );
+    }
+}
+
+impl Uniform for isize {
+    fn pick(r: &mut Random, values: Range[isize]) -> isize {
+        assert(values.start <= values.end);
+        return values.start.wrapping_add(
+            isize.truncate(
+                up_to(
+                    r,
+                    u64.from(usize.truncate(values.end.wrapping_sub(values.start))),
+                    values.inclusive,
+                ),
+            ),
+        );
+    }
+}

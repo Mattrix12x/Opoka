@@ -1,0 +1,1652 @@
+//! What whole numbers can do beyond `min`, `pow` and the like: divisors, roots, logarithms, bytes, and products that are
+//! twice as wide.
+
+/// The largest number that divides both, by Stein's method: it only needs shifts and differences.
+fn divisor(a: u128, b: u128) effects [] -> u128 {
+    if a == 0 or b == 0 {
+        return a | b;
+    }
+    if a <= 0xffff_ffff_ffff_ffff and b <= 0xffff_ffff_ffff_ffff {
+        return u128.from(small_divisor(u64.truncate(a), u64.truncate(b)));
+    }
+    let twos: u32 = (a | b).trailing_zeros();
+    var x: u128 = a.wrapping_shr(u128.from(a.trailing_zeros()));
+    var y: u128 = b;
+    while y != 0 {
+        y = y.wrapping_shr(u128.from(y.trailing_zeros()));
+        let (low, high) = (x.min(y), x.max(y));
+        x = low;
+        y = high.wrapping_sub(low);
+    }
+    return x.wrapping_shl(u128.from(twos));
+}
+
+fn small_divisor(a: u64, b: u64) effects [] -> u64 {
+    let twos: u32 = (a | b).trailing_zeros();
+    var x: u64 = a.wrapping_shr(u64.from(a.trailing_zeros()));
+    var y: u64 = b;
+    while y != 0 {
+        y = y.wrapping_shr(u64.from(y.trailing_zeros()));
+        let (low, high) = (x.min(y), x.max(y));
+        x = low;
+        y = high.wrapping_sub(low);
+    }
+    return x.wrapping_shl(u64.from(twos));
+}
+
+/// The largest number whose square is at most `x`.
+fn root(x: u128) effects [] -> u128 {
+    if x < 0x10_0000_0000_0000 {
+        // Such a number has a float, whose root is rounded correctly, and so is right without what is behind its point.
+        return u128.from(u64.saturate(f64.round_from(u64.truncate(x)).sqrt()));
+    }
+    // From above, each step of Newton's method comes closer.
+    let half: u32 = 129_u32.wrapping_sub(x.leading_zeros()) >> 1;
+    var y: u128 = 1_u128.wrapping_shl(u128.from(half));
+    loop {
+        let next: u128 = y.wrapping_add(x.checked_div(y) orelse return 0) >> 1;
+        if next >= y {
+            return y;
+        }
+        y = next;
+    }
+}
+
+/// How often `base` divides `x` until nothing is left, without the last time.
+fn digits(x: u128, base: u128) effects [] -> u32 {
+    var rest: u128 = x;
+    var n: u32 = 0;
+    loop {
+        rest = rest.checked_div(base) orelse return 0;
+        if rest == 0 {
+            return n;
+        }
+        n = n.wrapping_add(1);
+    }
+}
+
+/// The product of two numbers of 128 bits, as its lower and its upper half.
+fn wide_product(a: u128, b: u128) effects [] -> (u128, u128) {
+    let mask: u128 = 0xffff_ffff_ffff_ffff;
+    let (a0, a1, b0, b1) = (a & mask, a >> 64, b & mask, b >> 64);
+    let low: u128 = a0.wrapping_mul(b0);
+    let first: u128 = a1.wrapping_mul(b0).wrapping_add(low >> 64);
+    let second: u128 = a0.wrapping_mul(b1).wrapping_add(first & mask);
+    let high: u128 = a1.wrapping_mul(b1).wrapping_add(first >> 64).wrapping_add(second >> 64);
+    return ((second << 64) | (low & mask), high);
+}
+
+impl u8 {
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: u8) effects [] -> u8 {
+        return self.max(other).wrapping_sub(self.min(other));
+    }
+
+    /// The same as `%`, which is different for numbers with a sign.
+    pub fn rem_euclid(self, by: u8) -> u8 {
+        return self % by;
+    }
+
+    pub fn div_euclid(self, by: u8) -> u8 {
+        return self / by;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: u8) effects [] -> u8 {
+        return u8.truncate(divisor(u128.from(self), u128.from(other)));
+    }
+
+    /// The smallest number that both divide, or 0 if one of them is 0.
+    pub fn lcm(self, other: u8) -> u8 {
+        return self == 0 or other == 0 ? 0 : self / self.gcd(other) * other;
+    }
+
+    /// The largest number whose square is at most this one.
+    pub fn isqrt(self) effects [] -> u8 {
+        return u8.truncate(root(u128.from(self)));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 7_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self), 10);
+    }
+
+    /// How many digits it has to a base from 2 on, without the first one.
+    pub fn ilog(self, base: u8) -> u32 {
+        assert(self > 0 and base >= 2);
+        return digits(u128.from(self), u128.from(base));
+    }
+
+    /// The quotient, one more if there is a remainder.
+    pub fn div_ceil(self, by: u8) -> u8 {
+        let q: u8 = self / by;
+        return self % by == 0 ? q : q + 1;
+    }
+
+    /// The next number that `of` divides, which may be this one.
+    pub fn next_multiple_of(self, of: u8) -> u8 {
+        let r: u8 = self % of;
+        return r == 0 ? self : self + (of - r);
+    }
+
+    pub fn is_power_of_two(self) effects [] -> bool {
+        return self != 0 and (self & self.wrapping_sub(1)) == 0;
+    }
+
+    /// The next power of two, which may be this one.
+    pub fn next_power_of_two(self) -> u8 {
+        if self <= 1 {
+            return 1;
+        }
+        let zeros: u32 = self.wrapping_sub(1).leading_zeros();
+        assert(zeros > 0);
+        return (u8.MAX >> u8.truncate(zeros)).wrapping_add(1);
+    }
+
+    /// The whole product, as its lower and its upper half.
+    pub fn widening_mul(self, other: u8) effects [] -> (u8, u8) {
+        let p: u16 = u16.from(self).wrapping_mul(u16.from(other));
+        return (u8.truncate(p), u8.truncate(p >> 8));
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: u8, high: u8) -> u8 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> u8 {
+        return u8.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 1] {
+        var out: [u8; 1] = [0; 1];
+        var x: u8 = self;
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = 0;
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 1] {
+        var out: [u8; 1] = [0; 1];
+        let x: u8 = self;
+        for b in out.span_mut() {
+            *b = x;
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 1]) effects [] -> u8 {
+        var x: u8 = 0;
+        for b in bytes.span() {
+            x = *b;
+        }
+        return x;
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 1]) effects [] -> u8 {
+        var x: u8 = 0;
+        for b in bytes.span() {
+            x = *b;
+        }
+        return x;
+    }
+}
+
+impl u16 {
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: u16) effects [] -> u16 {
+        return self.max(other).wrapping_sub(self.min(other));
+    }
+
+    /// The same as `%`, which is different for numbers with a sign.
+    pub fn rem_euclid(self, by: u16) -> u16 {
+        return self % by;
+    }
+
+    pub fn div_euclid(self, by: u16) -> u16 {
+        return self / by;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: u16) effects [] -> u16 {
+        return u16.truncate(divisor(u128.from(self), u128.from(other)));
+    }
+
+    /// The smallest number that both divide, or 0 if one of them is 0.
+    pub fn lcm(self, other: u16) -> u16 {
+        return self == 0 or other == 0 ? 0 : self / self.gcd(other) * other;
+    }
+
+    /// The largest number whose square is at most this one.
+    pub fn isqrt(self) effects [] -> u16 {
+        return u16.truncate(root(u128.from(self)));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 15_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self), 10);
+    }
+
+    /// How many digits it has to a base from 2 on, without the first one.
+    pub fn ilog(self, base: u16) -> u32 {
+        assert(self > 0 and base >= 2);
+        return digits(u128.from(self), u128.from(base));
+    }
+
+    /// The quotient, one more if there is a remainder.
+    pub fn div_ceil(self, by: u16) -> u16 {
+        let q: u16 = self / by;
+        return self % by == 0 ? q : q + 1;
+    }
+
+    /// The next number that `of` divides, which may be this one.
+    pub fn next_multiple_of(self, of: u16) -> u16 {
+        let r: u16 = self % of;
+        return r == 0 ? self : self + (of - r);
+    }
+
+    pub fn is_power_of_two(self) effects [] -> bool {
+        return self != 0 and (self & self.wrapping_sub(1)) == 0;
+    }
+
+    /// The next power of two, which may be this one.
+    pub fn next_power_of_two(self) -> u16 {
+        if self <= 1 {
+            return 1;
+        }
+        let zeros: u32 = self.wrapping_sub(1).leading_zeros();
+        assert(zeros > 0);
+        return (u16.MAX >> u16.truncate(zeros)).wrapping_add(1);
+    }
+
+    /// The whole product, as its lower and its upper half.
+    pub fn widening_mul(self, other: u16) effects [] -> (u16, u16) {
+        let p: u32 = u32.from(self).wrapping_mul(u32.from(other));
+        return (u16.truncate(p), u16.truncate(p >> 16));
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: u16, high: u16) -> u16 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> u16 {
+        return u16.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 2] {
+        var out: [u8; 2] = [0; 2];
+        var x: u16 = self;
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 2] {
+        var out: [u8; 2] = [0; 2];
+        var x: u16 = self;
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 2]) effects [] -> u16 {
+        var x: u16 = 0;
+        for b in bytes.span() {
+            x = (x | u16.from(*b)).rotate_right(8);
+        }
+        return x;
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 2]) effects [] -> u16 {
+        var x: u16 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u16.from(*b);
+        }
+        return x;
+    }
+}
+
+impl u32 {
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: u32) effects [] -> u32 {
+        return self.max(other).wrapping_sub(self.min(other));
+    }
+
+    /// The same as `%`, which is different for numbers with a sign.
+    pub fn rem_euclid(self, by: u32) -> u32 {
+        return self % by;
+    }
+
+    pub fn div_euclid(self, by: u32) -> u32 {
+        return self / by;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: u32) effects [] -> u32 {
+        return u32.truncate(divisor(u128.from(self), u128.from(other)));
+    }
+
+    /// The smallest number that both divide, or 0 if one of them is 0.
+    pub fn lcm(self, other: u32) -> u32 {
+        return self == 0 or other == 0 ? 0 : self / self.gcd(other) * other;
+    }
+
+    /// The largest number whose square is at most this one.
+    pub fn isqrt(self) effects [] -> u32 {
+        return u32.truncate(root(u128.from(self)));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 31_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self), 10);
+    }
+
+    /// How many digits it has to a base from 2 on, without the first one.
+    pub fn ilog(self, base: u32) -> u32 {
+        assert(self > 0 and base >= 2);
+        return digits(u128.from(self), u128.from(base));
+    }
+
+    /// The quotient, one more if there is a remainder.
+    pub fn div_ceil(self, by: u32) -> u32 {
+        let q: u32 = self / by;
+        return self % by == 0 ? q : q + 1;
+    }
+
+    /// The next number that `of` divides, which may be this one.
+    pub fn next_multiple_of(self, of: u32) -> u32 {
+        let r: u32 = self % of;
+        return r == 0 ? self : self + (of - r);
+    }
+
+    pub fn is_power_of_two(self) effects [] -> bool {
+        return self != 0 and (self & self.wrapping_sub(1)) == 0;
+    }
+
+    /// The next power of two, which may be this one.
+    pub fn next_power_of_two(self) -> u32 {
+        if self <= 1 {
+            return 1;
+        }
+        let zeros: u32 = self.wrapping_sub(1).leading_zeros();
+        assert(zeros > 0);
+        return (u32.MAX >> u32.truncate(zeros)).wrapping_add(1);
+    }
+
+    /// The whole product, as its lower and its upper half.
+    pub fn widening_mul(self, other: u32) effects [] -> (u32, u32) {
+        let p: u64 = u64.from(self).wrapping_mul(u64.from(other));
+        return (u32.truncate(p), u32.truncate(p >> 32));
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: u32, high: u32) -> u32 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> u32 {
+        return u32.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 4] {
+        var out: [u8; 4] = [0; 4];
+        var x: u32 = self;
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 4] {
+        var out: [u8; 4] = [0; 4];
+        var x: u32 = self;
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 4]) effects [] -> u32 {
+        var x: u32 = 0;
+        for b in bytes.span() {
+            x = (x | u32.from(*b)).rotate_right(8);
+        }
+        return x;
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 4]) effects [] -> u32 {
+        var x: u32 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u32.from(*b);
+        }
+        return x;
+    }
+}
+
+impl u64 {
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: u64) effects [] -> u64 {
+        return self.max(other).wrapping_sub(self.min(other));
+    }
+
+    /// The same as `%`, which is different for numbers with a sign.
+    pub fn rem_euclid(self, by: u64) -> u64 {
+        return self % by;
+    }
+
+    pub fn div_euclid(self, by: u64) -> u64 {
+        return self / by;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: u64) effects [] -> u64 {
+        return u64.truncate(divisor(u128.from(self), u128.from(other)));
+    }
+
+    /// The smallest number that both divide, or 0 if one of them is 0.
+    pub fn lcm(self, other: u64) -> u64 {
+        return self == 0 or other == 0 ? 0 : self / self.gcd(other) * other;
+    }
+
+    /// The largest number whose square is at most this one.
+    pub fn isqrt(self) effects [] -> u64 {
+        return u64.truncate(root(u128.from(self)));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 63_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self), 10);
+    }
+
+    /// How many digits it has to a base from 2 on, without the first one.
+    pub fn ilog(self, base: u64) -> u32 {
+        assert(self > 0 and base >= 2);
+        return digits(u128.from(self), u128.from(base));
+    }
+
+    /// The quotient, one more if there is a remainder.
+    pub fn div_ceil(self, by: u64) -> u64 {
+        let q: u64 = self / by;
+        return self % by == 0 ? q : q + 1;
+    }
+
+    /// The next number that `of` divides, which may be this one.
+    pub fn next_multiple_of(self, of: u64) -> u64 {
+        let r: u64 = self % of;
+        return r == 0 ? self : self + (of - r);
+    }
+
+    pub fn is_power_of_two(self) effects [] -> bool {
+        return self != 0 and (self & self.wrapping_sub(1)) == 0;
+    }
+
+    /// The next power of two, which may be this one.
+    pub fn next_power_of_two(self) -> u64 {
+        if self <= 1 {
+            return 1;
+        }
+        let zeros: u32 = self.wrapping_sub(1).leading_zeros();
+        assert(zeros > 0);
+        return (u64.MAX >> u64.truncate(zeros)).wrapping_add(1);
+    }
+
+    /// The whole product, as its lower and its upper half.
+    pub fn widening_mul(self, other: u64) effects [] -> (u64, u64) {
+        let p: u128 = u128.from(self).wrapping_mul(u128.from(other));
+        return (u64.truncate(p), u64.truncate(p >> 64));
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: u64, high: u64) -> u64 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> u64 {
+        return u64.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: u64 = self;
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: u64 = self;
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 8]) effects [] -> u64 {
+        var x: u64 = 0;
+        for b in bytes.span() {
+            x = (x | u64.from(*b)).rotate_right(8);
+        }
+        return x;
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 8]) effects [] -> u64 {
+        var x: u64 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u64.from(*b);
+        }
+        return x;
+    }
+}
+
+impl u128 {
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: u128) effects [] -> u128 {
+        return self.max(other).wrapping_sub(self.min(other));
+    }
+
+    /// The same as `%`, which is different for numbers with a sign.
+    pub fn rem_euclid(self, by: u128) -> u128 {
+        return self % by;
+    }
+
+    pub fn div_euclid(self, by: u128) -> u128 {
+        return self / by;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: u128) effects [] -> u128 {
+        return u128.truncate(divisor(u128.from(self), u128.from(other)));
+    }
+
+    /// The smallest number that both divide, or 0 if one of them is 0.
+    pub fn lcm(self, other: u128) -> u128 {
+        return self == 0 or other == 0 ? 0 : self / self.gcd(other) * other;
+    }
+
+    /// The largest number whose square is at most this one.
+    pub fn isqrt(self) effects [] -> u128 {
+        return u128.truncate(root(u128.from(self)));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 127_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self), 10);
+    }
+
+    /// How many digits it has to a base from 2 on, without the first one.
+    pub fn ilog(self, base: u128) -> u32 {
+        assert(self > 0 and base >= 2);
+        return digits(u128.from(self), u128.from(base));
+    }
+
+    /// The quotient, one more if there is a remainder.
+    pub fn div_ceil(self, by: u128) -> u128 {
+        let q: u128 = self / by;
+        return self % by == 0 ? q : q + 1;
+    }
+
+    /// The next number that `of` divides, which may be this one.
+    pub fn next_multiple_of(self, of: u128) -> u128 {
+        let r: u128 = self % of;
+        return r == 0 ? self : self + (of - r);
+    }
+
+    pub fn is_power_of_two(self) effects [] -> bool {
+        return self != 0 and (self & self.wrapping_sub(1)) == 0;
+    }
+
+    /// The next power of two, which may be this one.
+    pub fn next_power_of_two(self) -> u128 {
+        if self <= 1 {
+            return 1;
+        }
+        let zeros: u32 = self.wrapping_sub(1).leading_zeros();
+        assert(zeros > 0);
+        return (u128.MAX >> u128.truncate(zeros)).wrapping_add(1);
+    }
+
+    /// The whole product, as its lower and its upper half.
+    pub fn widening_mul(self, other: u128) effects [] -> (u128, u128) {
+        return wide_product(self, other);
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: u128, high: u128) -> u128 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> u128 {
+        return u128.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 16] {
+        var out: [u8; 16] = [0; 16];
+        var x: u128 = self;
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 16] {
+        var out: [u8; 16] = [0; 16];
+        var x: u128 = self;
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 16]) effects [] -> u128 {
+        var x: u128 = 0;
+        for b in bytes.span() {
+            x = (x | u128.from(*b)).rotate_right(8);
+        }
+        return x;
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 16]) effects [] -> u128 {
+        var x: u128 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u128.from(*b);
+        }
+        return x;
+    }
+}
+
+impl i8 {
+    /// -1, 0 or 1.
+    pub fn signum(self) effects [] -> i8 {
+        return self > 0 ? 1 : (self == 0 ? 0 : -1);
+    }
+
+    pub fn is_negative(self) effects [] -> bool {
+        return self < 0;
+    }
+
+    pub fn is_positive(self) effects [] -> bool {
+        return self > 0;
+    }
+
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: i8) effects [] -> u8 {
+        let (a, b) = (u8.truncate(self.max(other)), u8.truncate(self.min(other)));
+        return a.wrapping_sub(b);
+    }
+
+    /// The remainder of a division, from 0 up to the size of `by`.
+    pub fn rem_euclid(self, by: i8) -> i8 {
+        let r: i8 = self % by;
+        return r < 0 ? (by < 0 ? r.wrapping_sub(by) : r.wrapping_add(by)) : r;
+    }
+
+    /// The whole number that belongs to `rem_euclid`.
+    pub fn div_euclid(self, by: i8) -> i8 {
+        let q: i8 = self / by;
+        return self % by < 0 ? (by > 0 ? q - 1 : q + 1) : q;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: i8) -> i8 {
+        return i8.try_from(
+            divisor(u128.from(self.unsigned_abs()), u128.from(other.unsigned_abs())),
+        ) orelse trap("the divisor is too large");
+    }
+
+    /// The largest number whose square is at most this one, which is not below 0.
+    pub fn isqrt(self) -> i8 {
+        assert(self >= 0);
+        return i8.truncate(root(u128.from(self.unsigned_abs())));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 7_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self.unsigned_abs()), 10);
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: i8, high: i8) -> i8 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> i8 {
+        return i8.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 1] {
+        var out: [u8; 1] = [0; 1];
+        var x: u8 = u8.truncate(self);
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = 0;
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 1] {
+        var out: [u8; 1] = [0; 1];
+        let x: u8 = u8.truncate(self);
+        for b in out.span_mut() {
+            *b = x;
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 1]) effects [] -> i8 {
+        var x: u8 = 0;
+        for b in bytes.span() {
+            x = *b;
+        }
+        return i8.truncate(x);
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 1]) effects [] -> i8 {
+        var x: u8 = 0;
+        for b in bytes.span() {
+            x = *b;
+        }
+        return i8.truncate(x);
+    }
+}
+
+impl i16 {
+    /// -1, 0 or 1.
+    pub fn signum(self) effects [] -> i16 {
+        return self > 0 ? 1 : (self == 0 ? 0 : -1);
+    }
+
+    pub fn is_negative(self) effects [] -> bool {
+        return self < 0;
+    }
+
+    pub fn is_positive(self) effects [] -> bool {
+        return self > 0;
+    }
+
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: i16) effects [] -> u16 {
+        let (a, b) = (u16.truncate(self.max(other)), u16.truncate(self.min(other)));
+        return a.wrapping_sub(b);
+    }
+
+    /// The remainder of a division, from 0 up to the size of `by`.
+    pub fn rem_euclid(self, by: i16) -> i16 {
+        let r: i16 = self % by;
+        return r < 0 ? (by < 0 ? r.wrapping_sub(by) : r.wrapping_add(by)) : r;
+    }
+
+    /// The whole number that belongs to `rem_euclid`.
+    pub fn div_euclid(self, by: i16) -> i16 {
+        let q: i16 = self / by;
+        return self % by < 0 ? (by > 0 ? q - 1 : q + 1) : q;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: i16) -> i16 {
+        return i16.try_from(
+            divisor(u128.from(self.unsigned_abs()), u128.from(other.unsigned_abs())),
+        ) orelse trap("the divisor is too large");
+    }
+
+    /// The largest number whose square is at most this one, which is not below 0.
+    pub fn isqrt(self) -> i16 {
+        assert(self >= 0);
+        return i16.truncate(root(u128.from(self.unsigned_abs())));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 15_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self.unsigned_abs()), 10);
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: i16, high: i16) -> i16 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> i16 {
+        return i16.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 2] {
+        var out: [u8; 2] = [0; 2];
+        var x: u16 = u16.truncate(self);
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 2] {
+        var out: [u8; 2] = [0; 2];
+        var x: u16 = u16.truncate(self);
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 2]) effects [] -> i16 {
+        var x: u16 = 0;
+        for b in bytes.span() {
+            x = (x | u16.from(*b)).rotate_right(8);
+        }
+        return i16.truncate(x);
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 2]) effects [] -> i16 {
+        var x: u16 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u16.from(*b);
+        }
+        return i16.truncate(x);
+    }
+}
+
+impl i32 {
+    /// -1, 0 or 1.
+    pub fn signum(self) effects [] -> i32 {
+        return self > 0 ? 1 : (self == 0 ? 0 : -1);
+    }
+
+    pub fn is_negative(self) effects [] -> bool {
+        return self < 0;
+    }
+
+    pub fn is_positive(self) effects [] -> bool {
+        return self > 0;
+    }
+
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: i32) effects [] -> u32 {
+        let (a, b) = (u32.truncate(self.max(other)), u32.truncate(self.min(other)));
+        return a.wrapping_sub(b);
+    }
+
+    /// The remainder of a division, from 0 up to the size of `by`.
+    pub fn rem_euclid(self, by: i32) -> i32 {
+        let r: i32 = self % by;
+        return r < 0 ? (by < 0 ? r.wrapping_sub(by) : r.wrapping_add(by)) : r;
+    }
+
+    /// The whole number that belongs to `rem_euclid`.
+    pub fn div_euclid(self, by: i32) -> i32 {
+        let q: i32 = self / by;
+        return self % by < 0 ? (by > 0 ? q - 1 : q + 1) : q;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: i32) -> i32 {
+        return i32.try_from(
+            divisor(u128.from(self.unsigned_abs()), u128.from(other.unsigned_abs())),
+        ) orelse trap("the divisor is too large");
+    }
+
+    /// The largest number whose square is at most this one, which is not below 0.
+    pub fn isqrt(self) -> i32 {
+        assert(self >= 0);
+        return i32.truncate(root(u128.from(self.unsigned_abs())));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 31_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self.unsigned_abs()), 10);
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: i32, high: i32) -> i32 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> i32 {
+        return i32.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 4] {
+        var out: [u8; 4] = [0; 4];
+        var x: u32 = u32.truncate(self);
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 4] {
+        var out: [u8; 4] = [0; 4];
+        var x: u32 = u32.truncate(self);
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 4]) effects [] -> i32 {
+        var x: u32 = 0;
+        for b in bytes.span() {
+            x = (x | u32.from(*b)).rotate_right(8);
+        }
+        return i32.truncate(x);
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 4]) effects [] -> i32 {
+        var x: u32 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u32.from(*b);
+        }
+        return i32.truncate(x);
+    }
+}
+
+impl i64 {
+    /// -1, 0 or 1.
+    pub fn signum(self) effects [] -> i64 {
+        return self > 0 ? 1 : (self == 0 ? 0 : -1);
+    }
+
+    pub fn is_negative(self) effects [] -> bool {
+        return self < 0;
+    }
+
+    pub fn is_positive(self) effects [] -> bool {
+        return self > 0;
+    }
+
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: i64) effects [] -> u64 {
+        let (a, b) = (u64.truncate(self.max(other)), u64.truncate(self.min(other)));
+        return a.wrapping_sub(b);
+    }
+
+    /// The remainder of a division, from 0 up to the size of `by`.
+    pub fn rem_euclid(self, by: i64) -> i64 {
+        let r: i64 = self % by;
+        return r < 0 ? (by < 0 ? r.wrapping_sub(by) : r.wrapping_add(by)) : r;
+    }
+
+    /// The whole number that belongs to `rem_euclid`.
+    pub fn div_euclid(self, by: i64) -> i64 {
+        let q: i64 = self / by;
+        return self % by < 0 ? (by > 0 ? q - 1 : q + 1) : q;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: i64) -> i64 {
+        return i64.try_from(
+            divisor(u128.from(self.unsigned_abs()), u128.from(other.unsigned_abs())),
+        ) orelse trap("the divisor is too large");
+    }
+
+    /// The largest number whose square is at most this one, which is not below 0.
+    pub fn isqrt(self) -> i64 {
+        assert(self >= 0);
+        return i64.truncate(root(u128.from(self.unsigned_abs())));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 63_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self.unsigned_abs()), 10);
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: i64, high: i64) -> i64 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> i64 {
+        return i64.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: u64 = u64.truncate(self);
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: u64 = u64.truncate(self);
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 8]) effects [] -> i64 {
+        var x: u64 = 0;
+        for b in bytes.span() {
+            x = (x | u64.from(*b)).rotate_right(8);
+        }
+        return i64.truncate(x);
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 8]) effects [] -> i64 {
+        var x: u64 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u64.from(*b);
+        }
+        return i64.truncate(x);
+    }
+}
+
+impl i128 {
+    /// -1, 0 or 1.
+    pub fn signum(self) effects [] -> i128 {
+        return self > 0 ? 1 : (self == 0 ? 0 : -1);
+    }
+
+    pub fn is_negative(self) effects [] -> bool {
+        return self < 0;
+    }
+
+    pub fn is_positive(self) effects [] -> bool {
+        return self > 0;
+    }
+
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: i128) effects [] -> u128 {
+        let (a, b) = (u128.truncate(self.max(other)), u128.truncate(self.min(other)));
+        return a.wrapping_sub(b);
+    }
+
+    /// The remainder of a division, from 0 up to the size of `by`.
+    pub fn rem_euclid(self, by: i128) -> i128 {
+        let r: i128 = self % by;
+        return r < 0 ? (by < 0 ? r.wrapping_sub(by) : r.wrapping_add(by)) : r;
+    }
+
+    /// The whole number that belongs to `rem_euclid`.
+    pub fn div_euclid(self, by: i128) -> i128 {
+        let q: i128 = self / by;
+        return self % by < 0 ? (by > 0 ? q - 1 : q + 1) : q;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: i128) -> i128 {
+        return i128.try_from(
+            divisor(u128.from(self.unsigned_abs()), u128.from(other.unsigned_abs())),
+        ) orelse trap("the divisor is too large");
+    }
+
+    /// The largest number whose square is at most this one, which is not below 0.
+    pub fn isqrt(self) -> i128 {
+        assert(self >= 0);
+        return i128.truncate(root(u128.from(self.unsigned_abs())));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 127_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self.unsigned_abs()), 10);
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: i128, high: i128) -> i128 {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> i128 {
+        return i128.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 16] {
+        var out: [u8; 16] = [0; 16];
+        var x: u128 = u128.truncate(self);
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 16] {
+        var out: [u8; 16] = [0; 16];
+        var x: u128 = u128.truncate(self);
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 16]) effects [] -> i128 {
+        var x: u128 = 0;
+        for b in bytes.span() {
+            x = (x | u128.from(*b)).rotate_right(8);
+        }
+        return i128.truncate(x);
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 16]) effects [] -> i128 {
+        var x: u128 = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | u128.from(*b);
+        }
+        return i128.truncate(x);
+    }
+}
+
+impl usize {
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: usize) effects [] -> usize {
+        return self.max(other).wrapping_sub(self.min(other));
+    }
+
+    /// The same as `%`, which is different for numbers with a sign.
+    pub fn rem_euclid(self, by: usize) -> usize {
+        return self % by;
+    }
+
+    pub fn div_euclid(self, by: usize) -> usize {
+        return self / by;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: usize) effects [] -> usize {
+        return usize.truncate(divisor(u128.from(self), u128.from(other)));
+    }
+
+    /// The smallest number that both divide, or 0 if one of them is 0.
+    pub fn lcm(self, other: usize) -> usize {
+        return self == 0 or other == 0 ? 0 : self / self.gcd(other) * other;
+    }
+
+    /// The largest number whose square is at most this one.
+    pub fn isqrt(self) effects [] -> usize {
+        return usize.truncate(root(u128.from(self)));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 63_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self), 10);
+    }
+
+    /// How many digits it has to a base from 2 on, without the first one.
+    pub fn ilog(self, base: usize) -> u32 {
+        assert(self > 0 and base >= 2);
+        return digits(u128.from(self), u128.from(base));
+    }
+
+    /// The quotient, one more if there is a remainder.
+    pub fn div_ceil(self, by: usize) -> usize {
+        let q: usize = self / by;
+        return self % by == 0 ? q : q + 1;
+    }
+
+    /// The next number that `of` divides, which may be this one.
+    pub fn next_multiple_of(self, of: usize) -> usize {
+        let r: usize = self % of;
+        return r == 0 ? self : self + (of - r);
+    }
+
+    pub fn is_power_of_two(self) effects [] -> bool {
+        return self != 0 and (self & self.wrapping_sub(1)) == 0;
+    }
+
+    /// The next power of two, which may be this one.
+    pub fn next_power_of_two(self) -> usize {
+        if self <= 1 {
+            return 1;
+        }
+        let zeros: u32 = self.wrapping_sub(1).leading_zeros();
+        assert(zeros > 0);
+        return (usize.MAX >> usize.truncate(zeros)).wrapping_add(1);
+    }
+
+    /// The whole product, as its lower and its upper half.
+    pub fn widening_mul(self, other: usize) effects [] -> (usize, usize) {
+        let p: u128 = u128.from(self).wrapping_mul(u128.from(other));
+        return (usize.truncate(p), usize.truncate(p >> 64));
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: usize, high: usize) -> usize {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> usize {
+        return usize.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: usize = self;
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: usize = self;
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 8]) effects [] -> usize {
+        var x: usize = 0;
+        for b in bytes.span() {
+            x = (x | usize.from(*b)).rotate_right(8);
+        }
+        return x;
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 8]) effects [] -> usize {
+        var x: usize = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | usize.from(*b);
+        }
+        return x;
+    }
+}
+
+impl isize {
+    /// -1, 0 or 1.
+    pub fn signum(self) effects [] -> isize {
+        return self > 0 ? 1 : (self == 0 ? 0 : -1);
+    }
+
+    pub fn is_negative(self) effects [] -> bool {
+        return self < 0;
+    }
+
+    pub fn is_positive(self) effects [] -> bool {
+        return self > 0;
+    }
+
+    /// How far apart two numbers are.
+    pub fn abs_diff(self, other: isize) effects [] -> usize {
+        let (a, b) = (usize.truncate(self.max(other)), usize.truncate(self.min(other)));
+        return a.wrapping_sub(b);
+    }
+
+    /// The remainder of a division, from 0 up to the size of `by`.
+    pub fn rem_euclid(self, by: isize) -> isize {
+        let r: isize = self % by;
+        return r < 0 ? (by < 0 ? r.wrapping_sub(by) : r.wrapping_add(by)) : r;
+    }
+
+    /// The whole number that belongs to `rem_euclid`.
+    pub fn div_euclid(self, by: isize) -> isize {
+        let q: isize = self / by;
+        return self % by < 0 ? (by > 0 ? q - 1 : q + 1) : q;
+    }
+
+    /// The largest number that divides both.
+    pub fn gcd(self, other: isize) -> isize {
+        return isize.try_from(
+            divisor(u128.from(self.unsigned_abs()), u128.from(other.unsigned_abs())),
+        ) orelse trap("the divisor is too large");
+    }
+
+    /// The largest number whose square is at most this one, which is not below 0.
+    pub fn isqrt(self) -> isize {
+        assert(self >= 0);
+        return isize.truncate(root(u128.from(self.unsigned_abs())));
+    }
+
+    /// The place of the highest bit of a number above 0, which is its logarithm to the base 2 without what is behind the
+    /// point.
+    pub fn ilog2(self) -> u32 {
+        assert(self > 0);
+        return 63_u32.wrapping_sub(self.leading_zeros());
+    }
+
+    /// How many digits a number above 0 has, without the first one.
+    pub fn ilog10(self) -> u32 {
+        assert(self > 0);
+        return digits(u128.from(self.unsigned_abs()), 10);
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: isize, high: isize) -> isize {
+        assert(low <= high);
+        return self.max(low).min(high);
+    }
+
+    pub fn count_zeros(self) effects [] -> u32 {
+        return (~self).count_ones();
+    }
+
+    pub fn leading_ones(self) effects [] -> u32 {
+        return (~self).leading_zeros();
+    }
+
+    pub fn trailing_ones(self) effects [] -> u32 {
+        return (~self).trailing_zeros();
+    }
+
+    /// The bytes in the opposite order.
+    pub fn swap_bytes(self) effects [] -> isize {
+        return isize.from_be_bytes(self.to_le_bytes());
+    }
+
+    /// Its bytes, the lowest first.
+    pub fn to_le_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: usize = usize.truncate(self);
+        for b in out.span_mut() {
+            *b = u8.truncate(x);
+            x = x.wrapping_shr(8);
+        }
+        return out;
+    }
+
+    /// Its bytes, the highest first, as formats for files and networks mostly have them.
+    pub fn to_be_bytes(self) effects [] -> [u8; 8] {
+        var out: [u8; 8] = [0; 8];
+        var x: usize = usize.truncate(self);
+        for b in out.span_mut() {
+            x = x.rotate_left(8);
+            *b = u8.truncate(x);
+        }
+        return out;
+    }
+
+    pub fn from_le_bytes(bytes: [u8; 8]) effects [] -> isize {
+        var x: usize = 0;
+        for b in bytes.span() {
+            x = (x | usize.from(*b)).rotate_right(8);
+        }
+        return isize.truncate(x);
+    }
+
+    pub fn from_be_bytes(bytes: [u8; 8]) effects [] -> isize {
+        var x: usize = 0;
+        for b in bytes.span() {
+            x = x.rotate_left(8) | usize.from(*b);
+        }
+        return isize.truncate(x);
+    }
+}

@@ -1,0 +1,622 @@
+# A program for each message that no other test gets: `== CODE: a part of the message`, or of its hint after `?`. The
+# program gets this code and no other. What is still missing here is what a look at the lines that no test reaches shows.
+
+== SYN-36: these are not type arguments
+fn f() {
+    let x: u32 = 1;
+    let y = Option[u8 + 1].none;
+}
+
+== TYP-48: the trait `Default` has no member `none`
+fn f() {
+    let x = Default.none();
+}
+
+== TYP-48: is a constant, not a method
+trait Big {
+    const SIZE: u32;
+}
+
+struct A {
+    x: u32,
+}
+
+impl Big for A {
+    const SIZE: u32 = 1;
+}
+
+fn f(a: &A) {
+    let x = a.SIZE();
+}
+
+== TYP-48: is an associated function: it has no receiver
+struct A {
+    x: u32,
+}
+
+impl A {
+    fn new() -> A {
+        return A(x: 1);
+    }
+}
+
+fn f(a: &A) {
+    let x = a.new();
+}
+
+== TYP-48: both `One` and `Two` have a method `go`
+trait One {
+    fn go(&self);
+}
+
+trait Two {
+    fn go(&self);
+}
+
+struct A {
+    x: u32,
+}
+
+impl One for A {
+    fn go(&self) {
+    }
+}
+
+impl Two for A {
+    fn go(&self) {
+    }
+}
+
+fn f(a: &A) {
+    a.go();
+}
+
+== TYP-30: `T` of `Vec` takes no linear types
+linear struct Key {
+    n: u32,
+}
+
+fn f(v: &Vec[Key]) {
+}
+
+== TYP-30: takes no linear types, and `Key` is one
+linear struct Key {
+    n: u32,
+}
+
+fn hold[T](x: T) {
+    let _ = x;
+}
+
+fn f(k: Key) {
+    hold(k);
+}
+
+== CON-5: ? an `Atomic` or a `Mutex` can be changed by several threads
+use core.cell.Cell;
+
+fn send[T: Send](x: &T) {
+}
+
+fn share[T: Sync](x: &T) {
+}
+
+fn f(c: &Cell[u32]) {
+    send(c);
+    share(c);
+}
+
+== CON-5: ? add the bound: `T: Send`
+fn send[T: Send](x: &T) {
+}
+
+fn f[T](x: &T) {
+    send(x);
+}
+
+== CON-5: ? say that it only holds what is
+trait Go {
+    fn go(&self);
+}
+
+fn send[T: Send](x: &T) {
+}
+
+fn f(x: &Box[dyn Go]) {
+    send(x);
+}
+
+== TYP-40: this closure changes what it captured, and `Fn` is needed here
+fn call[F: Fn()](f: F) {
+    f();
+}
+
+fn f() {
+    var n: u32 = 0;
+    call(fn [&mut n] () {
+        *n += 1;
+    });
+}
+
+== TYP-40: moves a captured value out, so it can be called only once
+fn call[F: FnMut()](f: F) {
+    var g: F = f;
+    g();
+}
+
+fn f() effects [alloc, trap] {
+    let s: String = String.from("a");
+    call(fn [s] () {
+        let _ = s;
+    });
+}
+
+== TYP-40: a `i64` cannot be called
+fn f() {
+    let x = 5();
+}
+
+== SYN-34: the arguments are named in the order of the parameters
+fn two(a: u32, b: u32) {
+}
+
+fn f() {
+    two(b: 1, a: 2);
+}
+
+== SYN-34: the parameters of a function value have no names
+fn two(a: u32) {
+}
+
+fn f() {
+    let g: fn(u32) = two;
+    g(a: 1);
+}
+
+== TYP-40: a `u32` cannot be called
+fn f(x: u32) {
+    x();
+}
+
+== TYP-17: a union value names exactly one field
+union U {
+    a: u32,
+    b: f32,
+}
+
+fn f() {
+    let u = U(a: 1, b: 2.0);
+}
+
+== CTR-4: `old` keeps a copy
+struct Big {
+    x: u32,
+}
+
+fn f(s: &Big)
+    ensures old(*s).x == 1
+{
+}
+
+== CTR-2: can change what it is given
+fn f(v: &mut Vec[u32])
+    requires v.pop().is_none()
+{
+}
+
+== CTR-3: the body may have moved
+fn f(s: String)
+    ensures s.len() == 0
+{
+}
+
+== MEM-10: the static `N` is not mutable
+static N: u32 = 0;
+
+fn f() {
+    N = 1;
+}
+
+== MEM-10: a `Span` is a shared view, so its elements cannot be changed
+fn f(v: Span[Vec[u32]]) effects [alloc, trap] {
+    v[0].push(1);
+}
+
+== TYP-46: has neither a type nor a value
+fn f() {
+    var x;
+    x = 1;
+}
+
+== SYN-17: this is a value, not a place that can be assigned
+fn g() -> u32 {
+    return 1;
+}
+
+fn f() {
+    g() = 2;
+}
+
+== TYP-51: ? `s.chars()` goes over its characters
+fn f(s: str) {
+    for c in s {
+    }
+}
+
+== SYN-15: and this `return` has no value
+fn f() -> u32 {
+    return;
+}
+
+== SYN-22: `fail` needs a function with a `fails` clause
+struct Bad {
+    x: u32,
+}
+
+fn f() {
+    fail Bad(x: 1);
+}
+
+== ERR-6: `catch` handles one call, and this is a second call that can fail
+struct Bad {
+    x: u32,
+}
+
+fn g(x: u32) fails Bad -> u32 {
+    return x;
+}
+
+fn f() {
+    let x: u32 = g(g(1)) catch e => 0;
+}
+
+== TYP-34: `A` is not a trait
+struct A {
+    x: u32,
+}
+
+struct B {
+    x: u32,
+}
+
+impl A for B {
+}
+
+== TYP-2: `n` is a variable, and this has to be a type
+fn f(n: usize) {
+    let v: Vec[n] = Vec.new();
+}
+
+== TYP-53: `J` is no type parameter here
+fn f[ref I: Iterator, J.Item = u32](i: I) {
+}
+
+== TYP-53: another bound says already what `I.Item` is
+fn f[ref I: Iterator, I.Item = u32, I.Item = u8](i: I) {
+}
+
+== TYP-40: only `Fn`, `FnMut` and `FnOnce` take a call signature
+fn f[F: Clone(u32) -> u32](x: F) {
+}
+
+== TYP-2: `go` is not a type
+fn go() {
+}
+
+fn f(x: go) {
+}
+
+== TYP-47: `Option` takes 1 arguments, not 2
+fn f(v: &Option[u8, u8]) {
+}
+
+== TYP-41: it declares `SIZE`
+trait Big {
+    const SIZE: u32;
+}
+
+fn f(x: &dyn Big) {
+}
+
+== TYP-41: `go` has generic parameters
+trait Big {
+    fn go[T](&self, x: T);
+}
+
+fn f(x: &dyn Big) {
+}
+
+== TYP-41: `same` mentions `Self`
+trait Big {
+    fn same(&self, x: &Self) -> bool;
+}
+
+fn f(x: &dyn Big) {
+}
+
+== CMP-2: this constant has no value: the calculation overflows
+fn f(x: &[u8; {1 / 0}]) {
+}
+
+== TYP-15: is a method of `&Vec[u8]`, not a field
+fn f(v: &Vec[u8]) {
+    let n = v.len;
+}
+
+== TYP-16: is an enum, which only `match` looks into
+enum E {
+    a(u32),
+}
+
+fn f(e: &E) {
+    let x = e.b;
+}
+
+== TYP-38: an index is one number or one range
+fn f(v: &Vec[u8]) {
+    let x = v[1, 2];
+}
+
+== TYP-38: a `u32` cannot be indexed
+fn f(n: u32) {
+    let x = n[0];
+}
+
+== TYP-9: `not` takes a `bool`, and this is `u32`
+fn f(n: u32) {
+    let x = not n;
+}
+
+== TYP-46: nothing says what type the elements of this array have
+fn f() {
+    let x = [];
+}
+
+== TYP-14: `[x; N]` repeats a value by copying it
+fn f(s: String) {
+    let x = [s; 2];
+}
+
+== TYP-39: an enum cannot derive `Default`
+@derive(Default)
+enum E {
+    a,
+    b,
+}
+
+== MEM-36: a bit layout holds integers
+@layout(bits(u32))
+struct A {
+    x: f32,
+}
+
+== MEM-25: the result of a closure cannot borrow from what the closure has captured
+fn f() {
+    var x: u32 = 1;
+    let g = fn [&x] () -> &u32 {
+        return x;
+    };
+}
+
+== SYN-12: a closure does not take `self`
+fn f() {
+    let g = fn (self) {
+    };
+}
+
+== ATT-17: takes the name of a lint and a reason
+@allow("why", unused_item)
+fn f() {
+}
+
+== LEX-22: unterminated or malformed C string
+fn f() {
+    let x = c"abc;
+}
+
+== LEX-14: invalid escape in f-string
+fn f() effects [alloc, trap] {
+    let x: String = String.format(f"\q");
+}
+
+== LEX-17: a single '}' in an f-string must be written '}}'
+fn f() effects [alloc, trap] {
+    let x: String = String.format(f"a } b");
+}
+
+== TYP-30: `ref` is written twice
+fn f[ref ref T](x: T) {
+}
+
+== TYP-53: `ref` and `linear` belong to a parameter
+fn f[ref I: Iterator, ref I.Item: Copy](x: I) {
+}
+
+== TYP-53: this says either what the type implements
+fn f[ref I: Iterator, I.Item: Copy = u32](x: I) {
+}
+
+== SYN-7: a payload field's name must be a bare identifier
+enum E {
+    a(b.c: u32),
+}
+
+== CMP-7: no processor that this compiler knows has a feature `speed`
+@cfg(target_feature("speed"))
+fn f() {
+}
+
+== MOD-8: is imported twice
+use core.mem;
+use core.mem;
+
+fn f() {
+    let x = mem.size_of[u8]();
+}
+
+== TYP-36: `u8` does not implement `Allocator`, which `Vec` needs
+fn f(v: &Vec[u8, u8]) {
+}
+
+== TYP-36: `String` does not implement `Copy`, which `Small` needs
+struct Small[T: Copy] {
+    x: T,
+}
+
+struct Large {
+    s: Option[Small[String]],
+}
+
+== TYP-36: ? add the bound: `T: Ord`
+trait Sorted[T: Ord] {
+    fn first(&self) -> T;
+}
+
+fn f[T](s: &dyn Sorted[T]) {
+}
+
+== TYP-34: neither the type nor the trait of this impl mentions `T`
+trait Show {
+    fn show(&self);
+}
+
+struct Point {
+    x: u32,
+}
+
+impl[T] Show for Point {
+    fn show(&self) {
+    }
+}
+
+== MEM-3: `NAMES.0` is a `Vec[u8]`, which would be moved out of a static
+static NAMES: (Vec[u8], u32) = (Vec.new(), 1);
+const OTHER: Vec[u8] = NAMES.0;
+
+== TYP-2: `Tokens.Tokens` is not a type
+ref struct Tokens {
+}
+
+impl Tokens.Tokens {
+    fn next(&mut self) {
+    }
+}
+
+fn all() {
+    var tokens = Tokens();
+    let t = tokens.next();
+}
+
+== TYP-40: a `static T` cannot be called
+use core.num.Number;
+
+fn f[T: Number]() -> T {
+    return T.ZERO();
+}
+
+== MOD-7: `Point` is declared twice
+struct Point {
+    y: i32,
+    x: i32,
+}
+
+@derive(Clone)
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+== TYP-1: `Node` contains itself
+@layout(c)
+struct Node {
+    x: u32,
+    next: Node,
+}
+
+extern "c" {
+    fn go(a: Node) effects [];
+}
+
+const SIZE: usize = core.mem.size_of[Node]();
+
+== TYP-1: `Tree` contains itself
+struct Tree[T] {
+    more: Option[Tree[(T, T)]],
+}
+
+fn send[T: Send](x: &T) {
+}
+
+fn f(t: &Tree[u8]) {
+    send(t);
+}
+
+== TYP-2: `Tree` stands for itself here
+type Tree = Option[Box[Tree]];
+
+fn f(t: &Tree) {
+}
+
+== CMP-2: the value of `SIZE` depends on itself
+const SIZE: usize = MORE + 1;
+
+const MORE: usize = SIZE;
+
+fn f(x: &[u8; SIZE]) {
+}
+
+== TYP-33: `Shape` is a supertrait of itself
+trait Shape: Solid {
+}
+
+trait Solid: Shape {
+}
+
+== MOD-8: ? the library has this in `core.option`, `alloc.btree`, `alloc.deque`, `alloc.map`, `alloc.vec`; import the one that is meant
+fn f(i: &IntoIter) {
+}
+
+== MOD-8: ? numbers have this as a method: `a.sqrt()`
+fn f(x: f64) -> f64 {
+    return sqrt(x);
+}
+
+== MOD-8: ? declare it, or import it with `use`
+fn f() -> u32 {
+    return lines;
+}
+
+== TYP-3: `Args` is expected here
+use std.io;
+
+fn f(n: u32) effects [alloc, io, trap] {
+    io.println(n > 1 ? "many" : "one");
+    io.println(n > 1 ? f"{n}" : "one");
+    let s: String = String.format(n > 1 ? n : 0);
+    io.println(n > 1 ? "{n}" : "one");
+}
+
+== SYN-7: a variant's payload fields are all named or all positional
+enum P {
+    any,
+    rep(u32, how: char),
+}
+
+fn f(p: &P) -> u32 {
+    match p {
+        P.any => return 0,
+        P.rep(a, how) => return *a,
+    }
+}
+
+== SYN-15: ? an arm of a `match` that gives a value is one expression
+fn f(a: Option[u32]) -> u32 {
+    let x: u32 = match a {
+        Option.some(n) => {
+            let m: u32 = n + 1;
+            m * 2
+        }
+        Option.none => 0,
+    };
+    return x;
+}

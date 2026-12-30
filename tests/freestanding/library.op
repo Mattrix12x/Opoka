@@ -1,0 +1,62 @@
+//! What the library has beyond lists, on a machine without an operating system.
+
+use alloc.btree.BTreeMap;
+use alloc.codec.Decode;
+use alloc.codec.Encode;
+use alloc.encoding.hex;
+use board;
+use bump;
+use compress.gzip;
+use core.date.DateTime;
+use core.random.Random;
+use core.trap.TrapReport;
+use crypto.sha2;
+use json;
+use parse.Scanner;
+use unicode;
+
+@derive(Encode, Decode)
+struct Reading {
+    name: String,
+    values: Vec[f64],
+}
+
+@entry
+fn start() effects [alloc, io, trap] -> never {
+    let r: Reading = json.from_str("{\"name\": \"żaba\", \"values\": [1, 2.5]}") catch _ => trap(
+        "no reading",
+    );
+    line(json.to_string(&r).as_str());
+    line(unicode.to_uppercase(r.name.as_str()).as_str());
+    let packed: Vec[u8] = gzip.compress("ha ".repeat(300).as_bytes(), 6);
+    let back: Vec[u8] = gzip.decompress(packed.span()) catch _ => trap("it is damaged");
+    line(String.format(f"{packed.len() < 40} {back.len()}").as_str());
+    line(hex(sha2.sha256(b"abc")[0..8]).as_str());
+    line(
+        String.format(
+            f"{2.0.sqrt().sin().exp()} {DateTime.from_unix_seconds(1_000_000_000, 0)}",
+        ).as_str(),
+    );
+    var map: BTreeMap[u64, u32] = BTreeMap.new();
+    var random: Random = Random.new(3);
+    for i in 0_u32..100 {
+        map.insert(random.range(0..1000), i);
+    }
+    let first: Vec[u64] = map.keys().copied().take(3).collect();
+    line(String.format(f"{first}").as_str());
+    var s: Scanner = Scanner.new("12 x");
+    let n: u32 = s.number() catch _ => trap("it is a number");
+    s.end() catch e => trap(e.column == 4 and n == 12 ? "the end" : "wrong");
+    trap("there is more");
+}
+
+fn line(text: str) effects [io] {
+    board.write(text);
+    board.write("\n");
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    line(report.what);
+    board.leave(0);
+}

@@ -1,0 +1,182 @@
+//! A calculator for expressions such as `2 * (3 + 4)`: text, recursion, failures and allocation.
+
+use std.io;
+
+enum Node {
+    number(i64),
+    negate(Box[Node]),
+    binary(operator: char, left: Box[Node], right: Box[Node]),
+}
+
+@derive(Format, PartialEq)
+enum Problem {
+    unexpected(found: char, at: usize),
+    ends_too_soon,
+    too_large,
+    divides_by_zero,
+}
+
+ref struct Parser {
+    text: str,
+    at: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option[char] {
+        return self.text[self.at..self.text.len()].chars().next();
+    }
+
+    fn skip(&mut self) {
+        while self.peek() == Option.some(' ') {
+            self.at += 1;
+        }
+    }
+
+    fn sum(&mut self) fails Problem effects [alloc, trap] -> Node {
+        var left: Node = try self.product();
+        loop {
+            self.skip();
+            match self.peek() {
+                Option.some(c) if c == '+' or c == '-' => {
+                    self.at += 1;
+                    let right: Node = try self.product();
+                    left = Node.binary(operator: c, left: Box.new(left), right: Box.new(right));
+                }
+                _ => {
+                    return left;
+                }
+            }
+        }
+    }
+
+    fn product(&mut self) fails Problem effects [alloc, trap] -> Node {
+        var left: Node = try self.unary();
+        loop {
+            self.skip();
+            match self.peek() {
+                Option.some(c) if c == '*' or c == '/' => {
+                    self.at += 1;
+                    let right: Node = try self.unary();
+                    left = Node.binary(operator: c, left: Box.new(left), right: Box.new(right));
+                }
+                _ => {
+                    return left;
+                }
+            }
+        }
+    }
+
+    fn unary(&mut self) fails Problem effects [alloc, trap] -> Node {
+        self.skip();
+        let c: char = self.peek() orelse fail Problem.ends_too_soon;
+        match c {
+            '-' => {
+                self.at += 1;
+                return Node.negate(Box.new(try self.unary()));
+            }
+            '(' => {
+                self.at += 1;
+                let inner: Node = try self.sum();
+                self.skip();
+                let close: char = self.peek() orelse fail Problem.ends_too_soon;
+                if close != ')' {
+                    fail Problem.unexpected(found: close, at: self.at);
+                }
+                self.at += 1;
+                return inner;
+            }
+            '0'..='9' => {
+                return try self.number();
+            }
+            _ => {
+                fail Problem.unexpected(found: c, at: self.at);
+            }
+        }
+    }
+
+    fn number(&mut self) fails Problem -> Node {
+        var value: i64 = 0;
+        loop {
+            match self.peek() {
+                Option.some(c) if c >= '0' and c <= '9' => {
+                    let digit: i64 = i64.from(u32.from(c) - 48);
+                    value = value.checked_mul(10) orelse fail Problem.too_large;
+                    value = value.checked_add(digit) orelse fail Problem.too_large;
+                    self.at += 1;
+                }
+                _ => {
+                    return Node.number(value);
+                }
+            }
+        }
+    }
+}
+
+fn evaluate(n: &Node) fails Problem effects [alloc, trap] -> i64 {
+    match n {
+        Node.number(v) => {
+            return *v;
+        }
+        Node.negate(inner) => {
+            return (try evaluate(&**inner)).checked_neg() orelse fail Problem.too_large;
+        }
+        Node.binary(operator, left, right) => {
+            let a: i64 = try evaluate(&**left);
+            let b: i64 = try evaluate(&**right);
+            match *operator {
+                '+' => {
+                    return a.checked_add(b) orelse fail Problem.too_large;
+                }
+                '-' => {
+                    return a.checked_sub(b) orelse fail Problem.too_large;
+                }
+                '*' => {
+                    return a.checked_mul(b) orelse fail Problem.too_large;
+                }
+                _ => {
+                    return a.checked_div(b) orelse fail Problem.divides_by_zero;
+                }
+            }
+        }
+    }
+}
+
+fn calculate(text: str) fails Problem effects [alloc, trap] -> i64 {
+    var p: Parser = Parser(text: text, at: 0);
+    let n: Node = try p.sum();
+    p.skip();
+    match p.peek() {
+        Option.some(c) => {
+            fail Problem.unexpected(found: c, at: p.at);
+        }
+        Option.none => {
+        }
+    }
+    return try evaluate(&n);
+}
+
+fn main() effects [alloc, io, trap] {
+    let all: [static str; 9] = [
+        "1 + 2 * 3",
+        "2 * (3 + 4) - -5",
+        "100 / 7 / 2",
+        "((((42))))",
+        "9223372036854775807 + 1",
+        "1 / (2 - 2)",
+        "3 + * 4",
+        "(1 + 2",
+        "7 7",
+    ];
+    for t in all.span() {
+        let text: static str = *t;
+        let answer: Result[i64, Problem] = Result.catching(
+            fn [text] () fails Problem effects [alloc, trap] -> i64 {
+                return try calculate(text);
+            },
+        );
+        match answer {
+            Result.ok(v) => io.println(f"{text} = {v}"),
+            Result.err(e) => io.println(f"{text}: {e}"),
+        }
+    }
+}

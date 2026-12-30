@@ -1,0 +1,47 @@
+use alloc.vec.Vec;
+
+enum Op {
+    push(i64),
+    add,
+    multiply,
+    negate,
+    duplicate,
+}
+
+@derive(PartialEq, Format)
+enum RunError {
+    too_few(at: usize),
+    overflow(at: usize),
+    nothing_left,
+}
+
+fn run(program: Span[Op]) fails RunError effects [alloc, trap] -> i64 {
+    var stack: Vec[i64] = Vec.new();
+    for (i, op) in program.iter().enumerate() {
+        match op {
+            Op.push(n) => {
+                stack.push(*n);
+            }
+            Op.add => {
+                let b: i64 = stack.pop() orelse fail RunError.too_few(at: i);
+                let a: i64 = stack.pop() orelse fail RunError.too_few(at: i);
+                stack.push(a.checked_add(b) orelse fail RunError.overflow(at: i));
+            }
+            Op.multiply => {
+                let b: i64 = stack.pop() orelse fail RunError.too_few(at: i);
+                let a: i64 = stack.pop() orelse fail RunError.too_few(at: i);
+                stack.push(a.checked_mul(b) orelse fail RunError.overflow(at: i));
+            }
+            Op.negate => {
+                let a: i64 = stack.pop() orelse fail RunError.too_few(at: i);
+                stack.push(a.checked_neg() orelse fail RunError.overflow(at: i));
+            }
+            Op.duplicate => {
+                let a: i64 = stack.pop() orelse fail RunError.too_few(at: i);
+                stack.push(a);
+                stack.push(a);
+            }
+        }
+    }
+    return stack.pop() orelse fail RunError.nothing_left;
+}

@@ -1,0 +1,65 @@
+//! Three small loads: a sieve, a matrix product and a hash.
+
+use std.io;
+
+fn primes(limit: usize) effects [alloc, trap] -> usize {
+    var composite: Vec[bool] = Vec.new();
+    for _ in 0..limit {
+        composite.push(false);
+    }
+    var count: usize = 0;
+    for i in 2..limit {
+        if composite[i] {
+            continue;
+        }
+        count += 1;
+        var j: usize = i * i;
+        while j < limit {
+            composite[j] = true;
+            j += i;
+        }
+    }
+    return count;
+}
+
+fn product(n: usize) effects [alloc, trap] -> f64 {
+    var a: Vec[f64] = Vec.new();
+    var b: Vec[f64] = Vec.new();
+    var c: Vec[f64] = Vec.new();
+    for i in 0..n * n {
+        a.push(f64.round_from(i % 7));
+        b.push(f64.round_from(i % 5));
+        c.push(0.0);
+    }
+    for i in 0..n {
+        for k in 0..n {
+            let x: f64 = a[i * n + k];
+            for j in 0..n {
+                c[i * n + j] += x * b[k * n + j];
+            }
+        }
+    }
+    var sum: f64 = 0.0;
+    for x in c.span() {
+        sum += *x;
+    }
+    return sum;
+}
+
+fn hash(rounds: u32) -> u64 {
+    var h: u64 = 14695981039346656037;
+    for i in 0..rounds {
+        h = (h ^ u64.from(i & 255)).wrapping_mul(1099511628211);
+    }
+    return h;
+}
+
+fn main() effects [alloc, io, trap] {
+    io.println(f"{primes(LIMIT)} {product(SIZE)} {hash(ROUNDS)}");
+}
+
+const LIMIT: usize = 20000000;
+
+const SIZE: usize = 400;
+
+const ROUNDS: u32 = 200000000;

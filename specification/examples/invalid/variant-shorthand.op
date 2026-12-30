@@ -1,0 +1,12 @@
+// expect: hint: a variant is written with its type
+enum Color {
+    red,
+    green,
+}
+
+fn paint(c: Color) {
+}
+
+fn all() {
+    paint(.red);
+}

@@ -1,0 +1,38 @@
+fn hidden_say(text: str) effects [alloc, trap] -> alloc.string.String {
+    var out: alloc.string.String = alloc.string.String.new();
+    let all: alloc.vec.Vec[alloc.string.String] = colours(text) catch e {
+        match e {
+            ReadError.bad(line, why) => {
+                match why {
+                    NumberError.not_a_digit(c) => {
+                        return alloc.string.String.format(f"digit {line} {c}");
+                    }
+                    NumberError.too_large => {
+                        return alloc.string.String.format(f"large {line}");
+                    }
+                }
+            }
+            ReadError.not_three(line) => {
+                return alloc.string.String.format(f"three {line}");
+            }
+        }
+    };
+    for c in all.span() {
+        out.write(f"{c};");
+    }
+    return out;
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    assert(hidden_say("1 2 3\n255 0 7").as_str() == "#1,2,3;#255,0,7;");
+    assert(hidden_say("1 2 3\n1 x 3").as_str() == "digit 1 x");
+    assert(
+        hidden_say("1 256 3").as_str() == "large 0" and hidden_say("1 2 999").as_str() == "large 0",
+    );
+    assert(
+        hidden_say("1 2 3\n4 5\n6 7 8").as_str() == "three 1" and hidden_say(
+            "1 2 3 4",
+        ).as_str() == "three 0",
+    );
+}

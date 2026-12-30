@@ -1,0 +1,76 @@
+//! Hashing, consistent with equality.
+
+use core.mem.load_u32;
+use core.mem.load_u64;
+use core.ptr.Ptr;
+
+/// What can be a key. Equal values have equal hashes, and `@derive(Hash)` does that for structs and enums.
+pub trait Hash {
+    fn hash[H: Hasher](&self, state: &mut H);
+}
+
+/// Something that collects what a value consists of.
+pub trait Hasher {
+    fn write_u64(&mut self, value: u64) effects [];
+    fn finish(&self) effects [] -> u64;
+
+    /// Bytes and their number.
+    fn write_bytes(&mut self, bytes: Span[u8]) effects [] {
+        let count: usize = bytes.len();
+        let p: Ptr[u8] = bytes.ptr();
+        self.write_u64(u64.from(count));
+        unsafe("every place is before the end, because the last words are counted from there") {
+            if count >= 8 {
+                var i: usize = 0;
+                let last: usize = count.wrapping_sub(8);
+                while i < last {
+                    self.write_u64(load_u64(p.add(i)));
+                    i = i.wrapping_add(8);
+                }
+                self.write_u64(load_u64(p.add(last)));
+            } else if count >= 4 {
+                let (a, b) = (load_u32(p), load_u32(p.add(count.wrapping_sub(4))));
+                self.write_u64(u64.from(a).wrapping_shl(32) | u64.from(b));
+            } else if count > 0 {
+                // The first, the middle and the last of one to three
+                let (a, b) = (p.read(), p.add(count / 2).read());
+                let c: u8 = p.add(count.wrapping_sub(1)).read();
+                self.write_u64(
+                    u64.from(a).wrapping_shl(16) | u64.from(b).wrapping_shl(8) | u64.from(c),
+                );
+            }
+        }
+    }
+}
+
+/// Multiplies each 64-bit word into a state of 64 bits, and folds the 128 bits of the product. It is fast. Someone who
+/// knows the seed can find values with equal hashes.
+pub struct WordHasher {
+    state: u64,
+}
+
+impl WordHasher {
+    pub fn new() effects [] -> WordHasher {
+        return WordHasher.with_seed(0);
+    }
+
+    pub fn with_seed(seed: u64) effects [] -> WordHasher {
+        return WordHasher(state: seed ^ 0x2d35_8dcc_aa6c_78a5);
+    }
+}
+
+impl Hasher for WordHasher {
+    fn write_u64(&mut self, value: u64) effects [] {
+        self.state = folded(self.state ^ value, 0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn finish(&self) effects [] -> u64 {
+        return folded(self.state, 0xe703_7ed1_a0b4_28db);
+    }
+}
+
+/// The upper and the lower half of a product, put together.
+fn folded(a: u64, b: u64) effects [] -> u64 {
+    let product: u128 = u128.from(a).wrapping_mul(u128.from(b));
+    return u64.truncate(product) ^ u64.truncate(product.wrapping_shr(64));
+}

@@ -1,0 +1,56 @@
+//! A hash table with open addressing: three million keys, looked up and counted.
+
+use std.io;
+
+@derive(Copy, Clone)
+struct Entry {
+    key: u64,
+    count: u64,
+}
+
+struct Table {
+    entries: Vec[Entry],
+    mask: usize,
+}
+
+impl Table {
+    fn new(bits: u32) effects [alloc, trap] -> Table {
+        var entries: Vec[Entry] = Vec.new();
+        for _ in 0_usize..(1_usize << usize.from(bits)) {
+            entries.push(Entry(key: 0, count: 0));
+        }
+        return Table(entries: entries, mask: (1_usize << usize.from(bits)) - 1);
+    }
+
+    fn add(&mut self, key: u64) {
+        var i: usize = usize.truncate(key.wrapping_mul(0x9e3779b97f4a7c15) >> 40) & self.mask;
+        loop {
+            let e: Entry = self.entries[i];
+            if e.count == 0 or e.key == key {
+                self.entries[i] = Entry(key: key, count: e.count + 1);
+                return;
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    var t: Table = Table.new(20);
+    var x: u64 = 88172645463325252;
+    for _ in 0..20000000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        t.add(x % 500000);
+    }
+    var used: u64 = 0;
+    var most: u64 = 0;
+    for e in t.entries.span() {
+        if e.count > 0 {
+            used += 1;
+            most = most.max(e.count);
+        }
+    }
+    io.println(f"{used} {most}");
+}

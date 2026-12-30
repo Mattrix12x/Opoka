@@ -1,0 +1,8 @@
+// expect: hint: `for` iterates over a range or a collection
+fn total(n: u32) -> u32 {
+    var sum: u32 = 0;
+    for (i = 0; i < n; i += 1) {
+        sum += i;
+    }
+    return sum;
+}

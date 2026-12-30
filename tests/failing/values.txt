@@ -1,0 +1,54 @@
+test values.structs ... FAILED
+  trap: assertion failed
+    at values:39:5
+    left:  Outer(name: "a\"b", v: [Inner(t: (1, 0.5), e: Option.some(1)), Inner(t: (2, 1.0), e: Option.none)], shape: Shape.box(a: -1, b: 'x'), a: [1, 2, 3])
+    right: Outer(name: "a\"b", v: [Inner(t: (1, 0.5), e: Option.some(-1)), Inner(t: (2, 1.0), e: Option.none)], shape: Shape.box(a: -1, b: 'x'), a: [1, 2, 3])
+test values.enums ... FAILED
+  trap: assertion failed
+    at values:45:5
+    left:  Option.some(Shape.line(3, true))
+    right: Option.some(Shape.dot)
+test values.lists ... FAILED
+  trap: assertion failed
+    at values:51:5
+    left:  [281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 281474976710655, 2814749767…
+    right: [1]
+test values.views ... FAILED
+  trap: assertion failed
+    at values:56:5
+    left:  ["x", "y"]
+    right: ["x"]
+test values.tuples ... FAILED
+  trap: assertion failed
+    at values:62:5
+    left:  (1, (0.1, false), "é\n")
+    right: (1, (0.2, true), "")
+test values.singles ... FAILED
+  trap: assertion failed
+    at values:67:5
+    left:  (1,)
+    right: (2,)
+test values.results ... FAILED
+  trap: assertion failed
+    at values:73:5
+    left:  Result.err(false)
+    right: Result.ok(8)
+test values.pointers ... FAILED
+  trap: assertion failed
+    at values:79:5
+    left:  0x0
+    right: 0x40
+test values.characters ... FAILED
+  trap: assertion failed
+    at values:84:5
+    left:  'a'
+    right: '\''
+test values.borrows ... FAILED
+  trap: assertion failed
+    at values:91:5
+    left:  -5
+    right: 6
+test values.nothing ... FAILED
+  trap: assertion failed
+    at values:96:5
+0 passed, 11 failed

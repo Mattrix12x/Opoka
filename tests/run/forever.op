@@ -1,0 +1,242 @@
+//! Data that is there for ever, and what a larger program found: closures that need not say `static`, lookups with plain
+//! texts, patterns that are lists of characters, and handlers that never return.
+//! run: opc test forever.op
+
+use alloc.btree.BTreeSet;
+use alloc.map.HashMap;
+
+struct Feature {
+    name: static str,
+    implies: static Span[static str],
+}
+
+static BOTH: [static str; 2] = ["a", "b"];
+
+static ALL: [Feature; 3] = [
+    Feature(name: "x", implies: BOTH.span()),
+    Feature(name: "y", implies: BOTH.span()[1..2]),
+    Feature(name: "z", implies: [].span()),
+];
+
+static VIEW: static Span[Feature] = ALL.span();
+
+ref struct Two {
+    a: &Feature,
+    b: str,
+}
+
+fn two() -> static Two {
+    return Two(a: &ALL[0], b: ALL[1].name);
+}
+
+fn found(name: str) -> Option[static &Feature] {
+    return VIEW.iter().find(fn [name] (f: & &Feature) -> bool {
+        return f.name == name;
+    });
+}
+
+@test
+fn views_of_static_data_are_static() effects [alloc, trap] {
+    assert(two().a.implies.len() == 2);
+    assert(two().b == "y");
+    let names: Vec[static str] = ALL.span().iter().map(fn (f: &Feature) -> static str {
+        return f.name;
+    }).collect();
+    assert(names.join("-").as_str() == "x-y-z");
+}
+
+@test
+fn a_closure_need_not_say_static() effects [alloc, trap] {
+    let want: String = String.from("b");
+    let word: static str = BOTH.span().iter().copied().find(fn [&want] (w: &str) -> bool {
+        return *w == want.as_str();
+    }) orelse "none";
+    assert(word == "b");
+    assert((found("z") orelse trap("it is there")).implies.is_empty());
+    assert(found("w").is_none());
+}
+
+@test
+fn plain_texts_find_static_keys() effects [alloc, trap] {
+    var set: BTreeSet[static str] = BTreeSet.new();
+    set.insert("x");
+    var map: HashMap[static str, u32] = HashMap.new();
+    map.insert("x", 3);
+    let owned: String = String.from("x");
+    let key: str = owned.as_str();
+    assert(set.contains(key) and set.contains(&owned) and not set.contains("y"));
+    assert((map.get(key).copied() orelse 0) == 3);
+    assert(map.contains_key(&owned) and not map.contains_key("y"));
+}
+
+fn part(all: bool, list: &Vec[u32]) -> Result[Span[u32], ()] in list {
+    if all {
+        return Result.ok(list.span());
+    }
+    return Result.ok([].span());
+}
+
+fn nothing() -> static Span[u32] {
+    return [].span();
+}
+
+@test
+fn a_view_of_nothing_borrows_nothing() effects [alloc, trap] {
+    let list: Vec[u32] = Vec.from([1, 2]);
+    var n: usize = nothing().len();
+    for all in [false, true] {
+        n += (part(all, &list).get() catch _ => trap("it cannot fail")).len();
+    }
+    assert(n == 2);
+}
+
+@test
+fn a_list_of_characters_is_a_pattern() effects [alloc, trap] {
+    let text: str = "[a](b)c";
+    assert(text.find(['(', ')']) == Option.some(3));
+    assert(text.rfind(['(', ')']) == Option.some(5));
+    assert(text.strip_prefix(['(', '[']) == Option.some("a](b)c"));
+    let ends: [char; 2] = ['b', 'c'];
+    assert(text.strip_suffix(ends.span()) == Option.some("[a](b)"));
+    assert(text.split(['(', ')']).count() == 3);
+    assert(text.find(['x', 'y']).is_none());
+}
+
+struct Big {
+    a: [u64; 5],
+}
+
+fn stop(why: static str) -> never {
+    trap(why);
+}
+
+fn big(n: u32) -> Option[Big] {
+    return n > 2 ? Option.some(Big(a: [7; 5])) : Option.none;
+}
+
+fn text(n: u32) fails String effects [alloc, trap] -> String {
+    if n == 0 {
+        fail String.from("no");
+    }
+    return String.from("yes");
+}
+
+@test
+fn what_never_returns_can_stand_for_any_value() effects [alloc, trap] {
+    let b: Big = big(3) orelse stop("no big one");
+    let s: String = text(1) catch _ => stop("no text");
+    assert(b.a[4] == 7 and s.as_str() == "yes");
+}
+
+struct Node { name: static str, kids: static Span[Node], n: u32 }
+static LEAVES: [Node; 2] = [Node(name: "a", kids: [].span(), n: 1), Node(name: "b", kids: [].span(), n: 2)];
+static ROOT: Node = Node(name: "root", kids: LEAVES.span(), n: 0);
+
+struct Keeps { all: Vec[static &Node], by: HashMap[static str, static &Node] }
+
+fn list(n: &Node) -> Span[Node] in n { return n.kids; }
+
+fn keep(n: static &Node) effects [alloc, trap] -> Keeps {
+    var all: Vec[static &Node] = Vec.new();
+    var by: HashMap[static str, static &Node] = HashMap.new();
+    all.push(n);
+    for x in list(n) {
+        all.push(x);
+        by.insert(x.name, x);
+    }
+    for (i, x) in list(n).iter().enumerate() {
+        if i == 0 { all.push(x); }
+    }
+    let kids = list(n);
+    let one = kids.iter().find(fn (x: & &Node) -> bool { return x.n == 2; }) orelse n;
+    all.push(one);
+    let some = list(n).iter().filter(fn (x: & &Node) -> bool { return x.n == 1; }).collect[Vec[&Node]]();
+    all.push(some[0]);
+    let more: Vec[static &Node] = n.kids.iter().filter(fn (x: & &Node) -> bool { return x.n == 1; }).collect();
+    all.extend(more);
+    match kids.first() {
+        Option.some(f) => all.push(f),
+        Option.none => {}
+    }
+    return Keeps(all: all, by: by);
+}
+
+fn plain(v: Vec[str]) -> usize { return v.len(); }
+
+@test
+fn borrows_of_static_data_can_be_kept_in_lists() effects [alloc, trap] {
+    let k: Keeps = keep(&ROOT);
+    var names: String = String.new();
+    for x in &k.all {
+        names.push_str(x.name);
+        names.push_str(" ");
+    }
+    assert(names.as_str() == "root a b a b a a a " and k.by.len() == 2);
+    let v: Vec[static str] = Vec.from(["x", "y"]);
+    let o: Option[str] = v.first().copied();
+    assert(plain(v) == 2 and o == Option.some("x"));
+}
+
+static WORDS: [static str; 2] = ["a", "b"];
+static LINES: static str = "a\nbb \n\nc";
+
+fn no_items[ref T](x: static Span[T]) -> usize {
+    let none: static Span[T] = [].span();
+    return none.len() + x.len();
+}
+
+@test
+fn iterators_over_static_text_take_any_closure() effects [alloc, trap] {
+    let v: Vec[String] = LINES.lines().take_while(fn (l: &str) -> bool { return not l.is_empty(); }).map(fn (l: str) effects [alloc, trap] -> String { return String.from(l); }).collect();
+    let n: usize = LINES.lines().map(fn (l: str) -> str { return l[0..l.len()].trim(); }).take_while(fn (l: &str) -> bool { return not l.is_empty(); }).count();
+    assert(v.len() == 2 and n == 2 and no_items[u8]([].span()) == 0);
+}
+
+fn same(s: str, v: &Vec[static str], w: str) -> bool {
+    let first: bool = s.split(' ').next() == Option.some(w);
+    let known: bool = WORDS.first() == Option.some(&w);
+    let last: bool = v.last() == Option.some(&"(");
+    let one: Option[str] = known ? WORDS.first().copied() : Option.some(w);
+    return first and known and last and one == Option.some(w);
+}
+
+@derive(PartialEq, Clone)
+struct Named {
+    names: Vec[static str],
+}
+
+@test
+fn what_is_static_is_compared_with_what_is_not() effects [alloc, trap] {
+    let few = ["program"];
+    let own: String = String.from("x");
+    let args: [str; 1] = [own.as_str()];
+    let n: usize = few.iter().chain(args.iter()).map(fn (a: &str) -> usize { return a.len(); }).sum();
+    assert(n == 8);
+    assert(same("a b", &Vec.from(["("]), "a"));
+    let a: Named = Named(names: Vec.from(["a"]));
+    assert(a == a.clone());
+}
+
+@test
+fn pairs_with_borrows_come_apart() effects [alloc, trap] {
+    let a: [u32; 3] = [3, 4, 5];
+    let (n, v): (Vec[usize], Vec[&u32]) = a.iter().enumerate().unzip();
+    assert(n.len() == 3 and *v[1] == 4);
+}
+
+struct Numbers {
+    name: static str,
+    list: static Span[u64],
+}
+
+static NUMBERS: [Numbers; 2] = [
+    Numbers(name: "x", list: [].span()),
+    Numbers(name: "abc", list: [].span()),
+];
+
+@test
+fn a_view_of_nothing_is_aligned() {
+    for n in NUMBERS.span() {
+        assert(n.list.ptr().addr() % 8 == 0 and n.list.len() == 0);
+    }
+}

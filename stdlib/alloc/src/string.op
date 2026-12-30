@@ -1,0 +1,394 @@
+//! `String`: text that owns its bytes.
+
+use alloc.vec.Vec;
+use core.fmt.Args;
+use core.fmt.Formatter;
+use core.fmt.format_str;
+use core.hash.Hasher;
+use core.iter.FromIterator;
+use core.ops.IndexRange;
+use core.ptr.PtrMut;
+use core.range.Range;
+use core.str.Pattern;
+
+/// Text on the heap, which can grow. Its bytes are always UTF-8.
+@derive(Clone, Default, PartialEq, Eq)
+pub struct String {
+    bytes: Vec[u8],
+}
+
+impl String {
+    pub fn new() effects [] -> String {
+        return String(bytes: Vec.new());
+    }
+
+    pub fn from(text: str) effects [alloc, trap] -> String {
+        var s: String = String.new();
+        s.push_str(text);
+        return s;
+    }
+
+    /// An empty text with space for `count` bytes.
+    pub fn with_capacity(count: usize) effects [alloc, trap] -> String {
+        return String(bytes: Vec.with_capacity(count));
+    }
+
+    /// The text that some bytes hold, or `none` if they are not UTF-8.
+    pub fn from_utf8(bytes: Vec[u8]) effects [] -> Option[String] {
+        return str.from_utf8(bytes.span()).is_some() ? Option.some(
+            String(bytes: bytes),
+        ) : Option.none;
+    }
+
+    /// The text that some bytes hold, with `\u{fffd}` in the place of each byte that belongs to no character.
+    pub fn from_utf8_lossy(bytes: Span[u8]) effects [alloc, trap] -> String {
+        var out: String = String.with_capacity(bytes.len());
+        var rest: core.str.Decoder = core.str.Decoder.new(bytes);
+        while not rest.is_done() {
+            out.push(rest.decode() orelse rest.skip());
+        }
+        return out;
+    }
+
+    /// The text of an f-string.
+    pub fn format[effect E](args: Args[E]) effects [alloc, trap, E] -> String {
+        var s: String = String.new();
+        s.write(args);
+        return s;
+    }
+
+    /// Adds the text of an f-string.
+    pub fn write[effect E](&mut self, args: Args[E]) effects [alloc, trap, E] {
+        self.bytes.write(args);
+    }
+
+    pub fn push(&mut self, c: char) effects [alloc, trap] {
+        let bytes: [u8; 4] = c.encode_utf8();
+        self.bytes.extend_from_span(bytes.span()[0..c.len_utf8()]);
+    }
+
+    pub fn push_str(&mut self, text: str) effects [alloc, trap] {
+        self.bytes.extend_from_span(text.as_bytes());
+    }
+
+    /// Puts a character before the byte at `i`.
+    pub fn insert(&mut self, i: usize, c: char) effects [alloc, trap] {
+        let bytes: [u8; 4] = c.encode_utf8();
+        assert(self.as_str().is_char_boundary(i));
+        self.insert_bytes(i, bytes.span()[0..c.len_utf8()]);
+    }
+
+    /// Puts a text before the byte at `i`.
+    pub fn insert_str(&mut self, i: usize, text: str) effects [alloc, trap] {
+        assert(self.as_str().is_char_boundary(i));
+        self.insert_bytes(i, text.as_bytes());
+    }
+
+    fn insert_bytes(&mut self, i: usize, bytes: Span[u8]) effects [alloc, trap] {
+        self.bytes.extend_from_span(bytes);
+        self.bytes.span_mut().split_at_mut(i).1.rotate_right(bytes.len());
+    }
+
+    /// Takes out the character that starts at the byte `i`.
+    @discardable
+    pub fn remove(&mut self, i: usize) -> char {
+        let c: char = self.as_str()[i..self.len()].chars().next() orelse trap(
+            "no character starts here",
+        );
+        for _ in 0..c.len_utf8() {
+            self.bytes.remove(i);
+        }
+        return c;
+    }
+
+    /// Removes everything from the byte at `count` on.
+    pub fn truncate(&mut self, count: usize) {
+        if count < self.len() {
+            assert(self.as_str().is_char_boundary(count));
+            self.bytes.truncate(count);
+        }
+    }
+
+    pub fn reserve(&mut self, more: usize) effects [alloc, trap] {
+        self.bytes.reserve(more);
+    }
+
+    /// The bytes themselves.
+    pub fn into_bytes(self) effects [] -> Vec[u8] {
+        return self.bytes;
+    }
+
+    /// Takes the last character.
+    @discardable
+    pub fn pop(&mut self) -> Option[char] {
+        var start: usize = self.bytes.len();
+        while start > 0 {
+            start -= 1;
+            if (self.bytes[start] & 0xc0) != 0x80 {
+                break;
+            }
+        }
+        let last: Option[char] = self.as_str()[start..self.len()].chars().next();
+        self.bytes.truncate(start);
+        return last;
+    }
+
+    /// The length in bytes.
+    pub fn len(&self) effects [] -> usize {
+        return self.bytes.len();
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.bytes.is_empty();
+    }
+
+    pub fn clear(&mut self) effects [] {
+        self.bytes.clear();
+    }
+
+    /// A view of the text.
+    pub fn as_str(&self) effects [] -> str in self {
+        unsafe("only valid UTF-8 is ever added") {
+            return str.from_utf8_unchecked(self.bytes.span());
+        }
+    }
+
+    /// The bytes of the text.
+    pub fn as_bytes(&self) effects [] -> Span[u8] in self {
+        return self.as_str().as_bytes();
+    }
+}
+
+fn put(sink: PtrMut[u8], bytes: Span[u8]) effects [alloc, trap] {
+    unsafe("`write` made the pointer from an exclusive borrow, which nothing uses meanwhile") {
+        let v: &mut Vec[u8] = sink.cast[Vec[u8]]().to_mut();
+        v.extend_from_span(bytes);
+    }
+}
+
+impl Format for String {
+    fn format(&self, out: &mut Formatter) {
+        format_str(out, self.as_str());
+    }
+}
+
+impl Hash for String {
+    /// The hash of the text, which a `str` with the same text has too.
+    fn hash[H: Hasher](&self, state: &mut H) {
+        state.write_bytes(self.as_bytes());
+    }
+}
+
+impl PartialOrd for String {
+    fn partial_cmp(&self, other: &String) -> Option[core.cmp.Ordering] {
+        return self.as_str().partial_cmp(&other.as_str());
+    }
+}
+
+impl Ord for String {
+    fn cmp(&self, other: &String) -> core.cmp.Ordering {
+        return self.as_str().cmp(&other.as_str());
+    }
+}
+
+impl IndexRange for String {
+    type View = str;
+
+    fn range(&self, r: Range[usize]) -> str in self {
+        return self.as_str()[r];
+    }
+}
+
+impl Pattern for &String {
+    fn first(&mut self, text: str) -> Option[(usize, usize)] {
+        var s: str = self.as_str();
+        return s.first(text);
+    }
+
+    fn last(&mut self, text: str) -> Option[(usize, usize)] {
+        var s: str = self.as_str();
+        return s.last(text);
+    }
+
+    fn at_start(&mut self, text: str) -> Option[usize] {
+        var s: str = self.as_str();
+        return s.at_start(text);
+    }
+
+    fn at_end(&mut self, text: str) -> Option[usize] {
+        var s: str = self.as_str();
+        return s.at_end(text);
+    }
+}
+
+impl FromIterator[char] for String {
+    fn from_iter[ref I: Iterator, I.Item = char](source: I) effects [alloc, trap, I] -> String {
+        var out: String = String.with_capacity(source.at_least());
+        var rest: I = source;
+        for c in &mut rest {
+            out.push(c);
+        }
+        return out;
+    }
+}
+
+impl FromIterator[str] for String {
+    fn from_iter[ref I: Iterator, I.Item = str](source: I) effects [alloc, trap, I] -> String {
+        var out: String = String.new();
+        var rest: I = source;
+        for part in &mut rest {
+            out.push_str(part);
+        }
+        return out;
+    }
+}
+
+impl FromIterator[&char] for String {
+    fn from_iter[ref I: Iterator, I.Item = &char](source: I) effects [alloc, trap, I] -> String {
+        var out: String = String.new();
+        var rest: I = source;
+        for c in &mut rest {
+            out.push(*c);
+        }
+        return out;
+    }
+}
+
+impl FromIterator[&String] for String {
+    fn from_iter[ref I: Iterator, I.Item = &String](source: I) effects [alloc, trap, I] -> String {
+        var out: String = String.new();
+        var rest: I = source;
+        for part in &mut rest {
+            out.push_str(part.as_str());
+        }
+        return out;
+    }
+}
+
+impl FromIterator[String] for String {
+    fn from_iter[ref I: Iterator, I.Item = String](source: I) effects [alloc, trap, I] -> String {
+        var out: String = String.new();
+        var rest: I = source;
+        for part in &mut rest {
+            out.push_str(part.as_str());
+        }
+        return out;
+    }
+}
+
+impl str {
+    /// The text with every place where `from` occurs replaced by `to`.
+    pub fn replace[ref P: Pattern](self, from: P, to: str) effects [alloc, trap, P] -> String {
+        var out: String = String.with_capacity(self.len());
+        var rest: str = self;
+        var p: P = from;
+        loop {
+            let (start, end) = p.first(rest) orelse break;
+            if start == end {
+                trap("an empty text cannot be replaced");
+            }
+            out.push_str(rest[0..start]);
+            out.push_str(to);
+            rest = rest[end..rest.len()];
+        }
+        out.push_str(rest);
+        return out;
+    }
+
+    /// The text `count` times.
+    pub fn repeat(self, count: usize) effects [alloc, trap] -> String {
+        var out: String = String.with_capacity(self.len() * count);
+        for _ in 0..(self.is_empty() ? 0 : count) {
+            out.push_str(self);
+        }
+        return out;
+    }
+
+    /// The text with the letters from `a` to `z` in upper case.
+    pub fn to_ascii_uppercase(self) effects [alloc, trap] -> String {
+        return self.chars().map(fn (c: char) -> char {
+            return c.to_ascii_uppercase();
+        }).collect();
+    }
+
+    /// The text with the letters from `A` to `Z` in lower case.
+    pub fn to_ascii_lowercase(self) effects [alloc, trap] -> String {
+        return self.chars().map(fn (c: char) -> char {
+            return c.to_ascii_lowercase();
+        }).collect();
+    }
+}
+
+impl Span[str] {
+    /// The texts one after the other, with `separator` between them.
+    pub fn join(self, separator: str) effects [alloc, trap] -> String {
+        var out: String = String.new();
+        for (i, part) in self.iter().enumerate() {
+            if i > 0 {
+                out.push_str(separator);
+            }
+            out.push_str(*part);
+        }
+        return out;
+    }
+}
+
+impl Span[static str] {
+    /// The texts one after the other, with `separator` between them.
+    pub fn join(self, separator: str) effects [alloc, trap] -> String {
+        var out: String = String.new();
+        for (i, part) in self.iter().enumerate() {
+            if i > 0 {
+                out.push_str(separator);
+            }
+            out.push_str(*part);
+        }
+        return out;
+    }
+}
+
+impl Span[&String] {
+    /// The texts one after the other, with `separator` between them.
+    pub fn join(self, separator: str) effects [alloc, trap] -> String {
+        var out: String = String.new();
+        for (i, part) in self.iter().enumerate() {
+            if i > 0 {
+                out.push_str(separator);
+            }
+            out.push_str(part.as_str());
+        }
+        return out;
+    }
+}
+
+impl Span[String] {
+    /// The texts one after the other, with `separator` between them.
+    pub fn join(self, separator: str) effects [alloc, trap] -> String {
+        var out: String = String.new();
+        for (i, part) in self.iter().enumerate() {
+            if i > 0 {
+                out.push_str(separator);
+            }
+            out.push_str(part.as_str());
+        }
+        return out;
+    }
+}
+
+impl core.iter.Extend[char] for String {
+    fn with_one(self, value: char) effects [alloc, trap] -> String {
+        var out: String = self;
+        out.push(value);
+        return out;
+    }
+}
+
+impl Vec[u8] {
+    /// Adds the text of an f-string, in UTF-8.
+    pub fn write[effect E](&mut self, args: Args[E]) effects [alloc, trap, E] {
+        unsafe("`put` is given the list that it expects, and this function declares its effects") {
+            var out: Formatter = Formatter.new(PtrMut.from(self).cast[u8](), put);
+            args.write_to(&mut out);
+        }
+    }
+}

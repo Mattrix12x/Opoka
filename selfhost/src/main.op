@@ -1,0 +1,269 @@
+//! The Opoka compiler, written in Opoka.
+
+use alloc.btree.BTreeMap;
+use alloc.btree.BTreeSet;
+use alloc.rc.Rc;
+use opc.codegen_llvm;
+use opc.diag;
+use opc.interp;
+use opc.lir;
+use opc.lower;
+use opc.mir;
+use opc.opt;
+use opc.query;
+use opc.syntax;
+use opc.target;
+use opc.tree;
+use opc.types;
+use core.cell.RefCell;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.env;
+use std.fs;
+use std.io;
+use std.process;
+
+fn fail_with(why: str) effects [io] -> never {
+    io.eprintln(why);
+    process.exit(1);
+}
+
+/// Reads LIR, verifies it and shows it again.
+fn show_lir(path: str) effects [alloc, io, trap] {
+    let text: String = fs.read_to_string(path) catch _ => fail_with("cannot read the file");
+    match lir.parse(text.as_str()) {
+        Result.ok(m) => {
+            for problem in lir.verify(&m) {
+                io.println(problem.shown());
+            }
+            io.print(m.shown());
+        }
+        Result.err(e) => io.println(e.shown()),
+    }
+}
+
+/// Reads a module and shows its tree, what is wrong with it, and its canonical form.
+fn show_syntax(path: str) effects [alloc, io, trap] {
+    let text: String = fs.read_to_string(path) catch _ => fail_with("cannot read the file");
+    let checked: syntax.Checked = syntax.check_check("module", text.as_str());
+    match tree.json_encode(&checked.tree) {
+        Result.ok(json) => io.println(json),
+        Result.err(e) => io.println(e),
+    }
+    let lines: diag.DiagLines = diag.DiagLines.new(text.as_str());
+    for d in &checked.diagnostics {
+        io.println(diag.human(d, path, &lines));
+        for fix in &d.fixes {
+            io.println(fix.apply(text.as_str()));
+        }
+    }
+    if checked.diagnostics.is_empty() {
+        io.println(syntax.print(&checked.tree));
+    }
+}
+
+/// A program: its modules, sorted by their names, and what is known about its package.
+struct Program {
+    modules: BTreeMap[String, String],
+    inputs: BTreeMap[String, target.File],
+    package: Option[String],
+}
+
+/// The files of a package that its manifest lets it embed: whatever stands in quotes below `inputs = [`.
+fn inputs_of(directory: str, manifest: str) effects [alloc, io, trap] -> BTreeMap[String, target.File] {
+    var out: BTreeMap[String, target.File] = BTreeMap.new();
+    var inside: bool = false;
+    for line in manifest.lines() {
+        if line.starts_with("inputs = [") {
+            inside = true;
+        } else if line.starts_with("]") {
+            inside = false;
+        } else if inside {
+            let path: str = line.trim().split('"').nth(1) orelse continue;
+            let bytes: Vec[u8] = fs.read(String.format(f"{directory}/{path}").as_str()) catch _ => fail_with("cannot read an input");
+            out.insert(String.from(path), target.File(hash: String.new(), bytes: Rc.new(bytes)));
+        }
+    }
+    return out;
+}
+
+/// `NAME=FILE` is a module, and `--package NAME DIRECTORY` all modules of a package.
+fn program_of(args: Span[String]) effects [alloc, io, trap] -> Program {
+    var out: Program = Program(modules: BTreeMap.new(), inputs: BTreeMap.new(), package: Option.none);
+    var i: usize = 0;
+    while i < args.len() {
+        if args[i].as_str() == "--package" and i + 2 < args.len() {
+            let (name, directory): (str, str) = (args[i + 1].as_str(), args[i + 2].as_str());
+            let manifest: String = fs.read_to_string(String.format(f"{directory}/opoka.toml").as_str()) catch _ => fail_with("cannot read the manifest");
+            out.inputs = inputs_of(directory, manifest.as_str());
+            out.package = Option.some(String.from(name));
+            for e in fs.read_dir(String.format(f"{directory}/src").as_str()) catch _ => fail_with("cannot read the directory") {
+                let file: String = e.name.clone();
+                match file.strip_suffix(".op") {
+                    Option.some(stem) => {
+                        // The first module of a package has the name of the package.
+                        let module: String = stem == "main" ? String.from(name) : String.format(f"{name}.{stem}");
+                        out.modules.insert(module, directory == "." ? String.format(f"src/{file}") : String.format(f"{directory}/src/{file}"));
+                    }
+                    Option.none => {}
+                }
+            }
+            i += 3;
+        } else {
+            let (name, file): (str, str) = args[i].split_once('=') orelse fail_with("a module is given as NAME=FILE");
+            out.modules.insert(String.from(name), String.from(file));
+            i += 1;
+        }
+    }
+    return out;
+}
+
+/// Reads the modules of a program. Their texts and trees stay for ever. What is wrong with each comes in the same order.
+fn read_all(p: &Program) effects [alloc, io, trap] -> (static Span[types.Input], Vec[Vec[diag.Diagnostic]]) {
+    var all: Vec[static types.Input] = Vec.new();
+    var wrong: Vec[Vec[diag.Diagnostic]] = Vec.new();
+    for (name, path) in &p.modules {
+        let text: static str = text_for_ever(fs.read_to_string(path.as_str()) catch _ => fail_with("cannot read a module"));
+        let checked: syntax.Checked = syntax.check_check(name.as_str(), text);
+        all.push(types.Input(path: text_for_ever(name.clone()), text: text, tree: tree.kept(&checked.tree)));
+        wrong.push(checked.diagnostics);
+    }
+    let kept: static &Vec[static types.Input] = Box.new(all).leak();
+    return (kept.span(), wrong);
+}
+
+/// Shows what is wrong. Returns how much that is.
+fn show_problems(p: &Program, x: &types.Input, list: &Vec[diag.Diagnostic]) effects [alloc, io, trap] -> usize {
+    let lines: diag.DiagLines = diag.DiagLines.new(x.text);
+    for d in list {
+        io.eprintln(diag.human(d, (p.modules.get(x.path) orelse trap("it was read")).as_str(), &lines));
+    }
+    return list.len();
+}
+
+fn text_for_ever(text: String) effects [alloc, trap] -> static str {
+    let kept: static &String = Box.new(text).leak();
+    return kept.as_str();
+}
+
+fn emit(args: Span[String]) effects [alloc, io, trap] {
+    var graphs: bool = false;
+    var llvm: bool = false;
+    var optimised: bool = false;
+    var only_check: bool = false;
+    var tests: bool = false;
+    var machine: static &target.Target = target.Target.host();
+    var i: usize = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--mir" => { graphs = true; }
+            "--llvm" => { llvm = true; }
+            "-O" => { optimised = true; }
+            "--check" => { only_check = true; }
+            "--tests" => { tests = true; }
+            "--target" => {
+                i += 1;
+                machine = target.Target.named(args[i].as_str()) orelse fail_with("no such target");
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    let p: Program = program_of(args[i..args.len()]);
+    let (inputs, first) = read_all(&p);
+    var build: target.Build = target.Build.new(machine, false);
+    match &p.package {
+        Option.some(name) => {
+            var packages: BTreeMap[String, target.Package] = BTreeMap.new();
+            packages.insert(name.clone(), target.Package(declared: BTreeSet.new(), features: BTreeSet.new(), uses: BTreeSet.new(), safe: false, effects_: Option.none, inputs: p.inputs.clone(), root: true, fuel: Option.none));
+            build.packages = Rc.new(packages);
+        }
+        Option.none => {}
+    }
+    var found: query.QueryFound = query.query_check(inputs, &build, fn (_m: str) -> bool { return true; });
+    var wrong: usize = 0;
+    for (x, own) in inputs.iter().zip(first.into_iter()) {
+        var list: Vec[diag.Diagnostic] = own;
+        syntax.merge(x.path, x.tree, found.problems.remove(x.path) orelse Vec.new(), &mut list);
+        types.drop_explained(&mut list);
+        wrong += show_problems(&p, x, &list);
+    }
+    if wrong > 0 {
+        process.exit(1);
+    }
+    if only_check {
+        return;
+    }
+    let files: BTreeMap[String, String] = p.modules.clone();
+    build.test = tests;
+    let done: Result[String, String] = query.query_with_program(inputs, &build, fn [&files, inputs, graphs, llvm, optimised, tests] (program: &types.Program) effects [alloc, trap] -> Result[String, String] {
+        let layouts: mir.Layouts = mir.Layouts.new(&*program.cx);
+        var all: Vec[types.DefId] = Vec.new();
+        for x in inputs {
+            if tests {
+                all.extend(interp.marked(program, x.path, "test"));
+            } else {
+                all.extend(interp.main_of(program, x.path).into_iter());
+            }
+        }
+        if all.is_empty() {
+            return Result.err(String.from("there is no `fn main()` in these files (MOD-17)"));
+        }
+        let out: RefCell[String] = RefCell.new(String.new());
+        let names: mir.Names = mir.Names.new(&layouts);
+        let see = fn [&out, &names] (_i: &mir.Instance, m: &mir.Mir) effects [alloc, trap] {
+            out.borrow_mut().push_str(names.write(m).as_str());
+            out.borrow_mut().push_str("\n");
+        };
+        let job: lower.Job = lower.Job(start: tests ? lower.Start.tests(all.span()) : lower.Start.main(all[0]), files: &files, graphs: graphs ? Option.some(&see) : Option.none, variables: false);
+        var module: lir.Module = lower.unit_lower(program, &layouts, job).get() catch e => {
+            return Result.err(e.place.is_empty() ? e.message : String.format(f"{e.message}\n  at {e.place}"));
+        };
+        if graphs {
+            return Result.ok((*out.borrow()).clone());
+        }
+        if optimised {
+            var options: opt.Options = opt.usual_options();
+            opt.optimise(&mut module, &mut options).get() catch e => { return Result.err(e); };
+        }
+        if llvm {
+            return codegen_llvm.codegen_llvm_text(&module, inputs[0].path, Option.none);
+        }
+        return Result.ok(module.shown());
+    });
+    match done {
+        Result.ok(text) => io.print(text),
+        Result.err(e) => fail_with(e.as_str()),
+    }
+}
+
+/// The checks go as deep as a program is nested, and need more stack than a program has at first.
+fn ask_for_stack() effects [io] {
+    let wanted: u64 = 120 << 20;
+    var limits: [u64; 2] = [0, 0];
+    unsafe("the system reads and writes two numbers of 64 bits, the usual limit and the largest one") {
+        if getrlimit(3, PtrMut.from(&mut limits).cast[u64]()) == 0 and limits[0] < wanted {
+            limits[0] = limits[1] < wanted ? limits[1] : wanted;
+            let _ = setrlimit(3, Ptr.from(&limits).cast[u64]());
+        }
+    }
+}
+
+extern "c" {
+    fn getrlimit(what: i32, limits: PtrMut[u64]) effects [io] -> i32;
+    fn setrlimit(what: i32, limits: Ptr[u64]) effects [io] -> i32;
+}
+
+fn main() effects [alloc, io, trap] {
+    ask_for_stack();
+    let args: Vec[String] = env.args();
+    if args.len() < 3 {
+        fail_with("usage: opc lir FILE | syntax FILE | emit [--check | --mir | --llvm] [--tests] [-O] [--target NAME] NAME=FILE.. | --package NAME DIRECTORY");
+    }
+    match args[1].as_str() {
+        "lir" => show_lir(args[2].as_str()),
+        "syntax" => show_syntax(args[2].as_str()),
+        "emit" => emit(args[2..args.len()]),
+        _ => fail_with("no such command"),
+    }
+}

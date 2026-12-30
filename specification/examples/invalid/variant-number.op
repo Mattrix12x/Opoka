@@ -1,0 +1,4 @@
+// expect: hint: a variant's number is written before it
+enum Level {
+    low = 1,
+}

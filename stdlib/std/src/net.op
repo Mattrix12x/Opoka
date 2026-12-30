@@ -1,0 +1,279 @@
+//! Connections to other programs, on this machine or others: `TcpStream`, `TcpListener` and `UdpSocket`.
+//!
+//!     let s: TcpStream = try TcpStream.connect("example.org:80");
+//!     try s.write_all(b"GET / HTTP/1.0\\r\\n\\r\\n");
+//!     let answer: String = try s.read_to_string();
+//!
+//! All of this waits, so a task uses it in `task.blocking`. What comes from outside can be anything, and nothing here is
+//! encrypted.
+
+pub use core.net.IpAddr;
+pub use core.net.Ipv4Addr;
+pub use core.net.Ipv6Addr;
+pub use core.net.SocketAddr;
+use core.time.Duration;
+use std.io.Error;
+use std.io.ErrorKind;
+use std.io.Read;
+use std.io.Write;
+use std.socket;
+use std.sys;
+
+/// A number of the system for an open socket, which is closed when the value ends.
+struct Socket {
+    fd: i32,
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) effects [] {
+        sys.close_file(self.fd) catch _ {
+            // Nobody is there to hear about it any more, and the descriptor is gone either way.
+        };
+    }
+}
+
+impl Socket {
+    fn open(address: SocketAddr, kind: i32) fails Error effects [alloc, io, trap] -> Socket {
+        let fd: i32 = socket.open_socket(address, kind) catch e => fail at(e, address);
+        return Socket(fd: fd);
+    }
+
+    fn address(&self, other_side: bool) fails Error effects [alloc, io, trap] -> SocketAddr {
+        return socket.address_of(self.fd, other_side) catch e => fail Error.from_code(e, "");
+    }
+
+    fn set_timeout(
+        &self,
+        writing: bool,
+        time: Option[Duration],
+    ) fails Error effects [alloc, io, trap] {
+        // No time at all would mean for ever.
+        let least: Duration = Duration.from_micros(1);
+        let t: Duration = match time {
+            Option.some(t) => t.max(least),
+            Option.none => Duration.from_secs(0),
+        };
+        socket.set_timeout(self.fd, writing, t) catch e => fail Error.from_code(e, "");
+    }
+}
+
+fn at(code: i32, address: SocketAddr) effects [alloc, trap] -> Error {
+    return Error.from_code(code, String.format(f"{address}").as_str());
+}
+
+/// The addresses for a text such as `example.org:80`, `127.0.0.1:80` or `[::1]:80`. The name is looked up, which can take
+/// long.
+pub fn resolve(address: str) fails Error effects [alloc, block, io, trap] -> Vec[SocketAddr] {
+    let one: Option[SocketAddr] = parsed(address);
+    if one.is_some() {
+        return one.into_iter().collect();
+    }
+    let (host, port) = address.rsplit_once(':') orelse fail unknown(address);
+    let number: u16 = port.parse() catch _ => fail unknown(address);
+    var name: Vec[u8] = Vec.from(host.as_bytes());
+    if name.contains(&0) {
+        fail unknown(address);
+    }
+    name.push(0);
+    let all: Vec[SocketAddr] = socket.look_up(name.span(), number);
+    if all.is_empty() {
+        fail unknown(address);
+    }
+    return all;
+}
+
+fn parsed(address: str) -> Option[SocketAddr] {
+    return Option.some(address.parse[SocketAddr]() catch _ => return Option.none);
+}
+
+fn unknown(address: str) effects [alloc, trap] -> Error {
+    return Error(kind: ErrorKind.unknown_host, path: String.from(address));
+}
+
+/// A connection over which bytes come in the order in which they were sent.
+pub struct TcpStream {
+    socket: Socket,
+}
+
+impl TcpStream {
+    /// Connects to an address such as `example.org:80`. If a name has several addresses, they are tried one after the
+    /// other.
+    pub fn connect(address: str) fails Error effects [alloc, block, io, trap] -> TcpStream {
+        var last: Error = unknown(address);
+        for a in try resolve(address) {
+            return TcpStream.connect_to(a) catch e {
+                last = e;
+                continue;
+            };
+        }
+        fail last;
+    }
+
+    pub fn connect_to(
+        address: SocketAddr,
+    ) fails Error effects [alloc, block, io, trap] -> TcpStream {
+        let s: Socket = try Socket.open(address, socket.STREAM);
+        socket.connect_to(s.fd, address) catch e => fail at(e, address);
+        return TcpStream(socket: s);
+    }
+
+    /// The address of the other side.
+    pub fn peer_addr(&self) fails Error effects [alloc, io, trap] -> SocketAddr {
+        return try self.socket.address(true);
+    }
+
+    pub fn local_addr(&self) fails Error effects [alloc, io, trap] -> SocketAddr {
+        return try self.socket.address(false);
+    }
+
+    /// Lets reading fail with `timed_out` if nothing comes for so long, or never.
+    pub fn set_read_timeout(&self, time: Option[Duration]) fails Error effects [alloc, io, trap] {
+        try self.socket.set_timeout(false, time);
+    }
+
+    pub fn set_write_timeout(&self, time: Option[Duration]) fails Error effects [alloc, io, trap] {
+        try self.socket.set_timeout(true, time);
+    }
+
+    /// Whether small pieces are sent at once, and not collected for a moment.
+    pub fn set_nodelay(&self, on: bool) fails Error effects [alloc, io, trap] {
+        socket.set_no_delay(self.socket.fd, on) catch e => fail Error.from_code(e, "");
+    }
+
+    /// Tells the other side that nothing more will come. What it sends can still be read.
+    pub fn finish_writing(&self) fails Error effects [alloc, io, trap] {
+        socket.shut_down(self.socket.fd, 1) catch e => fail Error.from_code(e, "");
+    }
+
+    /// Reads at most as many bytes as there is space for, and says how many. 0 means that the other side has finished.
+    pub fn read(&self, into: SpanMut[u8]) fails Error effects [alloc, block, io, trap] -> usize {
+        let (n, _) = socket.receive_from(self.socket.fd, into) catch e => fail Error.from_code(
+            e,
+            "",
+        );
+        return n;
+    }
+
+    /// Reads until the other side has finished.
+    pub fn read_to_end(&self) fails Error effects [alloc, block, io, trap] -> Vec[u8] {
+        var me: &TcpStream = self;
+        return try Read.read_to_end(&mut me);
+    }
+
+    /// The same for a text, which has to be UTF-8.
+    pub fn read_to_string(&self) fails Error effects [alloc, block, io, trap] -> String {
+        var me: &TcpStream = self;
+        return try Read.read_to_string(&mut me);
+    }
+
+    pub fn write_all(&self, bytes: Span[u8]) fails Error effects [alloc, block, io, trap] {
+        var rest: Span[u8] = bytes;
+        while not rest.is_empty() {
+            let n: usize = socket.send_to(
+                self.socket.fd,
+                rest,
+                Option.none,
+            ) catch e => fail Error.from_code(e, "");
+            rest = rest[n..rest.len()];
+        }
+    }
+}
+
+impl Read for TcpStream {
+    fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, block, io, trap] -> usize {
+        let s: &TcpStream = &*self;
+        return try s.read(into);
+    }
+}
+
+impl Write for TcpStream {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, block, io, trap] {
+        let s: &TcpStream = &*self;
+        try s.write_all(bytes);
+    }
+}
+
+impl Read for &TcpStream {
+    fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, block, io, trap] -> usize {
+        return try TcpStream.read(*self, into);
+    }
+}
+
+impl Write for &TcpStream {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, block, io, trap] {
+        try TcpStream.write_all(*self, bytes);
+    }
+}
+
+/// Waits for others who connect.
+///
+///     let l: TcpListener = try TcpListener.bind("127.0.0.1:8080");
+///     loop {
+///         let (stream, _) = try l.accept();
+///         let _ = thread.spawn(fn [stream] () { serve(stream); });
+///     }
+pub struct TcpListener {
+    socket: Socket,
+}
+
+impl TcpListener {
+    /// Listens at an address of this machine. With the port 0, the system chooses a free one, and `local_addr` says which.
+    pub fn bind(address: str) fails Error effects [alloc, block, io, trap] -> TcpListener {
+        let a: SocketAddr = *((try resolve(address)).first() orelse fail unknown(address));
+        let s: Socket = try Socket.open(a, socket.STREAM);
+        socket.set_reuse(s.fd) catch e => fail at(e, a);
+        socket.bind_to(s.fd, a) catch e => fail at(e, a);
+        socket.listen_at(s.fd) catch e => fail at(e, a);
+        return TcpListener(socket: s);
+    }
+
+    /// Waits for the next connection, and gives it with the address of the other side.
+    pub fn accept(&self) fails Error effects [alloc, block, io, trap] -> (TcpStream, SocketAddr) {
+        let (fd, a) = socket.accept_from(self.socket.fd) catch e => fail Error.from_code(e, "");
+        return (TcpStream(socket: Socket(fd: fd)), a);
+    }
+
+    pub fn local_addr(&self) fails Error effects [alloc, io, trap] -> SocketAddr {
+        return try self.socket.address(false);
+    }
+}
+
+/// Sends and receives single messages, of which each may get lost or come twice.
+pub struct UdpSocket {
+    socket: Socket,
+}
+
+impl UdpSocket {
+    /// A socket at an address of this machine, such as `0.0.0.0:0` for any address and a free port.
+    pub fn bind(address: str) fails Error effects [alloc, block, io, trap] -> UdpSocket {
+        let a: SocketAddr = *((try resolve(address)).first() orelse fail unknown(address));
+        let s: Socket = try Socket.open(a, socket.DATAGRAM);
+        socket.bind_to(s.fd, a) catch e => fail at(e, a);
+        return UdpSocket(socket: s);
+    }
+
+    pub fn send_to(
+        &self,
+        message: Span[u8],
+        to: SocketAddr,
+    ) fails Error effects [alloc, block, io, trap] {
+        let _ = socket.send_to(self.socket.fd, message, Option.some(to)) catch e => fail at(e, to);
+    }
+
+    /// Waits for a message, and gives its length and who has sent it. What does not fit is lost.
+    pub fn receive_from(
+        &self,
+        into: SpanMut[u8],
+    ) fails Error effects [alloc, block, io, trap] -> (usize, SocketAddr) {
+        return socket.receive_from(self.socket.fd, into) catch e => fail Error.from_code(e, "");
+    }
+
+    pub fn local_addr(&self) fails Error effects [alloc, io, trap] -> SocketAddr {
+        return try self.socket.address(false);
+    }
+
+    /// Lets receiving fail with `timed_out` if nothing comes for so long, or never.
+    pub fn set_read_timeout(&self, time: Option[Duration]) fails Error effects [alloc, io, trap] {
+        try self.socket.set_timeout(false, time);
+    }
+}

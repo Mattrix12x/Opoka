@@ -1,0 +1,11 @@
+//! Values to begin with.
+
+/// `T.default()` is zero, false or empty.
+pub trait Default {
+    fn default() effects [alloc, trap] -> Self;
+}
+
+/// The default value of the type that is expected.
+pub fn make[ref T: Default]() effects [alloc, trap] -> T {
+    return T.default();
+}

@@ -1,0 +1,68 @@
+use alloc.btree.BTreeMap;
+use alloc.btree.BTreeSet;
+use std.io;
+
+struct Page {
+    name: String,
+    visits: u64,
+    users: BTreeSet[String],
+    total: u64,
+    slowest: u64,
+}
+
+fn number(text: str) -> Option[u64] {
+    if text.is_empty() or not text.bytes().all(fn (b: u8) -> bool {
+        return b.is_ascii_digit();
+    }) {
+        return Option.none;
+    }
+    let n: u64 = text.parse() catch _ => return Option.none;
+    return n <= u64.from(u32.MAX) ? Option.some(n) : Option.none;
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no input");
+    var pages: BTreeMap[String, Page] = BTreeMap.new();
+    var users: BTreeMap[String, Vec[u64]] = BTreeMap.new();
+    var bad: u32 = 0;
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec[str] = line.split(' ').collect();
+        if parts.len() != 4 or parts[1].is_empty() or parts[2].is_empty() {
+            bad += 1;
+            continue;
+        }
+        let time: Option[u64] = number(parts[0]);
+        let ms: Option[u64] = number(parts[3]);
+        if time.is_none() or ms.is_none() {
+            bad += 1;
+            continue;
+        }
+        let taken: u64 = ms orelse 0;
+        let page: &mut Page = pages.entry(String.from(parts[2])).or_insert_with(fn [&parts] () -> Page {
+            return Page(name: String.from(parts[2]), visits: 0, users: BTreeSet.new(), total: 0, slowest: 0);
+        });
+        page.visits += 1;
+        page.users.insert(String.from(parts[1]));
+        page.total += taken;
+        page.slowest = page.slowest.max(taken);
+        users.entry(String.from(parts[1])).or_default().push(time orelse 0);
+    }
+    var sorted: Vec[&Page] = pages.values().collect();
+    sorted.sort_by_key(fn (p: & &Page) -> i64 {
+        return -i64.saturate(p.visits);
+    });
+    for p in sorted {
+        io.println(f"{p.name} visits={p.visits} users={p.users.len()} average={p.total / p.visits} slowest={p.slowest}");
+    }
+    for (name, times) in &mut users {
+        times.sort();
+        let more: usize = times.windows(2).filter(fn (w: &Span[u64]) -> bool {
+            return w[1] - w[0] > 1800;
+        }).count();
+        io.println(f"{*name} sessions={more + 1}");
+    }
+    io.println(f"bad={bad}");
+}

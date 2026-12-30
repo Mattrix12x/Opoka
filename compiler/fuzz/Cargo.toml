@@ -1,0 +1,37 @@
+# Guided fuzzing with libFuzzer. It is a workspace of its own, because everything in it is built with instruments
+# (`run.sh`), and nothing of it belongs to the compiler.
+[package]
+name = "opoka-fuzz"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+opoka-diag = { path = "../crates/opoka-diag" }
+opoka-doc = { path = "../crates/opoka-doc" }
+opoka-interp = { path = "../crates/opoka-interp" }
+opoka-lint = { path = "../crates/opoka-lint" }
+opoka-lir = { path = "../crates/opoka-lir" }
+opoka-lower = { path = "../crates/opoka-lower" }
+opoka-mir = { path = "../crates/opoka-mir" }
+opoka-opt = { path = "../crates/opoka-opt" }
+opoka-package = { path = "../crates/opoka-package" }
+opoka-protocol = { path = "../crates/opoka-protocol" }
+opoka-query = { path = "../crates/opoka-query" }
+opoka-syntax = { path = "../crates/opoka-syntax" }
+opoka-target = { path = "../crates/opoka-target" }
+opoka-tree = { path = "../crates/opoka-tree" }
+opoka-types = { path = "../crates/opoka-types" }
+libfuzzer-sys = "0.4"
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+debug = 1
+overflow-checks = true
+debug-assertions = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

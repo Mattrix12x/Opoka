@@ -1,0 +1,22 @@
+fn hidden_lines(text: str, width: usize) effects [alloc, trap] -> alloc.string.String {
+    var out: alloc.string.String = alloc.string.String.new();
+    let lines: alloc.vec.Vec[alloc.string.String] = wrap(text, width);
+    for l in lines.span() {
+        out.write(f"{l}|");
+    }
+    return out;
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    assert(hidden_lines("the quick brown fox jumps", 10).as_str() == "the quick|brown fox|jumps|");
+    assert(hidden_lines("  a   b  ", 10).as_str() == "a b|");
+    assert(hidden_lines("aa bb cc", 5).as_str() == "aa bb|cc|");
+    assert(hidden_lines("", 5).as_str() == "" and hidden_lines("   ", 5).as_str() == "");
+    assert(hidden_lines("abcdefghij", 4).as_str() == "abcd|efgh|ij|");
+    assert(hidden_lines("x abcdefghij y", 4).as_str() == "x|abcd|efgh|ij y|");
+    assert(hidden_lines("abcd efgh", 4).as_str() == "abcd|efgh|");
+    // The width counts characters and not bytes.
+    assert(hidden_lines("zażółć gęślą jaźń", 12).as_str() == "zażółć gęślą|jaźń|");
+    assert(hidden_lines("żółwie", 2).as_str() == "żó|łw|ie|");
+}

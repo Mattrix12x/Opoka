@@ -1,0 +1,20 @@
+//# Node.difference
+/// Whether two trees differ. Where they do is only said by the compiler in Rust, for its tests.
+pub fn difference(&self, other: &Node) effects [alloc, trap] -> Option[String] {
+return self == other ? Option.none : Option.some(String.from("something"));
+}
+
+//# here
+//# walk
+//# Drop for Node
+
+//# more
+/// A piece of a tree that was made on the way, for ever: whoever looks at trees believes that they stay.
+pub fn kept(n: &Node) effects [alloc, trap] -> static &Node {
+return Box[Node].new(n.clone()).leak();
+}
+
+/// The nodes below a node of a tree that is there for ever.
+pub fn kids(n: static &Node) effects [alloc, trap] -> IntoIter[static &Node] {
+return n.children();
+}

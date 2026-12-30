@@ -1,0 +1,22 @@
+fn each[F: FnMut(u32)](values: Span[u32], f: &mut F) {
+    for v in values {
+        f(*v);
+    }
+}
+
+/// The largest number, how many there are, and how many are larger than `limit`.
+fn stats(values: Span[u32], limit: u32) -> (u32, u32, u32) {
+    var most: u32 = 0;
+    var count: u32 = 0;
+    var above: u32 = 0;
+    each(values, &mut fn (v: u32) {
+        if v > most {
+            most = v;
+        }
+        if v > limit {
+            above += 1;
+        }
+        count += 1;
+    });
+    return (most, count, above);
+}

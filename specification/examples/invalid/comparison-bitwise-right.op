@@ -1,0 +1,4 @@
+// expect: hint: a bitwise operand of a comparison needs parentheses
+fn matches(value: u32, mask: u32, expected: u32) -> bool {
+    return expected == value & mask;
+}

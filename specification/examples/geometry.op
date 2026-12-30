@@ -1,0 +1,53 @@
+//! The program from research experiment E1, in Opoka 0.1.
+
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+pub enum Shape {
+    circle(center: Point, radius: u32),
+    rect(min: Point, max: Point),
+}
+
+pub enum SumError {
+    overflow,
+}
+
+/// Adds the values, failing instead of overflowing. It cannot trap, so it says so.
+pub fn sum(values: Span[i64]) fails SumError effects [] -> i64 {
+    var total: i64 = 0;
+    for v in values {
+        total = total.checked_add(*v) orelse fail SumError.overflow;
+    }
+    return total;
+}
+
+/// The area of a shape. Arithmetic may trap on overflow, which is the default effect.
+pub fn area(shape: &Shape) -> u64 {
+    match shape {
+        Shape.circle(radius, ..) => {
+            let r: u64 = u64.from(*radius);
+            return 3 * r * r;
+        }
+        Shape.rect(min, max) => {
+            let w: u64 = u64.from((max.x - min.x).unsigned_abs());
+            let h: u64 = u64.from((max.y - min.y).unsigned_abs());
+            return w * h;
+        }
+    }
+}
+
+pub fn max[T: PartialOrd](a: T, b: T) -> T {
+    return a >= b ? a : b;
+}
+
+@test
+fn sums_and_areas() {
+    let values: [i64; 3] = [1, 2, 3];
+    let total: i64 = sum(values.span()) catch _ => trap("sum overflowed");
+    assert(total == 6);
+    let r: Shape = Shape.rect(min: Point(x: 0, y: 0), max: Point(x: 2, y: 3));
+    assert(area(&r) == 6);
+    assert(max[i32](5, 3) == 5);
+}

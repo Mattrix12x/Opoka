@@ -1,0 +1,36 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    var h: Heap[u32] = Heap.new();
+    assert(h.len() == 0 and h.peek() == Option.none and h.pop() == Option.none);
+    var x: u32 = 7;
+    var sum: u64 = 0;
+    for _ in 0..500 {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345);
+        let n: u32 = (x >> 16) % 1000;
+        sum += u64.from(n);
+        h.push(n);
+    }
+    assert(h.len() == 500);
+    var last: u32 = 0;
+    var count: usize = 0;
+    loop {
+        let top: Option[u32] = h.peek().copied();
+        let n: u32 = h.pop() orelse break;
+        assert(top == Option.some(n) and n >= last);
+        last = n;
+        sum -= u64.from(n);
+        count += 1;
+    }
+    assert(count == 500 and sum == 0 and h.len() == 0);
+    // Values that cannot be copied.
+    var words: Heap[alloc.string.String] = Heap.new();
+    for w in "pear fig apple plum fig cherry".split(' ') {
+        words.push(alloc.string.String.from(w));
+    }
+    let expected: [static str; 6] = ["apple", "cherry", "fig", "fig", "pear", "plum"];
+    for e in expected.span() {
+        let w: alloc.string.String = words.pop() orelse trap("a word is missing");
+        assert(w.as_str() == *e);
+    }
+    assert(words.pop().is_none());
+}

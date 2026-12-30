@@ -1,0 +1,9 @@
+fn digit_sum(n: u64) -> u32 {
+    var left: u64 = n;
+    var sum: u32 = 0;
+    while left > 0 {
+        sum += u32.truncate(left % 10);
+        left = left / 10;
+    }
+    return sum;
+}

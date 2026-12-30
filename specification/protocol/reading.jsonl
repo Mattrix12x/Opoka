@@ -1,0 +1,41 @@
+{"note": "Reading a program: what is in it, what a part looks like, and what depends on what (PRO-16, PRO-18)."}
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "open", "params": {"module": "geometry", "text": "//! Shapes.\n\nuse core.fmt;\n\n/// A square.\npub struct Square {\n    side: u32,\n}\n\nimpl Square {\n    pub fn new(side: u32) -> Square {\n        return Square(side: side);\n    }\n\n    pub fn area(&self) -> u32 {\n        return self.side * self.side;\n    }\n}\n\npub fn total(squares: Span[Square]) -> u32 {\n    var sum: u32 = 0;\n    for s in squares {\n        sum += s.area();\n    }\n    return todo(\"the sum\");\n}\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 1, "result": {"modules": ["geometry"], "errors": 0, "diagnostics": []}}}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "outline", "params": {"module": "geometry"}}}
+{"expect": {"jsonrpc": "2.0", "id": 2, "result": {"module": "geometry", "declarations": [{"decl": "geometry.use.fmt", "kind": "use", "line": 3}, {"decl": "geometry.Square", "kind": "struct", "vis": "pub", "line": 6}, {"decl": "geometry.Square.impl", "kind": "impl", "line": 10}, {"decl": "geometry.Square.new", "kind": "fn", "vis": "pub", "line": 11}, {"decl": "geometry.Square.area", "kind": "fn", "vis": "pub", "line": 15}, {"decl": "geometry.total", "kind": "fn", "vis": "pub", "line": 20}]}}}
+{"send": {"jsonrpc": "2.0", "id": 3, "method": "signature", "params": {"of": "geometry.Square.area"}}}
+{"expect": {"jsonrpc": "2.0", "id": 3, "result": {"text": "pub fn area(&self) -> u32;"}}}
+{"send": {"jsonrpc": "2.0", "id": 4, "method": "signature", "params": {"of": "geometry"}}}
+{"expect": {"jsonrpc": "2.0", "id": 4, "result": {"text": "//! Shapes.\n\nuse core.fmt;\n\n/// A square.\npub struct Square {\n    side: u32,\n}\n\nimpl Square {\n    pub fn new(side: u32) -> Square;\n\n    pub fn area(&self) -> u32;\n}\n\npub fn total(squares: Span[Square]) -> u32;\n"}}}
+{"send": {"jsonrpc": "2.0", "id": 5, "method": "show", "params": {"decl": "geometry.Square.area", "node": "body/stmts[0]/value"}}}
+{"expect": {"jsonrpc": "2.0", "id": 5, "result": {"kind": "binary", "text": "self.side * self.side"}}}
+{"send": {"jsonrpc": "2.0", "id": 6, "method": "show", "params": {"decl": "geometry.Square.area", "node": "body/stmts[0]/value/lhs", "as": "tree"}}}
+{"expect": {"jsonrpc": "2.0", "id": 6, "result": {"tree": {"kind": "dot", "base": {"kind": "name", "name": "self"}, "member": "side"}}}}
+{"send": {"jsonrpc": "2.0", "id": 7, "method": "nodes", "params": {"decl": "geometry.Square.new"}}}
+{"expect": {"jsonrpc": "2.0", "id": 7, "result": {"nodes": [{"node": "params[0]", "kind": "param", "line": 11, "text": "side: u32"}, {"node": "body", "kind": "block", "line": 11}, {"node": "body/stmts[0]", "kind": "return", "line": 12, "text": "return Square(side: side);"}]}}}
+{"send": {"jsonrpc": "2.0", "id": 8, "method": "node_at", "params": {"module": "geometry", "line": 23, "col": 16}}}
+{"expect": {"jsonrpc": "2.0", "id": 8, "result": {"decl": "geometry.total", "node": "body/stmts[1]/body/stmts[0]/value/callee/base", "kind": "name", "text": "s"}}}
+{"send": {"jsonrpc": "2.0", "id": 9, "method": "holes", "params": {}}}
+{"expect": {"jsonrpc": "2.0", "id": 9, "result": {"holes": [{"decl": "geometry.total", "node": "body/stmts[2]/value", "note": "the sum", "line": 25}]}}}
+{"note": "Names lead to declarations. What `area` is on `s` depends on a type, so it is only possible."}
+{"send": {"jsonrpc": "2.0", "id": 10, "method": "dependencies", "params": {"decl": "geometry.total"}}}
+{"expect": {"jsonrpc": "2.0", "id": 10, "result": {"declarations": ["geometry.Square"], "external": [], "unresolved": [], "members": ["area"]}}}
+{"send": {"jsonrpc": "2.0", "id": 11, "method": "dependents", "params": {"decl": "geometry.Square"}}}
+{"expect": {"jsonrpc": "2.0", "id": 11, "result": {"dependents": ["geometry.Square.impl", "geometry.Square.new", "geometry.total"], "possible": []}}}
+{"send": {"jsonrpc": "2.0", "id": 12, "method": "dependents", "params": {"decl": "geometry.Square.area"}}}
+{"expect": {"jsonrpc": "2.0", "id": 12, "result": {"dependents": [], "possible": ["geometry.total"]}}}
+{"note": "Dependencies cross modules through imports."}
+{"send": {"jsonrpc": "2.0", "id": 13, "method": "open", "params": {"module": "app", "text": "use geometry.Square;\nuse geometry.total as sum;\nuse std.log;\n\nfn main() effects [alloc, block, io, trap] {\n    let squares: [Square; 1] = [Square.new(2)];\n    log.info(f\"{sum(squares.span())}\");\n}\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 13, "result": {"errors": 0}}}
+{"send": {"jsonrpc": "2.0", "id": 14, "method": "dependencies", "params": {"decl": "app.main"}}}
+{"expect": {"jsonrpc": "2.0", "id": 14, "result": {"declarations": ["geometry.Square", "geometry.Square.new", "geometry.total"], "external": ["std.log.info"], "unresolved": []}}}
+{"send": {"jsonrpc": "2.0", "id": 15, "method": "dependents", "params": {"decl": "geometry.total"}}}
+{"expect": {"jsonrpc": "2.0", "id": 15, "result": {"dependents": ["app.main", "app.use.sum"]}}}
+{"send": {"jsonrpc": "2.0", "id": 15.5, "method": "guide"}}
+{"expect": {"id": 15.5, "result": {}}}
+{"send": {"jsonrpc": "2.0", "id": 15.6, "method": "guide", "params": {"topic": "c"}}}
+{"expect": {"id": 15.6, "result": {}}}
+{"send": {"jsonrpc": "2.0", "id": 15.7, "method": "guide", "params": {"topic": "cooking"}}}
+{"expect": {"id": 15.7, "error": {"code": -32602}}}
+{"send": {"jsonrpc": "2.0", "id": 16, "method": "grammar", "params": {"form": "lark"}}}
+{"expect": {"jsonrpc": "2.0", "id": 16, "result": {"form": "lark"}}}

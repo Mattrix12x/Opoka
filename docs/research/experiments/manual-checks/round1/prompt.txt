@@ -1,0 +1,487 @@
+You are helping to test a new programming language. It is called Opoka, and you have never seen it. (It has nothing to do with the computer algebra system of that name.) All that you need is in this message. Please do not search the web and do not run any tools: the test is what you write by yourself, the first time.
+
+Your answer goes to a real compiler and to hidden tests, so the exact syntax matters. If something is not explained, make your best guess. Rust is the closest language, but many details are different.
+
+
+# PART 0: THE LANGUAGE
+
+Opoka compiles to machine code, has no garbage collector, and checks ownership like Rust: every value has one owner, values that are not `Copy` move, and there are either many readers `&x` or one writer `&mut x`.
+
+This program is correct and shows most of what you need:
+
+```
+use alloc.boxed.Box;
+use alloc.string.String;
+use alloc.vec.Vec;
+use std.io;
+
+/// Copy types are copied when they are used. All others move, as in Rust.
+@derive(Copy, Clone, PartialEq, Format)
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+enum Shape {
+    dot,
+    circle(f64),
+    rectangle(width: f64, height: f64),
+}
+
+@derive(PartialEq, Format)
+enum ParseError {
+    empty,
+    bad_digit(at: usize),
+}
+
+trait Area {
+    fn area(&self) -> f64;
+}
+
+impl Area for Shape {
+    fn area(&self) -> f64 {
+        match self {
+            Shape.dot => {
+                return 0.0;
+            }
+            Shape.circle(r) => {
+                return 3.0 * *r * *r;
+            }
+            Shape.rectangle(width, height) => {
+                return *width * *height;
+            }
+        }
+    }
+}
+
+/// A function that can fail says with what. It does not return a `Result`.
+fn parse(text: str) fails ParseError -> u32 {
+    if text.is_empty() {
+        fail ParseError.empty;
+    }
+    var value: u32 = 0;
+    for (i, c) in text.chars().enumerate() {
+        let digit: u32 = c.to_digit(10) orelse fail ParseError.bad_digit(at: i);
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+/// `try` hands a failure on to the caller.
+fn sum(a: str, b: str) fails ParseError -> u32 {
+    let first: u32 = try parse(a);
+    return first + try parse(b);
+}
+
+/// A result that borrows says from which parameter: `in values`.
+fn largest[T: Ord](values: Span[T]) -> Option[&T] in values {
+    var best: usize = 0;
+    for i in 0..values.len() {
+        if values[i] > values[best] {
+            best = i;
+        }
+    }
+    return values.get(best);
+}
+
+struct Queue {
+    items: Vec[u32],
+    name: String,
+}
+
+impl Queue {
+    /// `alloc` stands for getting memory. `new` has it because of `String.from`.
+    fn new(name: str) effects [alloc, trap] -> Queue {
+        return Queue(items: Vec.new(), name: String.from(name));
+    }
+
+    fn add(&mut self, text: str) effects [alloc, trap] -> bool {
+        let n: u32 = parse(text) catch _ => return false;
+        self.items.push(n);
+        return true;
+    }
+
+    /// Without a clause, a function may only trap.
+    fn total(&self) -> u64 {
+        var sum: u64 = 0;
+        for n in self.items.span() {
+            sum += u64.from(*n);
+        }
+        return sum;
+    }
+}
+
+struct Node {
+    value: i32,
+    next: Option[Box[Node]],
+}
+
+fn length(list: &Option[Box[Node]]) -> usize {
+    match list {
+        Option.some(node) => {
+            return 1 + length(&node.next);
+        }
+        Option.none => {
+            return 0;
+        }
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    var q: Queue = Queue.new("numbers");
+    for part in "12 7 x 30".split(' ') {
+        if not q.add(part) {
+            io.println(f"{part} is no number");
+        }
+    }
+    let size: usize = q.items.len();
+    let kind: static str = size > 2 and size < 10 ? "some" : "few or many";
+    io.println(f"{q.name}: {kind}, together {q.total()}");
+}
+
+@test
+fn everything_works() {
+    let p: Point = Point(x: 1, y: 2);
+    var moved: Point = p;
+    moved.x += 5;
+    assert(p.x == 1 and moved == Point(x: 6, y: 2));
+    let shapes: [Shape; 2] = [Shape.circle(2.0), Shape.rectangle(width: 2.0, height: 1.5)];
+    assert(shapes[0].area() == 12.0 and shapes[1].area() == 3.0);
+    assert(
+        Result.catching(fn () fails ParseError -> u32 {
+            return try sum("40", "2");
+        }) == Result.ok(42),
+    );
+    let numbers: [i32; 4] = [3, 9, -2, 9];
+    assert(largest(numbers.span()) == Option.some(&9));
+}
+```
+
+Rules, above all where Opoka is different from Rust, C and Python:
+
+1. `let` cannot be changed and `var` can. Write the type: `var n: u32 = 0;`. Only a tuple is taken apart without types: `let (a, b) = pair;`. A variable must not have the name of another variable that is still visible.
+2. `if`, `for`, `while` and `loop` are statements without a value. To choose a value, write `condition ? a : b`. A function gives its result with `return`; a last line without `return` is an error. Statements end with `;`.
+3. `and`, `or`, `not` instead of `&&`, `||`, `!`.
+4. There is no `::`, no `<T>` and no macro with `!`. Write `Vec.new()`, `Vec[u32]`, `fn f[T: Ord](x: T)`. A variant always has the name of its enum in front: `Option.some(x)`, `Option.none`, `Shape.dot`.
+5. A struct is made by a call that names every field: `Point(x: 1, y: 2)`. There are no braces.
+6. The parts of a function come in this order, and what is not needed is left out: `fn name(x: T) fails Error effects [alloc, io, trap] -> Result in x`.
+7. Effects: `alloc` gets memory (`push`, `String.from`, `Box.new`, `Vec.with_capacity`, ...), `io` prints, `trap` can stop the program (arithmetic, an index, `assert`). A function lists the effects of everything that it calls. Without the clause it has `effects [trap]`. If you write the clause, `trap` has to be in it if it is needed.
+8. Failures: `fail e;` leaves with a failure. Each call that can fail is written `try f(x)`, which hands the failure on, or `f(x) catch e => value` or `f(x) catch _ => return 0`. For an `Option`: `x orelse value`, `x orelse return 0`, `x orelse fail e`. There is no `?` and no `unwrap`.
+9. A function whose result is a borrow or a view (`&T`, `str`, `Span[T]`) says from which parameter: `-> str in text`, `-> &T in self`.
+10. Numbers never change their type by themselves, and all indexes and lengths are `usize`. `u64.from(x)` if every value fits, `u32.truncate(x)` keeps the low bits, `u8.try_from(x)` gives an `Option`, `f64.round_from(x)` makes a float. A loop over plain numbers counts with `i64`, so write `0_usize..10` if you need indexes; `0..v.len()` already counts with `usize`.
+11. Overflow, a division by zero and a wrong index stop the program. `a.checked_add(b)`, `checked_sub`, `checked_mul`, `checked_div` and `a.checked_neg()` give an `Option` instead. `a.wrapping_add(b)` wraps around.
+12. `str` is a view of text and `String` owns text; `s.as_str()` makes the view, and texts are compared as `str`. `Span[T]` is a view of many values, from `v.span()` of a `Vec` or an array, or `v[a..b]`. There is no `&[T]`. `for x in v.span()` gives an `&T`, so read it with `*x`.
+13. A `Vec` cannot hold borrows or views, such as `Vec[str]` or `Vec[&T]`. Use `Vec[String]` or `Vec[usize]`.
+14. `match` on something borrowed gives borrows of its parts; read them with `*part`. An arm is `pattern => { statements }` or `pattern => call(x),`, with a guard `pattern if x > 3 => ...`. All cases have to be there; `_` is the rest.
+15. A result that you do not want has to be thrown away on purpose: `let _ = v.pop();`.
+16. `f"{name} {point.x} {f(y)}"` stands only directly in `io.println(..)`, `String.format(..)` or `text.write(..)`. In the braces are names, fields, calls and indexes, but no operators.
+17. `Vec`, `String`, `Box` and `io` need their `use` line, one name for each line. `Option`, `Result`, `Span`, `SpanMut` and `assert` are always there.
+
+What the library has (use nothing else):
+
+- `Option`: `is_some() is_none() as_ref() as_mut() take() copied()`
+- `Vec`: `new() with_capacity(n) push(x) pop() len() is_empty() get(i) first() last() insert(i, x) remove(i) swap_remove(i) truncate(n) clear() extend(span) span() span_mut()`, `v[i]`, `v[a..b]`
+- `Span`: `len() is_empty() get(i) first() last() contains(&x) split_at(i) iter()`; `iter().enumerate()` gives pairs `(i, x)`
+- `SpanMut`: `len() swap(i, j) sort() fill(x) as_span()`, `s[i] = x`
+- `str`: `len() is_empty() chars() bytes() as_bytes() find(part) contains(part) starts_with(part) ends_with(part) trim() split(' ')`, `text[a..b]`
+- `char`: `to_digit(10) is_ascii_digit() is_whitespace()`, `u32.from(c)`
+- `String`: `new() from(text) format(f"..") write(f"..") push(c) push_str(text) as_str() len() is_empty() clear()`
+- `Box`: `new(x)`, `*b` is what is in it; `core.mem.replace(&mut place, new_value)` gives the old value
+
+
+# PART 1: WRITE SIX PROGRAMS
+
+Use exactly these names and signatures. Add whatever else you need, but no `main` and no tests.
+
+**1.** The sum of the decimal digits: `digit_sum(1234)` is 10, and `digit_sum(0)` is 0.
+
+```
+fn digit_sum(n: u64) -> u32
+```
+
+**2.** The words of a text in the opposite order, with one space between them. There can be several spaces between words and at the ends: `"  the quick   fox "` becomes `"fox quick the"`, and a text without words becomes `""`.
+
+```
+fn reverse_words(text: str) effects [alloc, trap] -> String
+```
+
+**3.** A machine that calculates on a stack. Copy the two enums. `add` and `multiply` take two numbers from the stack and put the result there, `negate` takes one, and `duplicate` doubles the topmost. The result of `run` is the topmost number at the end. If the operation number `i` (from 0) does not find enough numbers, it fails with `too_few(at: i)`. If its result does not fit into an `i64`, it fails with `overflow(at: i)`. If the stack is empty at the end, it fails with `nothing_left`.
+
+```
+enum Op {
+    push(i64),
+    add,
+    multiply,
+    negate,
+    duplicate,
+}
+
+@derive(PartialEq, Format)
+enum RunError {
+    too_few(at: usize),
+    overflow(at: usize),
+    nothing_left,
+}
+
+fn run(program: Span[Op]) fails RunError effects [alloc, trap] -> i64
+```
+
+**4.** A struct `Matrix` of `i64` with these methods. `new` fills it with 0. `times` multiplies two matrices and gives `Option.none` if their sizes do not fit together.
+
+```
+fn new(rows: usize, columns: usize) effects [alloc, trap] -> Matrix
+fn get(&self, row: usize, column: usize) -> i64
+fn set(&mut self, row: usize, column: usize, value: i64)
+fn times(&self, other: &Matrix) effects [alloc, trap] -> Option[Matrix]
+```
+
+**5.** A trait `Priced` with one method, a struct `Book` with the fields `title: String` and `cents: u64` that implements it, and a function that finds the cheapest item, the first of them if several cost the same.
+
+```
+fn price(&self) -> u64
+fn cheapest[T: Priced](items: Span[T]) -> Option[&T] in items
+```
+
+**6.** A struct `Tree`, a binary search tree without balancing. `insert` says whether the key is new. `depth` is 0 for an empty tree and 1 for a single key. `in_order` gives the keys from the smallest to the largest.
+
+```
+fn new() effects [] -> Tree
+fn insert(&mut self, key: i64) effects [alloc, trap] -> bool
+fn contains(&self, key: i64) -> bool
+fn depth(&self) -> usize
+fn in_order(&self) effects [alloc, trap] -> Vec[i64]
+```
+
+
+# PART 2: REPAIR SIX PROGRAMS
+
+Each of these is wrong, and the text below it is what the compiler really says. The compiler does not always see all mistakes at once. Write the whole program again so that it is right. Keep the names of the functions, and change a signature only if that is needed.
+
+**r1.** `describe` makes "hey becomes hey!" from "hey".
+
+```
+use alloc.string.String;
+
+fn shout(text: String) effects [alloc, trap] -> String {
+    return String.format(f"{text}!");
+}
+
+fn describe(name: String) effects [alloc, trap] -> String {
+    let loud: String = shout(name);
+    return String.format(f"{name} becomes {loud}");
+}
+```
+
+The compiler says:
+
+```
+error[MEM-5]: `name` has been moved, at 8:24
+ --> r1.op:9:29
+  |
+9 |     return String.format(f"{name} becomes {loud}");
+  |                             ^^^^
+  = hint: lend it with `&name` where it only has to be looked at, or give away a clone
+  = in: r1.describe body/stmts[1]/value/args[0]/value/parts[0]/expr
+```
+
+**r2.** `parse_all("12,7,30")` has to give the three numbers, and `parse_all("1,2x")` has to fail.
+
+```
+use alloc.vec.Vec;
+
+@derive(PartialEq, Format)
+enum ParseError {
+    bad_digit(at: usize),
+}
+
+fn parse(text: str) fails ParseError -> u32 {
+    var value: u32 = 0;
+    for (i, c) in text.chars().enumerate() {
+        value = value * 10 + (c.to_digit(10) orelse fail ParseError.bad_digit(at: i));
+    }
+    return value;
+}
+
+fn parse_all(text: str) fails ParseError -> Vec[u32] {
+    var all: Vec[u32] = Vec.new();
+    for part in text.split(',') {
+        all.push(parse(part));
+    }
+    return all;
+}
+```
+
+The compiler says:
+
+```
+error[EFF-6]: this call of `push` has the effect `alloc`, which this function does not declare
+  --> r2.op:19:9
+   |
+19 |         all.push(parse(part));
+   |         ^^^^^^^^^^^^^^^^^^^^^
+   = hint: declare `effects [alloc, trap]`
+   = fix (review): declare `effects [alloc, trap]`
+   = in: r2.parse_all body/stmts[1]/body/stmts[0]/expr
+
+error[ERR-3]: this call can fail with `ParseError`, and nothing handles that
+  --> r2.op:19:18
+   |
+19 |         all.push(parse(part));
+   |                  ^^^^^^^^^^^
+   = hint: write `try parse(part)` to pass the failure on, or handle it with `catch`
+   = in: r2.parse_all body/stmts[1]/body/stmts[0]/expr/args[0]
+```
+
+**r3.** The sum of all values that are larger than `low` and smaller than `high`.
+
+```
+fn sum_between(values: &[i32], low: i32, high: i32) -> i32 {
+    let mut sum = 0;
+    for v in values.iter() {
+        if *v > low && *v < high {
+            sum += *v;
+        }
+    }
+    sum
+}
+```
+
+The compiler says:
+
+```
+error[SYN-44]: unexpected ']'; expected '.', ';' or '['
+ --> r3.op:1:29
+  |
+1 | fn sum_between(values: &[i32], low: i32, high: i32) -> i32 {
+  |                             ^
+  = hint: a view of a sequence is `Span[T]` or `SpanMut[T]`, and an array is `[T; N]`
+  = fix (auto): write `Span[..]`
+  = in: r3.error.0
+
+error[LEX-18]: unexpected '&&': Opoka writes logical and as `and`
+ --> r3.op:4:21
+  |
+4 |         if *v > low && *v < high {
+  |                     ^^
+  = fix (auto): write `and`
+  = in: r3.error.0
+```
+
+**r4.** From the numbers 3, 8 it has to make 3, 8, 6, 4.
+
+```
+use alloc.vec.Vec;
+
+/// Adds the double of the first number, and the first number plus one.
+fn extend(values: &mut Vec[i32]) effects [alloc, trap] {
+    let first: &i32 = &values[0];
+    values.push(*first * 2);
+    values.push(*first + 1);
+}
+```
+
+The compiler says:
+
+```
+error[MEM-12]: `*values` cannot be borrowed exclusively here: it is borrowed at 5:24, and that borrow is used again at 7:17
+ --> r4.op:6:5
+  |
+6 |     values.push(*first * 2);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+  = hint: finish with the borrow first, or copy or clone out of it what is needed later
+  = in: r4.extend body/stmts[1]/expr
+```
+
+**r5.** The average of 1 and 2 is 1.5, and the average of no values is 0.0.
+
+```
+fn average(values: Span[u32]) -> f64 {
+    var sum: u64 = 0;
+    for v in values {
+        sum += *v;
+    }
+    return sum / values.len();
+}
+```
+
+The compiler says:
+
+```
+error[TYP-45]: `u64` is expected here, and this is `u32`
+ --> r5.op:4:16
+  |
+4 |         sum += *v;
+  |                ^^
+  = fix (auto): write `u64.from(*v)`
+  = in: r5.average body/stmts[1]/body/stmts[0]/value
+
+error[TYP-45]: `f64` is expected here, and this is `u64`
+ --> r5.op:6:12
+  |
+6 |     return sum / values.len();
+  |            ^^^^^^^^^^^^^^^^^^
+  = hint: `f64.round_from(sum / values.len())` gives the nearest `f64`
+  = fix (review): write `f64.round_from(sum / values.len())`
+  = in: r5.average body/stmts[2]/value
+
+error[TYP-45]: `u64` is expected here, and this is `usize`
+ --> r5.op:6:18
+  |
+6 |     return sum / values.len();
+  |                  ^^^^^^^^^^^^
+  = fix (auto): write `u64.from(values.len())`
+  = in: r5.average body/stmts[2]/value/rhs
+```
+
+**r6.** `first_word("  hi there")` is "hi".
+
+```
+/// The first word of a text whose words are divided by spaces, or "".
+fn first_word(text: str) -> str {
+    for w in text.split(' ') {
+        if not w.is_empty() {
+            return w;
+        }
+    }
+    return "";
+}
+```
+
+The compiler says:
+
+```
+error[MEM-20]: the result is a borrow or a view, so the function says which parameters it borrows from
+ --> r6.op:2:29
+  |
+2 | fn first_word(text: str) -> str {
+  |                             ^^^
+  = hint: write `-> T in NAME`, or `-> static T` if the result borrows only static data; it is never inferred
+  = fix (review): borrow from `text`
+  = in: r6.first_word
+```
+
+# PART 3: NOTES
+
+At most 10 short lines: what was unclear in this message or in the compiler's messages, where did you have to guess, and what would make it easier for an AI to write this language without mistakes?
+
+
+# HOW TO ANSWER
+
+Answer with one single code block and nothing else. A line with four slashes starts each part, exactly like this:
+
+```
+//// model: (your name and version)
+//// 1
+(the program for 1)
+//// 2
+...
+//// 6
+...
+//// r1
+(the repaired program r1)
+...
+//// r6
+...
+//// notes
+// (your notes)
+```

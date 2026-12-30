@@ -1,0 +1,89 @@
+use alloc.string.String;
+use alloc.vec.Vec;
+
+enum OrderError {
+    unknown_item(String),
+    not_enough(item: String, left: u32),
+    bad_number,
+}
+
+/// How many there are of each thing.
+struct Stock {
+    items: Vec[(String, u32)],
+}
+
+fn number(text: str) -> Option[u32] {
+    if text.is_empty() {
+        return Option.none;
+    }
+    var n: u32 = 0;
+    for c in text.chars() {
+        let digit: u32 = c.to_digit(10) orelse return Option.none;
+        let ten: u32 = n.checked_mul(10) orelse return Option.none;
+        n = ten.checked_add(digit) orelse return Option.none;
+    }
+    return Option.some(n);
+}
+
+impl Stock {
+    fn new() effects [] -> Stock {
+        return Stock(items: Vec.new());
+    }
+
+    fn find(&self, name: str) -> Option[usize] {
+        for (i, e) in self.items.span().iter().enumerate() {
+            if e.0.as_str() == name {
+                return Option.some(i);
+            }
+        }
+        return Option.none;
+    }
+
+    fn add(&mut self, name: str, count: u32) effects [alloc, trap] {
+        match self.find(name) {
+            Option.some(i) => {
+                self.items[i].1 += count;
+            }
+            Option.none => self.items.push((String.from(name), count)),
+        }
+    }
+
+    fn left(&self, name: str) -> Option[u32] {
+        let i: usize = self.find(name) orelse return Option.none;
+        return Option.some(self.items[i].1);
+    }
+
+    /// Takes what an order such as "apple 3, pear 2" asks for, and says how many things that are. If one
+    /// of them cannot be had, nothing is taken.
+    fn order(&mut self, text: str) fails OrderError effects [alloc, trap] -> u32 {
+        var wanted: Vec[(usize, u32)] = Vec.new();
+        for piece in text.split(',') {
+            let part: str = piece.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let space: usize = part.find(" ") orelse fail OrderError.bad_number;
+            let name: str = part[0..space];
+            let count: u32 = number(
+                part[space..part.len()].trim(),
+            ) orelse fail OrderError.bad_number;
+            let i: usize = self.find(name) orelse fail OrderError.unknown_item(String.from(name));
+            var left: u32 = self.items[i].1;
+            for w in wanted.span() {
+                if w.0 == i {
+                    left -= w.1;
+                }
+            }
+            if count > left {
+                fail OrderError.not_enough(item: String.from(name), left: left);
+            }
+            wanted.push((i, count));
+        }
+        var total: u32 = 0;
+        for w in wanted.span() {
+            self.items[w.0].1 -= w.1;
+            total += w.1;
+        }
+        return total;
+    }
+}

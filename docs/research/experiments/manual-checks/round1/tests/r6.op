@@ -1,0 +1,5 @@
+@test
+fn hidden_test() {
+    assert(first_word("  hi there") == "hi" and first_word("one") == "one");
+    assert(first_word("") == "" and first_word("   ") == "");
+}

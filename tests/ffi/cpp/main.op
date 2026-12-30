@@ -1,0 +1,70 @@
+//! Uses a library in C++: through functions with the C ABI, and through the symbols that C++ gives its own functions.
+
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.io;
+
+/// An object of the class `words::Counter`, which only C++ makes and destroys.
+struct Counter {
+    _private: [u8; 0],
+}
+
+/// `struct words::Range`, which has the layout of C.
+@layout(c)
+@derive(Copy, Clone)
+struct Range {
+    first: c.Long,
+    last: c.Long,
+}
+
+extern "c" {
+    fn words_new(least: c.Int) effects [alloc] -> PtrMut[Counter];
+
+    fn words_free(counter: PtrMut[Counter]) effects [];
+
+    fn words_parse(text: Ptr[u8], why: PtrMut[u8], room: usize) effects [alloc] -> c.Long;
+
+    /// `void Counter::add(const char *, unsigned long)`: the object is the first argument.
+    @link_name("_ZN5words7Counter3addEPKcm")
+    fn counter_add(this: PtrMut[Counter], text: Ptr[u8], length: usize) effects [alloc];
+
+    /// `long Counter::count(const char *) const`.
+    @link_name("_ZNK5words7Counter5countEPKc")
+    fn counter_count(this: Ptr[Counter], word: Ptr[u8]) effects [] -> c.Long;
+
+    /// `Range Counter::range() const`: such a small struct travels as in C.
+    @link_name("_ZNK5words7Counter5rangeEv")
+    fn counter_range(this: Ptr[Counter]) effects [] -> Range;
+
+    /// `double mean(const Range &)`: a reference is a pointer.
+    @link_name("_ZN5words4meanERKNS_5RangeE")
+    fn words_mean(range: Ptr[Range]) effects [] -> f64;
+
+    @link_name("_ZN5words9instancesEv")
+    fn words_instances() effects [] -> c.Int;
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: str = "one two one three one two";
+    unsafe("the counter is there until `words_free`, and the functions are declared as in words.hpp") {
+        let counter: PtrMut[Counter] = words_new(3);
+        counter_add(counter, text.as_bytes().ptr(), text.len());
+        let range: Range = counter_range(counter.as_ptr());
+        let (one, two) = (
+            counter_count(counter.as_ptr(), c"one".ptr()),
+            counter_count(counter.as_ptr(), c"two".ptr()),
+        );
+        io.println(
+            f"{one} {two} {range.first}..{range.last} {words_mean(Ptr.from(&range))} {words_instances()}",
+        );
+        words_free(counter);
+        var why: [u8; 64] = [0; 64];
+        let number: c.Long = words_parse(c"no number".ptr(), PtrMut.from(&mut why).cast[u8](), 64);
+        let said: str = CStr.from_ptr(Ptr.from(&why).cast[u8]()).to_str() orelse "?";
+        io.println(
+            f"{number} {said} {words_instances()} {words_parse(c"42".ptr(), PtrMut.null(), 0)}",
+        );
+    }
+}

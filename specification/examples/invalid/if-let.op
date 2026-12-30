@@ -1,0 +1,7 @@
+// expect: hint: Opoka has no `if let`
+fn first_or_zero(items: Span[u32]) -> u32 {
+    if let Option.some(x) = items.first() {
+        return *x;
+    }
+    return 0;
+}

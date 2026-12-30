@@ -1,0 +1,353 @@
+//! Handlers of interrupts and exceptions. Whatever they do to the registers, the interrupted code finds its own
+//! again, and what a handler changes on purpose arrives.
+
+use board;
+use core.arch.InterruptFrame;
+use core.mem.Volatile;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.trap.TrapReport;
+
+static TICKS: Atomic[u64] = Atomic.new(0);
+
+static EXCEPTIONS: Atomic[u64] = Atomic.new(0);
+
+/// Uses numbers of every kind, so that it needs many registers.
+@inline(never)
+fn work(seed: u64) effects [] -> u64 {
+    var x: f64 = f64.round_from(seed);
+    var y: f32 = 1.5;
+    var a: u64 = seed;
+    var b: u128 = u128.from(seed);
+    for i in 0..20_u64 {
+        x = x * 1.25 + f64.round_from(i);
+        y = y + f32.round_from(a & 7);
+        a = a.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        b = b.wrapping_mul(u128.from(a)).wrapping_add(3);
+    }
+    return a ^ u64.truncate(b >> 64) ^ x.to_bits() ^ u64.from(y.to_bits());
+}
+
+fn holds(what: str, right: bool) effects [io] {
+    board.write(what);
+    board.write(right ? ": right\n" : ": WRONG\n");
+}
+
+@entry
+fn start() effects [io, trap] -> never {
+    set_up();
+    holds("registers", registers_stay());
+    holds("two handlers", EXCEPTIONS.load(Ordering.relaxed) == 2);
+    holds("changed on purpose", changed());
+    // The clock interrupts this at any place.
+    let right: u64 = work(7);
+    var rounds: u64 = 0;
+    // On a machine that is busy, all of the ticks can come before the first round.
+    while TICKS.load(Ordering.relaxed) < 20 or rounds < 50 {
+        if work(7) != right {
+            holds("work", false);
+            board.leave(1);
+        }
+        rounds = rounds.wrapping_add(1);
+    }
+    holds("work", true);
+    board.leave(0);
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    board.write(report.what);
+    board.write(report.place);
+    board.leave(3);
+}
+
+// ---- ARM ----
+/// One place of 128 bytes for each kind of exception. The first four are for code that runs on another stack, and
+/// the last eight for programs with fewer rights; there are none here.
+@cfg(arch("aarch64"))
+@naked
+@section(".text.vectors")
+@align(2048)
+extern "c" fn vectors() effects [io] {
+    unsafe("only the processor comes here") {
+        asm(
+            ".rept 4",
+            "b .",
+            ".balign 128",
+            ".endr",
+            "b {0}",
+            ".balign 128",
+            "b {1}",
+            ".balign 128",
+            ".rept 10",
+            "b .",
+            ".balign 128",
+            ".endr",
+            in(sym) on_exception,
+            in(sym) on_tick,
+            options(noreturn),
+        );
+    }
+}
+
+@cfg(arch("aarch64"))
+@interrupt
+fn on_exception(frame: &mut InterruptFrame) effects [io] {
+    let _ = EXCEPTIONS.fetch_add_wrapping(1, Ordering.relaxed);
+    let _ = work(frame.elr);
+    if frame.x[0] == 1000 {
+        frame.x[0] = 1001;
+    }
+    frame.elr = frame.elr.wrapping_add(4);
+}
+
+@cfg(arch("aarch64"))
+fn register(base: usize, offset: usize) effects [] -> static &mut Volatile[u32] {
+    unsafe("the controller for interrupts has its registers there, and only one processor runs") {
+        return PtrMut[Volatile[u32]].from_address(base.wrapping_add(offset)).to_mut();
+    }
+}
+
+/// The clock that belongs to each processor, whose interrupt has the number 30.
+@cfg(arch("aarch64"))
+fn next_tick() effects [io] {
+    unsafe("only the clock changes") {
+        asm("msr cntp_tval_el0, {0}", "msr cntp_ctl_el0, {1}", in(reg) 20000_u64, in(reg) 1_u64);
+    }
+}
+
+@cfg(arch("aarch64"))
+@interrupt
+fn on_tick() effects [io] {
+    let number: u32 = register(0x0801_0000, 0x0c).read();
+    let _ = work(u64.from(number));
+    let _ = TICKS.fetch_add_wrapping(1, Ordering.relaxed);
+    next_tick();
+    register(0x0801_0000, 0x10).write(number);
+}
+
+@cfg(arch("aarch64"))
+fn set_up() effects [io] {
+    register(0x0800_0000, 0x000).write(1);
+    register(0x0800_0000, 0x100).write(1 << 30);
+    register(0x0801_0000, 0x004).write(0xff);
+    register(0x0801_0000, 0x000).write(1);
+    unsafe("the table is complete") {
+        asm(
+            "adrp x9, {0}",
+            "add x9, x9, :lo12:{0}",
+            "msr vbar_el1, x9",
+            "isb",
+            in(sym) vectors,
+            out("x9"),
+        );
+    }
+    next_tick();
+    unsafe("everything is ready for interrupts") {
+        asm("msr daifclr, #2");
+    }
+}
+
+/// Puts numbers in registers that a function may change, lets an exception come, and looks at them again. Twice,
+/// with two halves of them.
+@cfg(arch("aarch64"))
+fn registers_stay() effects [io, trap] -> bool {
+    var a: [u64; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    var f: [f64; 6] = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5];
+    var sign: u64 = 0;
+    unsafe("the handler goes on behind the instruction") {
+        asm(
+            "cmp x1, x2",
+            "brk #1",
+            "cset {17}, lt",
+            inout("x1") a[0],
+            inout("x2") a[1],
+            inout("x3") a[2],
+            inout("x4") a[3],
+            inout("x7") a[4],
+            inout("x8") a[5],
+            inout("x9") a[6],
+            inout("x12") a[7],
+            inout("x15") a[8],
+            inout("x16") a[9],
+            inout("x17") a[10],
+            inout("v0") f[0],
+            inout("v3") f[1],
+            inout("v7") f[2],
+            inout("v9") f[3],
+            inout("v16") f[4],
+            inout("v31") f[5],
+            out("x20") sign,
+        );
+        asm("udf #0", inout("x0") a[11]);
+    }
+    var fine: bool = sign == 1;
+    for (i, x) in a.span().iter().enumerate() {
+        fine = fine and *x == u64.from(i).wrapping_add(1);
+    }
+    for (i, x) in f.span().iter().enumerate() {
+        fine = fine and *x == f64.round_from(i) + 1.5;
+    }
+    return fine;
+}
+
+@cfg(arch("aarch64"))
+fn changed() effects [io] -> bool {
+    var x: u64 = 1000;
+    unsafe("the handler goes on behind the instruction") {
+        asm("brk #1", inout("x0") x);
+    }
+    return x == 1001;
+}
+
+// ---- a PC ----
+@cfg(arch("x86_64"))
+@align(16)
+static var TABLE: [[u64; 2]; 48] = [[0; 2]; 48];
+
+/// Puts the address of a handler in the table.
+@cfg(arch("x86_64"))
+fn install(number: usize, address: u64) effects [io, trap] {
+    let flags: u64 = 0x8e00_0008_0000;
+    unsafe("no interrupt comes while the table is written") {
+        TABLE[number] = [
+            (address & 0xffff) | flags | ((address & 0xffff_0000) << 32),
+            address >> 32,
+        ];
+    }
+}
+
+@cfg(arch("x86_64"))
+fn out_byte(port: u16, value: u8) effects [io] {
+    unsafe("the ports are those of the clock and of the controller for interrupts") {
+        asm("out dx, al", in("dx") port, in("al") value, options(nomem, nostack));
+    }
+}
+
+@cfg(arch("x86_64"))
+@interrupt
+fn on_tick() effects [io] {
+    let _ = work(TICKS.fetch_add_wrapping(1, Ordering.relaxed));
+    out_byte(0x20, 0x20);
+}
+
+@cfg(arch("x86_64"))
+@interrupt
+fn on_breakpoint(frame: &mut InterruptFrame) effects [io] {
+    let _ = EXCEPTIONS.fetch_add_wrapping(1, Ordering.relaxed);
+    let _ = work(frame.rip);
+    if frame.rax == 1000 {
+        frame.rax = 1001;
+    }
+}
+
+/// An instruction that is none has two bytes here.
+@cfg(arch("x86_64"))
+@interrupt
+fn on_invalid() effects [io] {
+    let _ = work(1);
+}
+
+/// The processor says why with a number: 0 for a read of what is not there.
+@cfg(arch("x86_64"))
+@interrupt
+fn on_page_fault(frame: &mut InterruptFrame, error: u64) effects [io] {
+    let _ = EXCEPTIONS.fetch_add_wrapping(1, Ordering.relaxed);
+    let _ = work(error);
+    if error == 0 and frame.error == 0 {
+        frame.rip = frame.rip.wrapping_add(3);
+    }
+}
+
+@cfg(arch("x86_64"))
+fn set_up() effects [io, trap] {
+    var tick: u64 = 0;
+    var breakpoint: u64 = 0;
+    var fault: u64 = 0;
+    unsafe("only addresses are taken") {
+        asm("lea {0}, [rip + {1}]", out(reg) tick, in(sym) on_tick);
+        asm("lea {0}, [rip + {1}]", out(reg) breakpoint, in(sym) on_breakpoint);
+        asm("lea {0}, [rip + {1}]", out(reg) fault, in(sym) on_page_fault);
+    }
+    install(32, tick);
+    install(3, breakpoint);
+    install(14, fault);
+    var place: [u64; 2] = [0; 2];
+    unsafe("the table stays where it is") {
+        place = [767 << 48, u64.from(PtrMut.from(&mut TABLE).addr())];
+        asm("lidt [{0} + 6]", in(reg) PtrMut.from(&mut place));
+    }
+    // The first 16 numbers belong to exceptions, so interrupts get those from 32 on. Only the clock may come.
+    let steps: [(u16, u8); 13] = [
+        (0x20, 0x11),
+        (0xa0, 0x11),
+        (0x21, 32),
+        (0xa1, 40),
+        (0x21, 4),
+        (0xa1, 2),
+        (0x21, 1),
+        (0xa1, 1),
+        (0x21, 0xfe),
+        (0xa1, 0xff),
+        (0x43, 0x34),
+        (0x40, 0x00),
+        (0x40, 0x10),
+    ];
+    for (port, value) in steps.span() {
+        out_byte(*port, *value);
+    }
+    unsafe("everything is ready for interrupts") {
+        asm("sti");
+    }
+}
+
+@cfg(arch("x86_64"))
+fn registers_stay() effects [io, trap] -> bool {
+    var a: [u64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    var f: [f64; 5] = [1.5, 2.5, 3.5, 4.5, 5.5];
+    var less: u8 = 0;
+    unsafe("the handlers go on behind the instructions") {
+        asm(
+            "cmp rcx, rdx",
+            "int3",
+            "mov rax, [rsi]",
+            "setl bl",
+            inout("rcx") a[0],
+            inout("rdx") a[1],
+            inout("rdi") a[2],
+            inout("r8") a[3],
+            inout("r9") a[4],
+            inout("r10") a[5],
+            inout("r11") a[6],
+            inout("r12") a[7],
+            inout("r14") a[8],
+            inout("r15") a[9],
+            inout("xmm0") f[0],
+            inout("xmm1") f[1],
+            inout("xmm6") f[2],
+            inout("xmm9") f[3],
+            inout("xmm15") f[4],
+            in("rsi") 0x7000_0000_0000_u64,
+            out("rax"),
+            out("bl") less,
+        );
+    }
+    var fine: bool = less == 1;
+    for (i, x) in a.span().iter().enumerate() {
+        fine = fine and *x == u64.from(i).wrapping_add(1);
+    }
+    for (i, x) in f.span().iter().enumerate() {
+        fine = fine and *x == f64.round_from(i) + 1.5;
+    }
+    return fine;
+}
+
+@cfg(arch("x86_64"))
+fn changed() effects [io] -> bool {
+    var x: u64 = 1000;
+    unsafe("the handler goes on behind the instruction") {
+        asm("int3", inout("rax") x);
+    }
+    return x == 1001;
+}

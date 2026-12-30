@@ -1,0 +1,44 @@
+//! A constant that is a number counts like a literal: what it divides by, shifts by or takes from an array cannot trap (EFF-5).
+
+const PAGE_BITS: u64 = 12;
+
+const PAGE: u64 = 1 << PAGE_BITS;
+
+const PARTS: usize = 4;
+
+const LAST: usize = PARTS - 1;
+
+/// None of this has the effect `trap`.
+fn place(address: u64, table: &[u64; PARTS]) effects [] -> (u64, u64, u64, u64) {
+    return (address / PAGE, address % PAGE, address >> PAGE_BITS, table[LAST]);
+}
+
+@test
+fn pages() {
+    assert(place(0x1234_5678, &[1, 2, 3, 4]) == (0x12345, 0x678, 0x12345, 4));
+}
+
+/// Neither has what is made of constants alone.
+fn end(address: u64) effects [] -> u64 {
+    return address.wrapping_add(PAGE - 1) & ~(PAGE - 1);
+}
+
+/// A calculation that does not work with these constants is no error, because it may never be reached.
+fn far(list: &[u64; PARTS]) -> u64 {
+    return PARTS > 9 ? list[PARTS - 9] : list[PARTS / 2];
+}
+
+fn changed(x: u64) effects [] -> u64 {
+    var y: u64 = x;
+    y /= PAGE;
+    y <<= PAGE_BITS;
+    y %= PAGE * 5;
+    return y;
+}
+
+@test
+fn calculations() {
+    assert(changed(0x7123) == 0x2000);
+    assert(end(1) == 4096 and end(4096) == 4096);
+    assert(far(&[1, 2, 3, 4]) == 3);
+}

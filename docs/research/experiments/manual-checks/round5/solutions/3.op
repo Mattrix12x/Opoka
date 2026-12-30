@@ -1,0 +1,179 @@
+use std.io;
+
+enum Pattern {
+    any,
+    set(not_in: bool, ranges: Vec[(char, char)]),
+    then(Box[Pattern], Box[Pattern]),
+    either(Box[Pattern], Box[Pattern]),
+    repeat(Box[Pattern], char),
+}
+
+struct Wrong {
+}
+
+struct Parser {
+    p: Vec[char],
+    at: usize,
+}
+
+fn plain(c: char) -> bool {
+    return (c >= 'a' and c <= 'z') or c.is_ascii_digit();
+}
+
+impl Parser {
+    fn here(&self) -> char {
+        return self.at < self.p.len() ? self.p[self.at] : ' ';
+    }
+
+    fn either(&mut self) fails Wrong effects [alloc, trap] -> Pattern {
+        var x: Pattern = try self.row();
+        while self.here() == '|' {
+            self.at += 1;
+            x = Pattern.either(Box.new(x), Box.new(try self.row()));
+        }
+        return x;
+    }
+
+    fn row(&mut self) fails Wrong effects [alloc, trap] -> Pattern {
+        var x: Pattern = try self.part();
+        while self.at < self.p.len() and self.here() != '|' and self.here() != ')' {
+            x = Pattern.then(Box.new(x), Box.new(try self.part()));
+        }
+        return x;
+    }
+
+    fn part(&mut self) fails Wrong effects [alloc, trap] -> Pattern {
+        let c: char = self.here();
+        self.at += 1;
+        var x: Pattern = Pattern.any;
+        if c == '(' {
+            x = try self.either();
+            if self.here() != ')' {
+                fail Wrong();
+            }
+            self.at += 1;
+        } else if c == '[' {
+            let not_in: bool = self.here() == '^';
+            if not_in {
+                self.at += 1;
+            }
+            var ranges: Vec[(char, char)] = Vec.new();
+            while self.here() != ']' {
+                let a: char = self.here();
+                self.at += 1;
+                var b: char = a;
+                if self.here() == '-' {
+                    self.at += 1;
+                    b = self.here();
+                    self.at += 1;
+                }
+                if not plain(a) or not plain(b) or a > b {
+                    fail Wrong();
+                }
+                ranges.push((a, b));
+            }
+            self.at += 1;
+            if ranges.is_empty() {
+                fail Wrong();
+            }
+            x = Pattern.set(not_in: not_in, ranges: ranges);
+        } else if plain(c) {
+            x = Pattern.set(not_in: false, ranges: Vec.from([(c, c)]));
+        } else if c != '.' {
+            fail Wrong();
+        }
+        let how: char = self.here();
+        if how == '*' or how == '+' or how == '?' {
+            self.at += 1;
+            return Pattern.repeat(Box.new(x), how);
+        }
+        return x;
+    }
+}
+
+fn after(p: &Pattern, text: Span[char], start: Span[bool]) effects [alloc, trap] -> Vec[bool] {
+    var to: Vec[bool] = Vec.filled(start.len(), false);
+    match p {
+        Pattern.any => {
+            for i in 0..text.len() {
+                to[i + 1] = start[i];
+            }
+        }
+        Pattern.set(not_in, ranges) => {
+            for (i, c) in text.iter().enumerate() {
+                let inside: bool = ranges.iter().any(fn [c] (r: &(char, char)) -> bool {
+                    return r.0 <= *c and *c <= r.1;
+                });
+                to[i + 1] = start[i] and inside != *not_in;
+            }
+        }
+        Pattern.then(a, b) => {
+            return after(b, text, after(a, text, start).span());
+        }
+        Pattern.either(a, b) => {
+            let x: Vec[bool] = after(a, text, start);
+            let y: Vec[bool] = after(b, text, start);
+            for i in 0..to.len() {
+                to[i] = x[i] or y[i];
+            }
+        }
+        Pattern.repeat(a, how) => {
+            var new: Vec[bool] = start.to_vec();
+            loop {
+                new = after(a, text, new.span());
+                var more: bool = false;
+                for i in 0..to.len() {
+                    new[i] = new[i] and not to[i];
+                    to[i] = to[i] or new[i];
+                    more = more or new[i];
+                }
+                if not more or *how == '?' {
+                    break;
+                }
+            }
+            if *how != '+' {
+                for i in 0..to.len() {
+                    to[i] = to[i] or start[i];
+                }
+            }
+        }
+    }
+    return to;
+}
+
+fn parse(p: str) fails Wrong effects [alloc, trap] -> Pattern {
+    var parser: Parser = Parser(p: p.chars().collect(), at: 0);
+    let x: Pattern = try parser.either();
+    if parser.at < parser.p.len() {
+        fail Wrong();
+    }
+    return x;
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no text");
+    for l in text.lines() {
+        if l.is_empty() {
+            continue;
+        }
+        let (p, t) = l.split_once(' ') orelse (l, "");
+        let x: Pattern = parse(p) catch _ {
+            io.println("error: pattern");
+            continue;
+        };
+        let chars: Vec[char] = t.chars().collect();
+        var start: Vec[bool] = Vec.filled(chars.len() + 1, false);
+        start[0] = true;
+        let ends: Vec[bool] = after(&x, chars.span(), start.span());
+        var best: Option[usize] = Option.none;
+        for i in 0..ends.len() {
+            if ends[i] {
+                best = Option.some(i);
+            }
+        }
+        match best {
+            Option.some(n) => io.println(n),
+            Option.none => io.println("none"),
+        }
+    }
+}

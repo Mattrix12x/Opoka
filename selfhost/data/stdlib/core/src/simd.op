@@ -1,0 +1,1465 @@
+//! Calculating with several numbers at once.
+//!
+//! A `Simd[f32, 8]` holds eight numbers, its lanes, and `a + b` adds them pair by pair. Optimised builds use the vector instructions
+//! of the processor for that, those of every one of its kind or, with `--cpu`, those of the one that is named. Without them, it is a loop.
+//! So the result is the same everywhere.
+
+use core.num.Integer;
+use core.num.Number;
+use core.ops.Index;
+use core.ops.IndexMut;
+
+/// So many numbers of one type. 2, 4, 8, 16, 32 and 64 fit what processors have.
+@derive(Copy, Clone, PartialEq)
+pub struct Simd[T: Lane, const N: usize] {
+    lanes: [T; N],
+}
+
+/// An answer for each lane, as `a.less(b)` gives it.
+@derive(Copy, Clone, PartialEq, Eq)
+pub struct Mask[const N: usize] {
+    lanes: [bool; N],
+}
+
+/// What `+`, `-`, `*`, `/` and `%` do with two vectors (TYP-25).
+pub trait Arithmetic {
+    fn plus(self, other: Self) -> static Self;
+    fn minus(self, other: Self) -> static Self;
+    fn times(self, other: Self) -> static Self;
+    fn divided(self, other: Self) -> static Self;
+    fn remainder(self, other: Self) -> static Self;
+}
+
+/// What `&`, `|`, `^`, `<<` and `>>` do with vectors of whole numbers (TYP-25). A shift moves each lane by the same count.
+pub trait Bitwise {
+    fn both(self, other: Self) -> static Self;
+    fn either(self, other: Self) -> static Self;
+    fn differing(self, other: Self) -> static Self;
+    fn shifted_left(self, by: u32) -> static Self;
+    fn shifted_right(self, by: u32) -> static Self;
+}
+
+impl[T: Lane, const N: usize] Arithmetic for Simd[T, N] {
+    @inline(always)
+    fn plus(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].quick_plus(other.lanes[i]);
+        }
+        var lost: T = T.ZERO;
+        for i in 0..N {
+            lost = lost.noted(self.lanes[i].plus_lost(other.lanes[i], out.lanes[i]));
+        }
+        if lost.is_lost() {
+            trap("addition overflows");
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn minus(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].quick_minus(other.lanes[i]);
+        }
+        var lost: T = T.ZERO;
+        for i in 0..N {
+            lost = lost.noted(self.lanes[i].minus_lost(other.lanes[i], out.lanes[i]));
+        }
+        if lost.is_lost() {
+            trap("subtraction overflows");
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn times(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] * other.lanes[i];
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn divided(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] / other.lanes[i];
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn remainder(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] % other.lanes[i];
+        }
+        return out;
+    }
+}
+
+impl[T: Bits, const N: usize] Bitwise for Simd[T, N] {
+    @inline(always)
+    fn both(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].both(other.lanes[i]);
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn either(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].either(other.lanes[i]);
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn differing(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].differing(other.lanes[i]);
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].shifted_left(by);
+        }
+        return out;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].shifted_right(by);
+        }
+        return out;
+    }
+}
+
+impl[T: Lane, const N: usize] Simd[T, N] {
+    /// The same number in every lane.
+    @inline(always)
+    pub fn splat(x: T) effects [] -> Simd[T, N] {
+        return Simd(lanes: [x; N]);
+    }
+
+    @inline(always)
+    pub fn from_array(lanes: [T; N]) effects [] -> Simd[T, N] {
+        return Simd(lanes: lanes);
+    }
+
+    @inline(always)
+    pub fn to_array(self) effects [] -> [T; N] {
+        return self.lanes;
+    }
+
+    /// The first `N` numbers of a view. Traps if there are fewer.
+    @inline(always)
+    pub fn load(from: Span[T]) -> Simd[T, N] {
+        let all: Span[T] = from[0..N];
+        var out: Simd[T, N] = Simd(lanes: [T.ZERO; N]);
+        for i in 0..N {
+            out.lanes[i] = all[i];
+        }
+        return out;
+    }
+
+    /// The first numbers of a view, and this one in the lanes for which there are none.
+    @inline(always)
+    pub fn load_or(from: Span[T], other: T) -> Simd[T, N] {
+        var out: Simd[T, N] = Simd(lanes: [other; N]);
+        for i in 0..N.min(from.len()) {
+            out.lanes[i] = from[i];
+        }
+        return out;
+    }
+
+    /// Writes all lanes to the first `N` places. Traps if there are fewer.
+    @inline(always)
+    pub fn store(self, to: SpanMut[T]) {
+        let all: SpanMut[T] = to[0..N];
+        for i in 0..N {
+            all[i] = self.lanes[i];
+        }
+    }
+
+    /// What a function makes of each lane.
+    @inline(always)
+    pub fn map[U: Lane, F: Fn(T) effects [trap, F] -> U](
+        self,
+        f: F,
+    ) effects [trap, F] -> Simd[U, N] {
+        var out: Simd[U, N] = Simd(lanes: [U.ZERO; N]);
+        for i in 0..N {
+            out.lanes[i] = f(self.lanes[i]);
+        }
+        return out;
+    }
+
+    /// The sum of all lanes. They are added pair by pair, the first half to the second one, so floats round in the same way everywhere.
+    @inline(always)
+    pub fn sum(self) -> T {
+        var part: [T; N] = self.lanes;
+        var n: usize = N;
+        while n > 1 {
+            let half: usize = n / 2;
+            for i in 0..half {
+                part[i] = part[i] + part[n - half + i];
+            }
+            n -= half;
+        }
+        return N == 0 ? T.ZERO : part[0];
+    }
+
+    /// The smaller number of each pair of lanes.
+    @inline(always)
+    pub fn least(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = other.lanes[i] < self.lanes[i] ? other.lanes[i] : self.lanes[i];
+        }
+        return out;
+    }
+
+    /// The larger number of each pair of lanes.
+    @inline(always)
+    pub fn greatest(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] < other.lanes[i] ? other.lanes[i] : self.lanes[i];
+        }
+        return out;
+    }
+
+    /// The lanes in another order: lane `i` of the result is lane `from[i]` of this one.
+    @inline(always)
+    pub fn pick[const M: usize](self, from: [usize; M]) -> Simd[T, M] {
+        var out: Simd[T, M] = Simd(lanes: [T.ZERO; M]);
+        for i in 0..M {
+            out.lanes[i] = self.lanes[from[i]];
+        }
+        return out;
+    }
+
+    /// In which lanes this is less.
+    @inline(always)
+    pub fn less(self, other: Simd[T, N]) -> Mask[N] {
+        var out: Mask[N] = Mask(lanes: [false; N]);
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] < other.lanes[i];
+        }
+        return out;
+    }
+
+    /// In which lanes this is less or the same.
+    @inline(always)
+    pub fn at_most(self, other: Simd[T, N]) -> Mask[N] {
+        var out: Mask[N] = Mask(lanes: [false; N]);
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] <= other.lanes[i];
+        }
+        return out;
+    }
+
+    /// In which lanes both are the same.
+    @inline(always)
+    pub fn same(self, other: Simd[T, N]) -> Mask[N] {
+        var out: Mask[N] = Mask(lanes: [false; N]);
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] == other.lanes[i];
+        }
+        return out;
+    }
+}
+
+impl[T: Bits, const N: usize] Simd[T, N] {
+    /// The sum of each pair of lanes, with the bits that fit.
+    @inline(always)
+    pub fn wrapping_plus(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].wrapping_plus(other.lanes[i]);
+        }
+        return out;
+    }
+
+    /// The difference of each pair of lanes, with the bits that fit.
+    @inline(always)
+    pub fn wrapping_minus(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].wrapping_minus(other.lanes[i]);
+        }
+        return out;
+    }
+
+    /// The product of each pair of lanes, with the bits that fit.
+    @inline(always)
+    pub fn wrapping_times(self, other: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].wrapping_times(other.lanes[i]);
+        }
+        return out;
+    }
+}
+
+impl[const N: usize] Simd[f32, N] {
+    /// Each lane without its sign.
+    @inline(always)
+    pub fn abs(self) -> Simd[f32, N] {
+        var out: Simd[f32, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].abs();
+        }
+        return out;
+    }
+
+    /// The square root of each lane.
+    @inline(always)
+    pub fn sqrt(self) -> Simd[f32, N] {
+        var out: Simd[f32, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].sqrt();
+        }
+        return out;
+    }
+
+    /// Each lane, down to a whole number.
+    @inline(always)
+    pub fn floor(self) -> Simd[f32, N] {
+        var out: Simd[f32, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].floor();
+        }
+        return out;
+    }
+
+    /// Each lane, up to a whole number.
+    @inline(always)
+    pub fn ceil(self) -> Simd[f32, N] {
+        var out: Simd[f32, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].ceil();
+        }
+        return out;
+    }
+}
+
+impl[const N: usize] Simd[f64, N] {
+    /// Each lane without its sign.
+    @inline(always)
+    pub fn abs(self) -> Simd[f64, N] {
+        var out: Simd[f64, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].abs();
+        }
+        return out;
+    }
+
+    /// The square root of each lane.
+    @inline(always)
+    pub fn sqrt(self) -> Simd[f64, N] {
+        var out: Simd[f64, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].sqrt();
+        }
+        return out;
+    }
+
+    /// Each lane, down to a whole number.
+    @inline(always)
+    pub fn floor(self) -> Simd[f64, N] {
+        var out: Simd[f64, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].floor();
+        }
+        return out;
+    }
+
+    /// Each lane, up to a whole number.
+    @inline(always)
+    pub fn ceil(self) -> Simd[f64, N] {
+        var out: Simd[f64, N] = self;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i].ceil();
+        }
+        return out;
+    }
+}
+
+/// A lane, by its number.
+impl[T: Lane, const N: usize] Index for Simd[T, N] {
+    type Item = T;
+
+    @inline(always)
+    fn at(&self, i: usize) -> &T in self {
+        return &self.lanes[i];
+    }
+}
+
+impl[T: Lane, const N: usize] IndexMut for Simd[T, N] {
+    @inline(always)
+    fn at_mut(&mut self, i: usize) -> &mut T in self {
+        return &mut self.lanes[i];
+    }
+}
+
+impl[T: Lane + Format, const N: usize] Format for Simd[T, N] {
+    fn format(&self, to: &mut core.fmt.Formatter) {
+        self.lanes.span().format(to);
+    }
+}
+
+impl[const N: usize] Mask[N] {
+    @inline(always)
+    pub fn from_array(lanes: [bool; N]) effects [] -> Mask[N] {
+        return Mask(lanes: lanes);
+    }
+
+    @inline(always)
+    pub fn to_array(self) effects [] -> [bool; N] {
+        return self.lanes;
+    }
+
+    /// The lanes of the first one where the answer is yes, and those of the second one elsewhere.
+    @inline(always)
+    pub fn choose[T: Lane](self, yes: Simd[T, N], no: Simd[T, N]) -> Simd[T, N] {
+        var out: Simd[T, N] = no;
+        for i in 0..N {
+            out.lanes[i] = self.lanes[i] ? yes.lanes[i] : no.lanes[i];
+        }
+        return out;
+    }
+
+    @inline(always)
+    pub fn any(self) -> bool {
+        var out: bool = false;
+        for i in 0..N {
+            out = out != self.lanes[i] ? true : out;
+        }
+        return out;
+    }
+
+    @inline(always)
+    pub fn all(self) -> bool {
+        return not self.inverted().any();
+    }
+
+    @inline(always)
+    pub fn inverted(self) -> Mask[N] {
+        var out: Mask[N] = self;
+        for i in 0..N {
+            out.lanes[i] = not self.lanes[i];
+        }
+        return out;
+    }
+
+    /// In how many lanes the answer is yes.
+    @inline(always)
+    pub fn count(self) -> usize {
+        var n: usize = 0;
+        for i in 0..N {
+            n += usize.from(self.lanes[i]);
+        }
+        return n;
+    }
+
+    /// The first lane where the answer is yes.
+    @inline(always)
+    pub fn first(self) -> Option[usize] {
+        for i in 0..N {
+            if self.lanes[i] {
+                return Option.some(i);
+            }
+        }
+        return Option.none;
+    }
+}
+
+/// Numbers that a lane can hold. Sums and differences are calculated for all lanes at once, and what does not fit is noticed after that:
+/// the highest bit of what `plus_lost` and `minus_lost` give says it.
+pub trait Lane: Number {
+    fn quick_plus(self, other: Self) effects [] -> static Self;
+    fn quick_minus(self, other: Self) effects [] -> static Self;
+    fn plus_lost(self, other: Self, sum: Self) effects [] -> static Self;
+    fn minus_lost(self, other: Self, rest: Self) effects [] -> static Self;
+    /// Both notes together.
+    fn noted(self, other: Self) effects [] -> static Self;
+    fn is_lost(self) effects [] -> bool;
+}
+
+impl Lane for i8 {
+    @inline(always)
+    fn quick_plus(self, other: i8) effects [] -> i8 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: i8) effects [] -> i8 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: i8, sum: i8) effects [] -> i8 {
+        return (self ^ sum) & (other ^ sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: i8, rest: i8) effects [] -> i8 {
+        return (self ^ other) & (self ^ rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: i8) effects [] -> i8 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self < 0;
+    }
+}
+
+impl Lane for i16 {
+    @inline(always)
+    fn quick_plus(self, other: i16) effects [] -> i16 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: i16) effects [] -> i16 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: i16, sum: i16) effects [] -> i16 {
+        return (self ^ sum) & (other ^ sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: i16, rest: i16) effects [] -> i16 {
+        return (self ^ other) & (self ^ rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: i16) effects [] -> i16 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self < 0;
+    }
+}
+
+impl Lane for i32 {
+    @inline(always)
+    fn quick_plus(self, other: i32) effects [] -> i32 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: i32) effects [] -> i32 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: i32, sum: i32) effects [] -> i32 {
+        return (self ^ sum) & (other ^ sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: i32, rest: i32) effects [] -> i32 {
+        return (self ^ other) & (self ^ rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: i32) effects [] -> i32 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self < 0;
+    }
+}
+
+impl Lane for i64 {
+    @inline(always)
+    fn quick_plus(self, other: i64) effects [] -> i64 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: i64) effects [] -> i64 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: i64, sum: i64) effects [] -> i64 {
+        return (self ^ sum) & (other ^ sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: i64, rest: i64) effects [] -> i64 {
+        return (self ^ other) & (self ^ rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: i64) effects [] -> i64 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self < 0;
+    }
+}
+
+impl Lane for i128 {
+    @inline(always)
+    fn quick_plus(self, other: i128) effects [] -> i128 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: i128) effects [] -> i128 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: i128, sum: i128) effects [] -> i128 {
+        return (self ^ sum) & (other ^ sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: i128, rest: i128) effects [] -> i128 {
+        return (self ^ other) & (self ^ rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: i128) effects [] -> i128 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self < 0;
+    }
+}
+
+impl Lane for isize {
+    @inline(always)
+    fn quick_plus(self, other: isize) effects [] -> isize {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: isize) effects [] -> isize {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: isize, sum: isize) effects [] -> isize {
+        return (self ^ sum) & (other ^ sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: isize, rest: isize) effects [] -> isize {
+        return (self ^ other) & (self ^ rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: isize) effects [] -> isize {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self < 0;
+    }
+}
+
+impl Lane for u8 {
+    @inline(always)
+    fn quick_plus(self, other: u8) effects [] -> u8 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: u8) effects [] -> u8 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: u8, sum: u8) effects [] -> u8 {
+        return (self & other) | ((self | other) & ~sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: u8, rest: u8) effects [] -> u8 {
+        return (~self & other) | ((~self | other) & rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: u8) effects [] -> u8 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self > u8.MAX / 2;
+    }
+}
+
+impl Lane for u16 {
+    @inline(always)
+    fn quick_plus(self, other: u16) effects [] -> u16 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: u16) effects [] -> u16 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: u16, sum: u16) effects [] -> u16 {
+        return (self & other) | ((self | other) & ~sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: u16, rest: u16) effects [] -> u16 {
+        return (~self & other) | ((~self | other) & rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: u16) effects [] -> u16 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self > u16.MAX / 2;
+    }
+}
+
+impl Lane for u32 {
+    @inline(always)
+    fn quick_plus(self, other: u32) effects [] -> u32 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: u32) effects [] -> u32 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: u32, sum: u32) effects [] -> u32 {
+        return (self & other) | ((self | other) & ~sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: u32, rest: u32) effects [] -> u32 {
+        return (~self & other) | ((~self | other) & rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: u32) effects [] -> u32 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self > u32.MAX / 2;
+    }
+}
+
+impl Lane for u64 {
+    @inline(always)
+    fn quick_plus(self, other: u64) effects [] -> u64 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: u64) effects [] -> u64 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: u64, sum: u64) effects [] -> u64 {
+        return (self & other) | ((self | other) & ~sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: u64, rest: u64) effects [] -> u64 {
+        return (~self & other) | ((~self | other) & rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: u64) effects [] -> u64 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self > u64.MAX / 2;
+    }
+}
+
+impl Lane for u128 {
+    @inline(always)
+    fn quick_plus(self, other: u128) effects [] -> u128 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: u128) effects [] -> u128 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: u128, sum: u128) effects [] -> u128 {
+        return (self & other) | ((self | other) & ~sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: u128, rest: u128) effects [] -> u128 {
+        return (~self & other) | ((~self | other) & rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: u128) effects [] -> u128 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self > u128.MAX / 2;
+    }
+}
+
+impl Lane for usize {
+    @inline(always)
+    fn quick_plus(self, other: usize) effects [] -> usize {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: usize) effects [] -> usize {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn plus_lost(self, other: usize, sum: usize) effects [] -> usize {
+        return (self & other) | ((self | other) & ~sum);
+    }
+
+    @inline(always)
+    fn minus_lost(self, other: usize, rest: usize) effects [] -> usize {
+        return (~self & other) | ((~self | other) & rest);
+    }
+
+    @inline(always)
+    fn noted(self, other: usize) effects [] -> usize {
+        return self | other;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return self > usize.MAX / 2;
+    }
+}
+
+impl Lane for f32 {
+    @inline(always)
+    fn quick_plus(self, other: f32) effects [] -> f32 {
+        return self + other;
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: f32) effects [] -> f32 {
+        return self - other;
+    }
+
+    @inline(always)
+    fn plus_lost(self, _other: f32, _sum: f32) effects [] -> f32 {
+        return 0.0;
+    }
+
+    @inline(always)
+    fn minus_lost(self, _other: f32, _rest: f32) effects [] -> f32 {
+        return 0.0;
+    }
+
+    @inline(always)
+    fn noted(self, _other: f32) effects [] -> f32 {
+        return 0.0;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return false;
+    }
+}
+
+impl Lane for f64 {
+    @inline(always)
+    fn quick_plus(self, other: f64) effects [] -> f64 {
+        return self + other;
+    }
+
+    @inline(always)
+    fn quick_minus(self, other: f64) effects [] -> f64 {
+        return self - other;
+    }
+
+    @inline(always)
+    fn plus_lost(self, _other: f64, _sum: f64) effects [] -> f64 {
+        return 0.0;
+    }
+
+    @inline(always)
+    fn minus_lost(self, _other: f64, _rest: f64) effects [] -> f64 {
+        return 0.0;
+    }
+
+    @inline(always)
+    fn noted(self, _other: f64) effects [] -> f64 {
+        return 0.0;
+    }
+
+    @inline(always)
+    fn is_lost(self) effects [] -> bool {
+        return false;
+    }
+}
+
+/// Whole numbers, for what `Integer` leaves out: their bits, and calculations that wrap around.
+pub trait Bits: Lane + Integer {
+    fn both(self, other: Self) effects [] -> static Self;
+    fn either(self, other: Self) effects [] -> static Self;
+    fn differing(self, other: Self) effects [] -> static Self;
+    fn shifted_left(self, by: u32) -> static Self;
+    fn shifted_right(self, by: u32) -> static Self;
+    fn wrapping_plus(self, other: Self) effects [] -> static Self;
+    fn wrapping_minus(self, other: Self) effects [] -> static Self;
+    fn wrapping_times(self, other: Self) effects [] -> static Self;
+}
+
+impl Bits for i8 {
+    @inline(always)
+    fn both(self, other: i8) effects [] -> i8 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: i8) effects [] -> i8 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: i8) effects [] -> i8 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> i8 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> i8 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: i8) effects [] -> i8 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: i8) effects [] -> i8 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: i8) effects [] -> i8 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for i16 {
+    @inline(always)
+    fn both(self, other: i16) effects [] -> i16 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: i16) effects [] -> i16 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: i16) effects [] -> i16 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> i16 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> i16 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: i16) effects [] -> i16 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: i16) effects [] -> i16 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: i16) effects [] -> i16 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for i32 {
+    @inline(always)
+    fn both(self, other: i32) effects [] -> i32 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: i32) effects [] -> i32 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: i32) effects [] -> i32 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> i32 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> i32 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: i32) effects [] -> i32 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: i32) effects [] -> i32 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: i32) effects [] -> i32 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for i64 {
+    @inline(always)
+    fn both(self, other: i64) effects [] -> i64 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: i64) effects [] -> i64 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: i64) effects [] -> i64 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> i64 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> i64 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: i64) effects [] -> i64 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: i64) effects [] -> i64 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: i64) effects [] -> i64 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for i128 {
+    @inline(always)
+    fn both(self, other: i128) effects [] -> i128 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: i128) effects [] -> i128 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: i128) effects [] -> i128 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> i128 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> i128 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: i128) effects [] -> i128 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: i128) effects [] -> i128 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: i128) effects [] -> i128 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for u8 {
+    @inline(always)
+    fn both(self, other: u8) effects [] -> u8 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: u8) effects [] -> u8 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: u8) effects [] -> u8 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> u8 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> u8 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: u8) effects [] -> u8 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: u8) effects [] -> u8 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: u8) effects [] -> u8 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for u16 {
+    @inline(always)
+    fn both(self, other: u16) effects [] -> u16 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: u16) effects [] -> u16 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: u16) effects [] -> u16 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> u16 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> u16 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: u16) effects [] -> u16 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: u16) effects [] -> u16 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: u16) effects [] -> u16 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for u32 {
+    @inline(always)
+    fn both(self, other: u32) effects [] -> u32 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: u32) effects [] -> u32 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: u32) effects [] -> u32 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> u32 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> u32 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: u32) effects [] -> u32 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: u32) effects [] -> u32 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: u32) effects [] -> u32 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for u64 {
+    @inline(always)
+    fn both(self, other: u64) effects [] -> u64 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: u64) effects [] -> u64 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: u64) effects [] -> u64 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> u64 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> u64 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: u64) effects [] -> u64 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: u64) effects [] -> u64 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: u64) effects [] -> u64 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for u128 {
+    @inline(always)
+    fn both(self, other: u128) effects [] -> u128 {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: u128) effects [] -> u128 {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: u128) effects [] -> u128 {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> u128 {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> u128 {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: u128) effects [] -> u128 {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: u128) effects [] -> u128 {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: u128) effects [] -> u128 {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for isize {
+    @inline(always)
+    fn both(self, other: isize) effects [] -> isize {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: isize) effects [] -> isize {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: isize) effects [] -> isize {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> isize {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> isize {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: isize) effects [] -> isize {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: isize) effects [] -> isize {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: isize) effects [] -> isize {
+        return self.wrapping_mul(other);
+    }
+}
+
+impl Bits for usize {
+    @inline(always)
+    fn both(self, other: usize) effects [] -> usize {
+        return self & other;
+    }
+
+    @inline(always)
+    fn either(self, other: usize) effects [] -> usize {
+        return self | other;
+    }
+
+    @inline(always)
+    fn differing(self, other: usize) effects [] -> usize {
+        return self ^ other;
+    }
+
+    @inline(always)
+    fn shifted_left(self, by: u32) -> usize {
+        return self << by;
+    }
+
+    @inline(always)
+    fn shifted_right(self, by: u32) -> usize {
+        return self >> by;
+    }
+
+    @inline(always)
+    fn wrapping_plus(self, other: usize) effects [] -> usize {
+        return self.wrapping_add(other);
+    }
+
+    @inline(always)
+    fn wrapping_minus(self, other: usize) effects [] -> usize {
+        return self.wrapping_sub(other);
+    }
+
+    @inline(always)
+    fn wrapping_times(self, other: usize) effects [] -> usize {
+        return self.wrapping_mul(other);
+    }
+}

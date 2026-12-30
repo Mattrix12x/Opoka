@@ -1,0 +1,4 @@
+// expect: Opoka has only line comments
+/* A C-style comment. */
+fn f() {
+}

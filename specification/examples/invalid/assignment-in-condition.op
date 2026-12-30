@@ -1,0 +1,7 @@
+// expect: hint: an assignment is a statement
+fn is_five(x: u32) -> bool {
+    if x = 5 {
+        return true;
+    }
+    return false;
+}

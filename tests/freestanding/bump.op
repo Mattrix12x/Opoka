@@ -1,0 +1,62 @@
+//! A heap for programs that bring their own: memory from the start of a block to its end.
+
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+const SIZE: usize = 4 * 1024 * 1024;
+
+@align(4096)
+static var MEMORY: [u8; SIZE] = [0; SIZE];
+
+/// Gives memory from the start of a block to its end. What comes back is used again only if it was the last.
+struct Bump {
+    used: Atomic[usize],
+}
+
+@global_allocator
+static HEAP: Bump = Bump(used: Atomic.new(0));
+
+unsafe("each part of the block is given to one caller, until that one gives it back") impl Allocator for Bump {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        var used: usize = self.used.load(Ordering.relaxed);
+        loop {
+            let mask: usize = layout.align.wrapping_sub(1);
+            let start: usize = used.wrapping_add(mask) & ~mask;
+            let end: usize = start.wrapping_add(layout.size);
+            if end > SIZE or end < start {
+                fail AllocError();
+            }
+            let _ = self.used.compare_exchange(
+                used,
+                end,
+                Ordering.acq_rel,
+                Ordering.relaxed,
+            ) catch now {
+                used = now;
+                continue;
+            };
+            unsafe("`start` is inside the block") {
+                return PtrMut.from(&mut MEMORY).cast[u8]().add(start);
+            }
+        }
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        unsafe("only the address is taken") {
+            let start: usize = ptr.addr().wrapping_sub(PtrMut.from(&mut MEMORY).addr());
+            let end: usize = start.wrapping_add(layout.size);
+            let _ = self.used.compare_exchange(
+                end,
+                start,
+                Ordering.acq_rel,
+                Ordering.relaxed,
+            ) catch now => now;
+        }
+    }
+}

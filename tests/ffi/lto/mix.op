@@ -1,0 +1,7 @@
+@export("mix")
+pub extern "c" fn mix(x: u64) effects [] -> u64 {
+    var h: u64 = x;
+    h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h = (h ^ (h >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    return h ^ (h >> 33);
+}

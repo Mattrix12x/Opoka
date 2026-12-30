@@ -1,0 +1,156 @@
+//! Atomic operations, fences and volatile accesses. One thread runs them, so what they give is known.
+
+use core.atomic;
+use core.mem.Volatile;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+@test
+fn numbers() {
+    let a: Atomic[u32] = Atomic.new(10);
+    assert(a.load(Ordering.relaxed) == 10 and a.load(Ordering.acquire) == 10);
+    a.store(12, Ordering.release);
+    assert(a.swap(20, Ordering.acq_rel) == 12);
+    assert(a.fetch_add_wrapping(5, Ordering.relaxed) == 20);
+    assert(a.fetch_sub_wrapping(26, Ordering.seq_cst) == 25);
+    assert(a.load(Ordering.seq_cst) == u32.MAX);
+    assert(a.fetch_and(0xff00, Ordering.relaxed) == u32.MAX);
+    assert(a.fetch_or(0x0011, Ordering.relaxed) == 0xff00);
+    assert(a.fetch_xor(0x1001, Ordering.relaxed) == 0xff11);
+    assert(a.fetch_min(7, Ordering.relaxed) == 0xef10);
+    assert(a.fetch_min(9, Ordering.relaxed) == 7);
+    assert(a.fetch_max(8, Ordering.relaxed) == 7);
+    assert(a.load(Ordering.relaxed) == 8);
+}
+
+@test
+fn signs_and_widths() {
+    let a: Atomic[i16] = Atomic.new(-5);
+    assert(a.fetch_max(3, Ordering.relaxed) == -5 and a.fetch_min(-300, Ordering.relaxed) == 3);
+    assert(a.fetch_sub_wrapping(i16.MAX, Ordering.relaxed) == -300);
+    assert(a.load(Ordering.relaxed) == i16.MAX - 298);
+    // Narrower than the bytes that hold it: the result wraps where the type does.
+    let b: Atomic[u7] = Atomic.new(120);
+    assert(b.fetch_add_wrapping(10, Ordering.relaxed) == 120 and b.load(Ordering.relaxed) == 2);
+    assert(b.fetch_sub_wrapping(3, Ordering.relaxed) == 2 and b.load(Ordering.relaxed) == 127);
+    let c: Atomic[i12] = Atomic.new(i12.MAX);
+    assert(c.fetch_add_wrapping(1, Ordering.acq_rel) == i12.MAX);
+    assert(c.fetch_or(1, Ordering.relaxed) == i12.MIN and c.load(Ordering.relaxed) == i12.MIN + 1);
+    let d: Atomic[u64] = Atomic.new(1 << 63);
+    assert(d.fetch_add_wrapping(1 << 63, Ordering.relaxed) == (1 << 63));
+    assert(d.load(Ordering.relaxed) == 0);
+}
+
+@test
+fn truth_and_pointers() {
+    let a: Atomic[bool] = Atomic.new(false);
+    assert(not a.fetch_or(true, Ordering.relaxed) and a.fetch_xor(true, Ordering.relaxed));
+    assert(not a.fetch_and(true, Ordering.relaxed) and not a.swap(true, Ordering.relaxed));
+    assert(a.load(Ordering.relaxed));
+    let (x, y): (u8, u8) = (1, 2);
+    let p: Atomic[Ptr[u8]] = Atomic.new(Ptr.from(&x));
+    assert(p.swap(Ptr.from(&y), Ordering.acq_rel) == Ptr.from(&x));
+    assert(p.load(Ordering.acquire) == Ptr.from(&y));
+}
+
+/// Adds as programs do that have no operation for it.
+fn add_slowly(a: &Atomic[i64], n: i64) effects [] -> i64 {
+    var old: i64 = a.load(Ordering.relaxed);
+    loop {
+        old = a.compare_exchange_weak(
+            old,
+            old.wrapping_add(n),
+            Ordering.release,
+            Ordering.relaxed,
+        ) catch seen {
+            old = seen;
+            continue;
+        };
+        return old;
+    }
+}
+
+@test
+fn exchanges() {
+    let a: Atomic[i64] = Atomic.new(5);
+    let got: i64 = a.compare_exchange(5, 6, Ordering.acq_rel, Ordering.acquire) catch e => trap(
+        "it was {e}",
+    );
+    assert(got == 5);
+    let found: i64 = a.compare_exchange(
+        5,
+        7,
+        Ordering.seq_cst,
+        Ordering.relaxed,
+    ) catch e => e * 100;
+    assert(found == 600 and a.load(Ordering.relaxed) == 6);
+    assert(
+        add_slowly(&a, 10) == 6 and add_slowly(&a, -20) == 16 and a.load(Ordering.relaxed) == -4,
+    );
+}
+
+@test
+fn fences() {
+    var x: u32 = 1;
+    atomic.fence(Ordering.release);
+    x += 1;
+    atomic.compiler_fence(Ordering.acquire);
+    x += 1;
+    atomic.fence(Ordering.seq_cst);
+    atomic.compiler_fence(Ordering.acq_rel);
+    assert(x == 3);
+}
+
+@layout(bits(u32))
+@derive(Copy, Clone, PartialEq)
+struct Status {
+    ready: bool,
+    count: u7,
+    code: i8,
+    rest: u16,
+}
+
+@layout(c)
+struct Device {
+    status: Volatile[Status],
+    data: Volatile[u16],
+    wide: Volatile[u64],
+}
+
+@test
+fn devices() effects [io, trap] {
+    // Memory that stands for a device: 16 bytes that a borrow of the registers covers.
+    var memory: [u64; 2] = [0; 2];
+    unsafe("the memory has the size and the alignment of the registers, and lives longer") {
+        var p: PtrMut[Device] = PtrMut.from(&mut memory).cast[Device]();
+        let device: &mut Device = p.as_mut();
+        device.status.write(Status(ready: true, count: 100, code: -3, rest: 0xabcd));
+        device.data.write(0x1234);
+        device.wide.write(u64.MAX - 1);
+        let s: Status = device.status.read();
+        assert(s.ready and s.count == 100 and s.code == -3 and s.rest == 0xabcd);
+        assert(device.data.read() == 0x1234 and device.wide.read() == u64.MAX - 1);
+    }
+    assert(memory[0] == 0x1234_abcd_fdc9 and memory[1] == u64.MAX - 1);
+}
+
+const EMPTY: Atomic[u8] = Atomic.new(0);
+
+const FULL: Atomic[u64] = Atomic.new(u64.MAX);
+
+static SEEN: [Atomic[u8]; 100000] = [EMPTY; 100000];
+
+/// An array of atomics repeats a constant, because an atomic cannot be copied.
+@test
+fn tables() {
+    SEEN[99999].store(7, Ordering.relaxed);
+    assert(SEEN[99999].load(Ordering.relaxed) == 7 and SEEN[99998].load(Ordering.relaxed) == 0);
+    let free: [Atomic[u64]; 70] = [FULL; 70];
+    assert(free[69].fetch_and(1, Ordering.relaxed) == u64.MAX);
+    assert(free[69].load(Ordering.relaxed) == 1 and free[68].load(Ordering.relaxed) == u64.MAX);
+    let few: [Atomic[u8]; 3] = [EMPTY; 3];
+    few[1].store(1, Ordering.relaxed);
+    assert(few[0].load(Ordering.relaxed) == 0 and few[1].load(Ordering.relaxed) == 1);
+}

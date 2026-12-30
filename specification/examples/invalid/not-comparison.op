@@ -1,0 +1,4 @@
+// expect: hint: `not` applies only to the operand after it
+fn differs(a: u32, b: u32) -> bool {
+    return not a == b;
+}

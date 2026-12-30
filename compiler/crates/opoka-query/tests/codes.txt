@@ -1,0 +1,618 @@
+# A program for each message whose rule no other example breaks, and for some more that are easily missed: `== CODE`, and a program that gets this code and no
+# other. `<CR>`, `<BOM>` and `<ZWSP>` and `<BIDI>` stand for characters that nobody would see.
+
+== LEX-1
+<BOM>fn main() {
+}
+
+== LEX-2
+fn main() {<CR>
+}
+
+== LEX-3
+fn main() {
+    let a: u32 = 1;<ZWSP>
+}
+
+== LEX-8
+fn match() {
+}
+
+== LEX-11
+fn main() {
+    let a: f64 = 5.;
+}
+
+== LEX-12
+fn main() {
+    let a: u32 = 1__0;
+}
+
+== LEX-13
+fn main() {
+    let a: char = 'ab';
+}
+
+== LEX-15
+fn main() {
+    let a: str = "abc;
+}
+
+== LEX-16
+fn main() {
+    let a: &[u8; 2] = b"é";
+}
+
+== LEX-19
+fn main() {
+    let a: u32 = 1 ` 2;
+}
+
+== LEX-21
+fn main() effects [trap] {
+    let a: str = "a<BIDI>b";
+}
+
+== LEX-22
+fn main() {
+    let a: Span[u8] = c"a\0b".as_bytes();
+}
+
+== SYN-3
+fn main() {
+};
+
+== SYN-6
+use core.cmp.{Ord, Eq};
+
+== SYN-9
+fn f(): u32 {
+    return 1;
+}
+
+== SYN-13
+fn f() -> never {
+}
+
+== SYN-18
+fn f(a: Option[u32]) {
+    if let Option.some(x) = a {
+    }
+}
+
+== SYN-19
+fn f(a: u32) -> u32 {
+    return match a {
+        0 => 1;
+        _ => 2,
+    };
+}
+
+== SYN-20
+fn f(a: u32) -> u32 {
+    let b: u32 = match a {
+        0 => 1,
+        _ => {
+            assert(a > 2);
+        }
+    };
+    return b;
+}
+
+== SYN-24
+fn f() {
+    unsafe {
+    }
+}
+
+== SYN-26
+fn f(a: u32) -> String {
+    return a as String;
+}
+
+== SYN-27
+fn f(a: u32) -> bool {
+    return 1 < a < 3;
+}
+
+== SYN-28
+fn f(a: bool, b: bool) -> bool {
+    return not a == b;
+}
+
+== SYN-29
+fn f(a: bool, b: bool, c: bool) -> bool {
+    return a and b or c;
+}
+
+== SYN-31
+fn f(a: bool) -> u32 {
+    return if a { 1 } else { 2 };
+}
+
+== SYN-32
+fn f(a: Option[u32]) {
+    let Option.some(x) = a else {
+        return;
+    };
+}
+
+== SYN-33
+fn f(a: str) -> u32 {
+    return g(a)?;
+}
+
+== SYN-36
+fn f() -> Vec[u32] {
+    return collect<u32>();
+}
+
+== SYN-39
+fn f() -> u32 {
+    return todo(1);
+}
+
+== SYN-45
+fn f(a: [u32; core.cmp.Ordering]) {
+}
+
+== MOD-4
+mod shapes;
+
+== REP-9
+struct P {
+}
+
+impl P {
+    fn a(&self) {
+    }
+}
+
+impl P {
+    fn b(&self) {
+    }
+}
+
+== TYP-2
+fn f() {
+    let a: u32 = u32;
+}
+
+== TYP-18
+fn f(s: str) -> char {
+    return s[0];
+}
+
+== TYP-40
+fn g[F: Fn(u32) -> u32](f: F) -> u32 {
+    return f(1);
+}
+
+fn f(n: u32) -> u32 {
+    return g(n);
+}
+
+== MEM-22
+const A: &u32 = &1;
+
+== EFF-10
+fn g[F: Fn(u32) effects [] -> u32](f: F) -> u32 {
+    return f(1);
+}
+
+fn adds(n: u32) -> u32 {
+    return n + 1;
+}
+
+fn f() -> u32 {
+    return g(adds);
+}
+
+== ERR-11
+use core.option.Option;
+
+fn f() effects [trap] {
+    trap("a", "b");
+}
+
+== FFI-3
+extern "c" {
+    static ERRNO: i32;
+}
+
+fn f() -> i32 {
+    return ERRNO;
+}
+
+== UNS-9
+struct P {
+}
+
+unsafe trait T safety "none" {
+}
+
+unsafe impl T for P {
+}
+
+== SYN-30
+fn f(a: u32, b: u32) -> bool {
+    return a & b == 1;
+}
+
+== SYN-44
+fn f(a: &[u32]) {
+}
+
+== MOD-7
+struct A {
+}
+
+enum A {
+    one,
+}
+
+== TYP-47
+struct Ring[T, const N: usize] {
+    items: [T; N],
+}
+
+fn f(r: &Ring[u8, &u8]) {
+}
+
+== TYP-47
+struct Ring[T, const N: usize] {
+    items: [T; N],
+}
+
+fn f(r: &Ring[4, 4]) {
+}
+
+== EFF-8
+struct Holds[effect E] {
+    f: fn () effects [E],
+}
+
+fn f(h: &Holds[u8]) {
+}
+
+== TYP-34
+trait Show {
+    fn show(&self);
+}
+
+struct Point {
+    x: u32,
+}
+
+impl[T] Show for Point {
+    fn show(&self) {
+    }
+}
+
+== TYP-34
+struct Point {
+    x: u32,
+}
+
+impl[const N: usize] Point {
+    fn show(&self) {
+    }
+}
+
+== TYP-46
+trait Make[T] {
+    fn make(&self) -> Option[T];
+}
+
+struct Point {
+    x: u32,
+}
+
+impl[T] Make[T] for Point {
+    fn make(&self) -> Option[T] {
+        return Option.none;
+    }
+}
+
+fn f(p: &Point) {
+    let x = p.make();
+}
+
+== TYP-36
+fn f(t: str) effects [alloc, trap] -> Option[usize] {
+    return t.find(fn (x: u32) -> bool {
+        return x == 3;
+    });
+}
+
+== TYP-36
+trait Take[T] {
+    fn take(&self, x: T);
+}
+
+struct Point {
+    x: u32,
+}
+
+impl Take[u8] for Point {
+    fn take(&self, x: u8) {
+    }
+}
+
+impl Take[u32] for Point {
+    fn take(&self, x: u32) {
+    }
+}
+
+fn f(p: &Point) {
+    p.take(5_i64);
+}
+
+== MOD-8
+fn f(x: core.ops.Range[u8]) {
+}
+
+== SYN-47
+fn f(a: Option[u32]) -> bool {
+    return a is Option.some(n);
+}
+
+== TYP-50
+fn f(a: (u32, bool)) -> bool {
+    return a is (_, _);
+}
+
+== SYN-10
+fn f() fails &u32 {
+}
+
+== SYN-36
+use core.mem.size_of;
+fn f() effects [] -> usize {
+    return size_of[fn(u32) -> u32]();
+}
+
+== SYN-45
+const N: usize = 2;
+fn f(a: [u8; N * 2]) {
+}
+
+== EFF-3
+fn f() effects [io, trap, io] {
+}
+
+== MOD-13
+trait Hidden {
+}
+pub fn f[T: Hidden](x: T) {
+}
+
+== MOD-13
+trait Hidden {
+}
+pub trait Shown: Hidden {
+}
+
+== UNS-4
+unsafe fn a() safety "nothing" {
+}
+unsafe fn b() safety "nothing" {
+    a();
+}
+
+== EFF-6
+// EFF-13, MEM-29: memory is an effect, also three calls away.
+fn a() effects [alloc, trap] -> Vec[u32] {
+    return Vec.from([1]);
+}
+fn b() {
+    let _ = a();
+}
+
+== EFF-6
+// EFF-15: so is waiting for a lock,
+use std.sync.Mutex;
+fn a(m: &Mutex[u32]) effects [trap] -> u32 {
+    return *m.lock();
+}
+
+== EFF-6
+// EFF-17: and speaking to the world.
+use std.io;
+fn a() effects [alloc, trap] {
+    io.println("a");
+}
+
+== EFF-6
+fn a(x: u32) effects [] -> u32 {
+    return x + 1;
+}
+
+== CON-5
+// CON-4
+use alloc.rc.Rc;
+fn moves[T: Send](x: T) {
+    let _ = x;
+}
+fn f(r: Rc[u32]) {
+    moves(r);
+}
+
+== CON-5
+use core.cell.Cell;
+fn shares[T: Sync](x: T) {
+    let _ = x;
+}
+fn f(c: Cell[u32]) {
+    shares(c);
+}
+
+== TYP-41
+struct Menu {
+    items: Vec[Box[dyn Fn(u32) -> u32]],
+}
+
+== HW-3
+fn f() -> u64 {
+    var x: u64 = 0;
+    unsafe("it only gives a number") {
+        asm("mov {0}, 1", out(reg) x, options(pure, noio, nomem, nostack));
+    }
+    return x;
+}
+
+== TYP-14
+const FIVE: usize = 5;
+
+fn f(x: [u8; 5]) -> u8 {
+    return x[FIVE];
+}
+
+== EFF-6
+const ZERO: u32 = 3 - 3;
+
+fn f(x: u32) effects [] -> u32 {
+    return x / ZERO;
+}
+
+== TYP-3
+fn run[T](_x: T) effects [] {
+}
+
+fn main() {
+    let _f: fn(u32) effects [] = run[u64];
+}
+
+== TYP-39
+@derive(Clone, Debug)
+struct Point {
+    x: u32,
+}
+
+== TYP-39
+@derive(Clone, Clone)
+struct Point {
+    x: u32,
+}
+
+== TYP-24
+fn f(x: u32) effects [alloc, trap] -> String {
+    return String.format(f"{x:?}");
+}
+
+== MOD-7
+struct Point {
+    x: u32,
+    x: u32,
+}
+
+== MOD-7
+enum Way {
+    left,
+    left,
+}
+
+== MOD-7
+fn first[T, T](a: T) {
+    let _ = a;
+}
+
+== MOD-7
+struct Row[const N: usize, const N: usize] {
+    cells: [u8; N],
+}
+
+== TYP-47
+fn f(x: u8[u8]) {
+    let _ = x;
+}
+
+== TYP-47
+fn f[T](x: T[u8]) {
+    let _ = x;
+}
+
+== ATT-2
+@layout(packd)
+struct Point {
+    x: u32,
+}
+
+== ATT-2
+@layout(tag(f32))
+enum Way {
+    left,
+    right,
+}
+
+== ATT-2
+@layout(tag(u8))
+struct Point {
+    x: u32,
+}
+
+== MEM-34
+enum Way {
+    @discriminant(1)
+    left,
+    right,
+}
+
+== FFI-1
+extern "C" {
+    fn getpid() effects [] -> i32;
+}
+
+== FFI-1
+struct Hook {
+    call: extern "stdcall" fn() effects [],
+}
+
+== CMP-7
+@cfg(os("linus"))
+fn f() {
+}
+
+== CMP-7
+@cfg(any(arch("x86"), arch("aarch64")))
+fn f() {
+}
+
+== ATT-12
+@deprecated(later)
+fn f() {
+}
+
+== MOD-17
+fn main[T]() {
+}
+
+== TYP-47
+fn show[T](x: Option[T]) {
+    let _ = x;
+}
+
+fn main() {
+    show(Option.none);
+}
+
+== MEM-7
+fn f(x: Box[u32]) {
+    var b: Box[u32] = x;
+    b.drop();
+}
+
+== MEM-7
+fn f(b: &mut Vec[u32]) {
+    Drop.drop(b);
+}
+
+== MEM-7
+fn f[T: Drop](x: &mut T) {
+    x.drop();
+}
+
+== FFI-1
+extern "intrinsic" {
+    fn str_make(bytes: static Span[u8]) effects [] -> static str;
+}

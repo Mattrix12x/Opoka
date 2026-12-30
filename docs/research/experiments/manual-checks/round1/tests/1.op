@@ -1,0 +1,6 @@
+@test
+fn hidden_test() {
+    assert(digit_sum(0) == 0 and digit_sum(7) == 7);
+    assert(digit_sum(1234) == 10 and digit_sum(1000000) == 1);
+    assert(digit_sum(18446744073709551615) == 87);
+}

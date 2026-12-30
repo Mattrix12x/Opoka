@@ -1,0 +1,15 @@
+[package]
+name = "opoka-asm"
+description = "Inline assembly: the registers of a processor, which of them each operand gets, and the function that a block becomes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-lir.workspace = true
+opoka-target.workspace = true
+
+[lints]
+workspace = true

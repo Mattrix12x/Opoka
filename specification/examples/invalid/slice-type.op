@@ -1,0 +1,4 @@
+// expect: hint: a view of a sequence is `Span[T]`
+fn sum(items: &[u32]) -> u32 {
+    return 0;
+}

@@ -1,0 +1,89 @@
+//! Exclusive borrows that last for ever are lent to functions and variables like all others (MEM-15). Memory of devices is borrowed so.
+
+use core.ptr.PtrMut;
+
+fn give(x: &mut [u8; 4]) effects [] -> static &mut [u8; 4] {
+    unsafe("only for this test") {
+        return PtrMut.from(x).to_mut();
+    }
+}
+
+fn pair(x: &mut [u8; 4]) effects [] -> (u8, static &mut [u8; 4]) {
+    return (1, give(x));
+}
+
+fn set(x: &mut [u8; 4]) effects [] {
+    x[0] = 1;
+}
+
+@test
+fn one_that_says_its_type() {
+    var room: [u8; 4] = [0; 4];
+    let x: static &mut [u8; 4] = give(&mut room);
+    set(x);
+    set(x);
+}
+
+@test
+fn one_from_a_tuple() {
+    var room: [u8; 4] = [0; 4];
+    let (_, x) = pair(&mut room);
+    set(x);
+    set(x);
+}
+
+@test
+fn again_in_each_round() {
+    var room: [u8; 4] = [0; 4];
+    let (_, x) = pair(&mut room);
+    for i in 0..2_usize {
+        x[i] = 1;
+        set(x);
+    }
+}
+
+trait Shape {
+    fn area(&self) effects [] -> u32;
+    fn grow(&mut self) effects [];
+}
+
+struct Sq {
+    w: u32,
+}
+
+impl Shape for Sq {
+    fn area(&self) effects [] -> u32 {
+        return self.w;
+    }
+    fn grow(&mut self) effects [] {
+        self.w = 9;
+    }
+}
+
+fn twice(x: &mut dyn Shape) effects [] {
+    x.grow();
+}
+
+@test
+fn as_a_trait_object() {
+    var q: Sq = Sq(w: 1);
+    let r: &mut Sq = &mut q;
+    twice(r);
+    twice(r);
+    assert(r.area() == 9);
+}
+
+@test
+fn for_variables_and_fields() {
+    var room: [u8; 4] = [0; 4];
+    let x = give(&mut room);
+    let y: &mut [u8; 4] = x;
+    y[1] = 4;
+    let z: &mut [u8; 4] = x;
+    z[2] = 4;
+    x[3] = 4;
+    let l: Span[u8] = x.span();
+    assert(l[1] == 4);
+    let k: static &mut [u8; 4] = x;
+    k[0] = 1;
+}

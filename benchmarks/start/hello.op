@@ -1,0 +1,7 @@
+//! The smallest program that says something.
+
+use std.io;
+
+fn main() effects [io] {
+    io.println(f"Hello");
+}

@@ -1,0 +1,2 @@
+// expect: hint: a module's data is declared with `const` or `static`
+let limit: u32 = 5;

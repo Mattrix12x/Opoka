@@ -1,0 +1,421 @@
+//! What machine code calls where a processor has no instruction. With an operating system, the C library
+//! and the C compiler's own library have these functions. In a program without one, `opc` links what it
+//! needs of them from here, except for those that the program exports itself. Their names and what they
+//! do are those that C compilers expect.
+
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+/// Whether two addresses are as far behind a multiple of 8, so that words can be copied between them.
+fn in_step(a: usize, b: usize) effects [] -> bool {
+    return ((a ^ b) & 7) == 0;
+}
+
+/// Copies bytes between places that do not overlap.
+@export("memcpy")
+extern "c" fn copy(to: PtrMut[u8], from: Ptr[u8], count: usize) effects [] -> PtrMut[u8] {
+    unsafe("the caller says that these bytes are there") {
+        copy_up(to, from, count);
+    }
+    return to;
+}
+
+/// Copies bytes, the first one first.
+unsafe fn copy_up(to: PtrMut[u8], from: Ptr[u8], count: usize) effects []
+    safety "so many bytes can be read at `from` and written at `to`, and `to` does not lie behind `from` within them"
+{
+    var i: usize = 0;
+    unsafe("`i` stays below `count`, and words are read and written at multiples of 8") {
+        if in_step(to.addr(), from.addr()) {
+            while i < count and (to.addr().wrapping_add(i) & 7) != 0 {
+                to.add(i).write(from.add(i).read());
+                i = i.wrapping_add(1);
+            }
+            while count.wrapping_sub(i) >= 8 {
+                to.add(i).cast[u64]().write(from.add(i).cast[u64]().read());
+                i = i.wrapping_add(8);
+            }
+        }
+        while i < count {
+            to.add(i).write(from.add(i).read());
+            i = i.wrapping_add(1);
+        }
+    }
+}
+
+/// Copies bytes between places that may overlap.
+@export("memmove")
+extern "c" fn move_bytes(to: PtrMut[u8], from: Ptr[u8], count: usize) effects [] -> PtrMut[u8] {
+    unsafe("nothing is written that is still to be read: the copy goes away from where the two overlap") {
+        if to.addr().wrapping_sub(from.addr()) >= count {
+            copy_up(to, from, count);
+            return to;
+        }
+        var i: usize = count;
+        if in_step(to.addr(), from.addr()) {
+            while i > 0 and (to.addr().wrapping_add(i) & 7) != 0 {
+                i = i.wrapping_sub(1);
+                to.add(i).write(from.add(i).read());
+            }
+            while i >= 8 {
+                i = i.wrapping_sub(8);
+                to.add(i).cast[u64]().write(from.add(i).cast[u64]().read());
+            }
+        }
+        while i > 0 {
+            i = i.wrapping_sub(1);
+            to.add(i).write(from.add(i).read());
+        }
+    }
+    return to;
+}
+
+/// Stores the low byte of a number in each byte of a place.
+@export("memset")
+extern "c" fn fill(to: PtrMut[u8], value: i32, count: usize) effects [] -> PtrMut[u8] {
+    let byte: u8 = u8.truncate(value);
+    let word: u64 = u64.from(byte).wrapping_mul(0x0101_0101_0101_0101);
+    var i: usize = 0;
+    unsafe("`i` stays below `count`, and words are written at multiples of 8") {
+        while i < count and (to.addr().wrapping_add(i) & 7) != 0 {
+            to.add(i).write(byte);
+            i = i.wrapping_add(1);
+        }
+        while count.wrapping_sub(i) >= 8 {
+            to.add(i).cast[u64]().write(word);
+            i = i.wrapping_add(8);
+        }
+        while i < count {
+            to.add(i).write(byte);
+            i = i.wrapping_add(1);
+        }
+    }
+    return to;
+}
+
+/// Compares bytes as numbers without a sign. The result is negative, 0 or positive, as the first
+/// difference is.
+@export("memcmp")
+extern "c" fn compare(a: Ptr[u8], b: Ptr[u8], count: usize) effects [] -> i32 {
+    var i: usize = 0;
+    unsafe("`i` stays below `count`") {
+        while i < count {
+            let x: i32 = i32.from(a.add(i).read());
+            let y: i32 = i32.from(b.add(i).read());
+            if x != y {
+                return x.wrapping_sub(y);
+            }
+            i = i.wrapping_add(1);
+        }
+    }
+    return 0;
+}
+
+/// Whether bytes differ, for compilers that do not ask how.
+@export("bcmp")
+extern "c" fn differ(a: Ptr[u8], b: Ptr[u8], count: usize) effects [] -> i32 {
+    return compare(a, b, count);
+}
+
+/// The quotient and the remainder of two numbers. For a divisor of 0, they are 0.
+pub fn divide(a: u128, b: u128) effects [] -> (u128, u128) {
+    let high: u64 = u64.truncate(a.wrapping_shr(64)) | u64.truncate(b.wrapping_shr(64));
+    if high == 0 {
+        let (x, y): (u64, u64) = (u64.truncate(a), u64.truncate(b));
+        let quotient: u64 = x.checked_div(y) orelse return (0, 0);
+        return (u128.from(quotient), u128.from(x.wrapping_sub(quotient.wrapping_mul(y))));
+    }
+    if b == 0 {
+        return (0, 0);
+    }
+    if a < b {
+        return (0, a);
+    }
+    // One bit of the quotient after the other, from the highest that can be there.
+    var shift: u32 = b.leading_zeros().wrapping_sub(a.leading_zeros());
+    var part: u128 = b.wrapping_shl(u128.from(shift));
+    var rest: u128 = a;
+    var quotient: u128 = 0;
+    loop {
+        quotient = quotient.wrapping_shl(1);
+        if rest >= part {
+            rest = rest.wrapping_sub(part);
+            quotient = quotient | 1;
+        }
+        if shift == 0 {
+            return (quotient, rest);
+        }
+        shift = shift.wrapping_sub(1);
+        part = part.wrapping_shr(1);
+    }
+}
+
+/// The same for numbers with a sign. The remainder has the sign of the dividend.
+pub fn divide_signed(a: i128, b: i128) effects [] -> (i128, i128) {
+    let (quotient, rest) = divide(a.unsigned_abs(), b.unsigned_abs());
+    let q: i128 = i128.truncate(quotient);
+    let r: i128 = i128.truncate(rest);
+    return ((a < 0) != (b < 0) ? q.wrapping_neg() : q, a < 0 ? r.wrapping_neg() : r);
+}
+
+@export("__udivti3")
+extern "c" fn quotient_u128(a: u128, b: u128) effects [] -> u128 {
+    return divide(a, b).0;
+}
+
+@export("__umodti3")
+extern "c" fn rest_u128(a: u128, b: u128) effects [] -> u128 {
+    return divide(a, b).1;
+}
+
+@export("__divti3")
+extern "c" fn quotient_i128(a: i128, b: i128) effects [] -> i128 {
+    return divide_signed(a, b).0;
+}
+
+@export("__modti3")
+extern "c" fn rest_i128(a: i128, b: i128) effects [] -> i128 {
+    return divide_signed(a, b).1;
+}
+
+/// The bits of the float that is nearest to a number, and even if two are. `digits` is how many bits
+/// of a number the float keeps, and `bias` what it adds to its exponent.
+fn nearest_float(n: u128, digits: u32, bias: u32) effects [] -> u64 {
+    if n == 0 {
+        return 0;
+    }
+    let top: u32 = 127_u32.wrapping_sub(n.leading_zeros());
+    let stored: u32 = digits.wrapping_sub(1);
+    let exponent: u64 = u64.from(top.wrapping_add(bias)).wrapping_shl(u64.from(stored));
+    let first: u64 = 1_u64.wrapping_shl(u64.from(stored));
+    if top <= stored {
+        let whole: u64 = u64.truncate(n).wrapping_shl(u64.from(stored.wrapping_sub(top)));
+        return exponent.wrapping_add(whole.wrapping_sub(first));
+    }
+    let lost: u32 = top.wrapping_sub(stored);
+    let whole: u64 = u64.truncate(n.wrapping_shr(u128.from(lost)));
+    let half: u128 = 1_u128.wrapping_shl(u128.from(lost.wrapping_sub(1)));
+    let rest: u128 = n & half.wrapping_shl(1).wrapping_sub(1);
+    // Where this carries, the next exponent begins, which is right.
+    let up: bool = rest > half or (rest == half and (whole & 1) == 1);
+    return exponent.wrapping_add(whole.wrapping_sub(first)).wrapping_add(up ? 1 : 0);
+}
+
+pub fn f64_of(n: u128) effects [] -> f64 {
+    return f64.from_bits(nearest_float(n, 53, 1023));
+}
+
+pub fn f32_of(n: u128) effects [] -> f32 {
+    return f32.from_bits(u32.truncate(nearest_float(n, 24, 127)));
+}
+
+@export("__floatuntidf")
+extern "c" fn f64_of_u128(n: u128) effects [] -> f64 {
+    return f64_of(n);
+}
+
+@export("__floatuntisf")
+extern "c" fn f32_of_u128(n: u128) effects [] -> f32 {
+    return f32_of(n);
+}
+
+@export("__floattidf")
+extern "c" fn f64_of_i128(n: i128) effects [] -> f64 {
+    let size: f64 = f64_of(n.unsigned_abs());
+    return n < 0 ? -size : size;
+}
+
+@export("__floattisf")
+extern "c" fn f32_of_i128(n: i128) effects [] -> f32 {
+    let size: f32 = f32_of(n.unsigned_abs());
+    return n < 0 ? -size : size;
+}
+
+/// The size of a float before the point. From 2^128 on, and for what is no number, it is the largest
+/// one.
+pub fn whole_part(x: f64) effects [] -> u128 {
+    let bits: u64 = x.to_bits();
+    let exponent: u64 = bits.wrapping_shr(52) & 0x7ff;
+    if exponent < 1023 {
+        return 0;
+    }
+    if exponent >= 1023 + 128 {
+        return u128.MAX;
+    }
+    let digits: u128 = u128.from((bits & 0xf_ffff_ffff_ffff) | 0x10_0000_0000_0000);
+    let power: u64 = exponent.wrapping_sub(1023);
+    return power <= 52 ? digits.wrapping_shr(
+        u128.from(52_u64.wrapping_sub(power)),
+    ) : digits.wrapping_shl(u128.from(power.wrapping_sub(52)));
+}
+
+@export("__fixunsdfti")
+extern "c" fn u128_of_f64(x: f64) effects [] -> u128 {
+    return x < 0.0 ? 0 : whole_part(x);
+}
+
+@export("__fixunssfti")
+extern "c" fn u128_of_f32(x: f32) effects [] -> u128 {
+    return u128_of_f64(f64.from(x));
+}
+
+@export("__fixdfti")
+extern "c" fn i128_of_f64(x: f64) effects [] -> i128 {
+    let size: i128 = i128.truncate(whole_part(x));
+    return x < 0.0 ? size.wrapping_neg() : size;
+}
+
+@export("__fixsfti")
+extern "c" fn i128_of_f32(x: f32) effects [] -> i128 {
+    return i128_of_f64(f64.from(x));
+}
+
+/// What is left of `x` after as many whole `y` as go into it, with the sign of `x`. It is exact.
+pub fn remainder(x: f64, y: f64) effects [] -> f64 {
+    let sign: u64 = x.to_bits() & 0x8000_0000_0000_0000;
+    let a: u64 = x.to_bits() ^ sign;
+    let b: u64 = y.to_bits() & 0x7fff_ffff_ffff_ffff;
+    if b == 0 or a >= 0x7ff0_0000_0000_0000 or b > 0x7ff0_0000_0000_0000 {
+        return f64.from_bits(0x7ff8_0000_0000_0000);
+    }
+    if a < b {
+        return x;
+    }
+    let (first, start) = taken_apart(a);
+    let (divisor, end) = taken_apart(b);
+    var rest: u64 = first;
+    var exponent: i32 = start;
+    loop {
+        if rest >= divisor {
+            rest = rest.wrapping_sub(divisor);
+        }
+        if exponent == end {
+            break;
+        }
+        rest = rest.wrapping_shl(1);
+        exponent = exponent.wrapping_sub(1);
+    }
+    if rest == 0 {
+        return f64.from_bits(sign);
+    }
+    // Back to a float: the highest digit goes where it belongs. Below the smallest exponent, digits are
+    // moved down instead, which are zeros.
+    let up: u32 = rest.leading_zeros().wrapping_sub(11);
+    let digits: u64 = rest.wrapping_shl(u64.from(up));
+    let power: i32 = exponent.wrapping_sub(i32.truncate(up));
+    let bits: u64 = power > 0 ? digits.wrapping_sub(0x10_0000_0000_0000) | u64.truncate(
+        power,
+    ).wrapping_shl(52) : digits.wrapping_shr(u64.truncate(1_i32.wrapping_sub(power)));
+    return f64.from_bits(bits | sign);
+}
+
+/// The digits of a float that is not negative and not 0, as a whole number of 53 bits, and its exponent. For
+/// the smallest floats, which have fewer digits, that is less than 1.
+fn taken_apart(bits: u64) effects [] -> (u64, i32) {
+    let exponent: i32 = i32.truncate(bits.wrapping_shr(52));
+    let digits: u64 = bits & 0xf_ffff_ffff_ffff;
+    if exponent > 0 {
+        return (digits | 0x10_0000_0000_0000, exponent);
+    }
+    let up: u32 = digits.leading_zeros().wrapping_sub(11);
+    return (digits.wrapping_shl(u64.from(up)), 1_i32.wrapping_sub(i32.truncate(up)));
+}
+
+@export("fmod")
+extern "c" fn remainder_f64(x: f64, y: f64) effects [] -> f64 {
+    return remainder(x, y);
+}
+
+/// Every `f32` is an `f64`, and so is what is left.
+@export("fmodf")
+extern "c" fn remainder_f32(x: f32, y: f32) effects [] -> f32 {
+    return f32.round_from(remainder(f64.from(x), f64.from(y)));
+}
+
+/// A float without what is behind the point.
+pub fn without_fraction(x: f64) effects [] -> f64 {
+    let bits: u64 = x.to_bits();
+    let exponent: u64 = bits.wrapping_shr(52) & 0x7ff;
+    if exponent >= 1023 + 52 {
+        return x;
+    }
+    if exponent < 1023 {
+        return f64.from_bits(bits & 0x8000_0000_0000_0000);
+    }
+    let fraction: u64 = 0xf_ffff_ffff_ffff_u64.wrapping_shr(exponent.wrapping_sub(1023));
+    return f64.from_bits(bits & ~fraction);
+}
+
+/// The nearest whole number below, above, or on both sides, with the sign of `x` also if it is 0.
+pub fn rounded_down(x: f64) effects [] -> f64 {
+    let whole: f64 = without_fraction(x);
+    return whole > x ? whole - 1.0 : whole;
+}
+
+pub fn rounded_up(x: f64) effects [] -> f64 {
+    let whole: f64 = without_fraction(x);
+    return whole < x ? signed(whole + 1.0, x) : whole;
+}
+
+pub fn rounded(x: f64) effects [] -> f64 {
+    let size: f64 = f64.from_bits(x.to_bits() & 0x7fff_ffff_ffff_ffff);
+    // From here on, every float is a whole number, so that a sum with it is rounded to one.
+    let limit: f64 = 4503599627370496.0;
+    return size < limit ? signed(size + limit - limit, x) : x;
+}
+
+/// A float with the sign of another one.
+fn signed(x: f64, like: f64) effects [] -> f64 {
+    let sign: u64 = 0x8000_0000_0000_0000;
+    return f64.from_bits((x.to_bits() & ~sign) | (like.to_bits() & sign));
+}
+
+@export("trunc")
+extern "c" fn trunc_f64(x: f64) effects [] -> f64 {
+    return without_fraction(x);
+}
+
+@export("truncf")
+extern "c" fn trunc_f32(x: f32) effects [] -> f32 {
+    return f32.round_from(without_fraction(f64.from(x)));
+}
+
+@export("floor")
+extern "c" fn floor_f64(x: f64) effects [] -> f64 {
+    return rounded_down(x);
+}
+
+@export("floorf")
+extern "c" fn floor_f32(x: f32) effects [] -> f32 {
+    return f32.round_from(rounded_down(f64.from(x)));
+}
+
+@export("ceil")
+extern "c" fn ceil_f64(x: f64) effects [] -> f64 {
+    return rounded_up(x);
+}
+
+@export("ceilf")
+extern "c" fn ceil_f32(x: f32) effects [] -> f32 {
+    return f32.round_from(rounded_up(f64.from(x)));
+}
+
+@export("nearbyint")
+extern "c" fn nearest_f64(x: f64) effects [] -> f64 {
+    return rounded(x);
+}
+
+@export("nearbyintf")
+extern "c" fn nearest_f32(x: f32) effects [] -> f32 {
+    return f32.round_from(rounded(f64.from(x)));
+}
+
+@export("roundeven")
+extern "c" fn even_f64(x: f64) effects [] -> f64 {
+    return rounded(x);
+}
+
+@export("roundevenf")
+extern "c" fn even_f32(x: f32) effects [] -> f32 {
+    return f32.round_from(rounded(f64.from(x)));
+}

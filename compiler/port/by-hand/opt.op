@@ -1,0 +1,72 @@
+//# Options
+/// What an optimiser is allowed, and what it has decided. Nothing is kept between runs here.
+pub struct Options {
+    pub rules: Rules,
+    pub decisions: Decisions,
+    pub sizes: Sizes,
+    pub without: Vec[String],
+    pub verify: bool,
+}
+
+//# Default for Options
+//# use
+opc.lir.infer
+core.hash.Hasher
+
+//# Rule.fingerprint
+//# more
+/// The usual options, with the rules of the compiler.
+pub fn usual_options() effects [alloc, trap] -> Options {
+let all: Vec[Rule] = read(RULES).get() catch _ => trap("the rules of the compiler can be read");
+return Options(rules: Rules.new(all), decisions: Decisions.default(), sizes: Sizes.default(), without: Vec[String].new(), verify: false);
+}
+
+//# optimise
+/// Optimises a module. An error is a mistake in the optimiser: a pass has made something invalid.
+pub fn optimise(m: &mut Module, o: &mut Options) effects [alloc, trap] -> Result[(), String] {
+let calls: Calls = Calls.new(m);
+var summaries: Vec[Option[Summary]] = Vec[Option[Summary]].filled(m.functions.len(), Option.none);
+var decisions: Decisions = core.mem.take(&mut o.decisions);
+for group in &calls.groups {
+var done: Vec[(Func, Function, Summary)] = Vec.new();
+// What stays is the declaration, for calls of the functions themselves.
+var bodies: Vec[Function] = Vec.new();
+for i in group {
+let old = &m.functions[i.index()];
+var declared: Function = Function.default();
+declared.name = old.name.clone();
+declared.shown = old.shown.clone();
+declared.signature = old.signature.clone();
+declared.attributes = old.attributes.clone();
+declared.linkage = old.linkage;
+declared.place = old.place;
+bodies.push(core.mem.replace(&mut m.functions[i.index()], declared));
+}
+for (k, body) in bodies.into_iter().enumerate() {
+var f: Function = body;
+var d: Decisions = decisions.apart();
+(opt_function(&mut f, group[k], m, &calls, summaries.span(), o, &mut d).get() catch e => return Result.err(e));
+let summary: Summary = Alias.new(&f, m, summaries.span()).summarise();
+done.push((group[k], f, summary));
+decisions.join(d);
+}
+for x in done {
+let (i, f, summary) = x;
+summaries[i.index()] = Option.some(summary);
+m.functions[i.index()] = f;
+}
+}
+o.decisions = decisions;
+remove_unused(m);
+infer(m);
+return Result.ok(());
+}
+
+//# fingerprint
+/// A number that is another one if anything in the code is different, as good as always.
+pub fn fingerprint(f: &Function) effects [alloc, trap] -> u64 {
+var h: core.hash.WordHasher = core.hash.WordHasher.new();
+f.blocks.hash(&mut h);
+f.slots.len().hash(&mut h);
+return h.finish();
+}

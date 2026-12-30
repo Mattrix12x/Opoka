@@ -1,0 +1,818 @@
+//! Text: views of UTF-8 bytes (TYP-18), and characters.
+
+use core.cmp.Ordering;
+use core.hash.Hasher;
+use core.num.Parse;
+use core.num.ParseError;
+use core.range.Range;
+
+extern "intrinsic" {
+    fn str_make(bytes: Span[u8]) effects [] -> str in bytes;
+    fn str_view(text: str) effects [] -> Span[u8] in text;
+    fn char_make(code: u32) effects [] -> char;
+}
+
+impl str {
+    /// The text that some bytes hold, or `none` if they are not UTF-8.
+    pub fn from_utf8(bytes: Span[u8]) effects [] -> Option[str] in bytes {
+        var rest: Decoder = Decoder(bytes: bytes, at: 0);
+        while rest.at < bytes.len() {
+            let _ = rest.decode() orelse return Option.none;
+        }
+        return Option.some(str_make(bytes));
+    }
+
+    pub unsafe fn from_utf8_unchecked(bytes: Span[u8]) effects [] -> str in bytes
+        safety "the bytes are valid UTF-8"
+    {
+        return str_make(bytes);
+    }
+
+    /// The length in bytes.
+    pub fn len(self) effects [] -> usize {
+        return str_view(self).len();
+    }
+
+    pub fn is_empty(self) effects [] -> bool {
+        return self.len() == 0;
+    }
+
+    pub fn as_bytes(self) effects [] -> Span[u8] in self {
+        return str_view(self);
+    }
+
+    /// The bytes, one after the other.
+    pub fn bytes(self) effects [] -> Bytes in self {
+        return Bytes(rest: str_view(self), at: 0);
+    }
+
+    /// The characters, one after the other.
+    pub fn chars(self) effects [] -> Chars in self {
+        return Chars(rest: Decoder(bytes: str_view(self), at: 0));
+    }
+
+    /// The characters with the positions of their first bytes.
+    pub fn char_indices(self) effects [] -> CharIndices in self {
+        return CharIndices(rest: Decoder(bytes: str_view(self), at: 0));
+    }
+
+    pub fn starts_with[ref P: Pattern](self, prefix: P) effects [trap, P] -> bool {
+        return self.strip_prefix(prefix).is_some();
+    }
+
+    pub fn ends_with[ref P: Pattern](self, suffix: P) effects [trap, P] -> bool {
+        return self.strip_suffix(suffix).is_some();
+    }
+
+    /// What comes after `prefix`, if the text starts with it.
+    pub fn strip_prefix[ref P: Pattern](self, prefix: P) effects [trap, P] -> Option[str] in self {
+        var p: P = prefix;
+        let n: usize = p.at_start(self) orelse return Option.none;
+        return Option.some(self[n..self.len()]);
+    }
+
+    /// What comes before `suffix`, if the text ends with it.
+    pub fn strip_suffix[ref P: Pattern](self, suffix: P) effects [trap, P] -> Option[str] in self {
+        var p: P = suffix;
+        let n: usize = p.at_end(self) orelse return Option.none;
+        return Option.some(self[0..n]);
+    }
+
+    /// Where a text, a character or the first character with some property occurs first, in bytes.
+    pub fn find[ref P: Pattern](self, what: P) effects [trap, P] -> Option[usize] {
+        var p: P = what;
+        let (start, _) = p.first(self) orelse return Option.none;
+        return Option.some(start);
+    }
+
+    /// Where it occurs last, in bytes.
+    pub fn rfind[ref P: Pattern](self, what: P) effects [trap, P] -> Option[usize] {
+        var p: P = what;
+        let (start, _) = p.last(self) orelse return Option.none;
+        return Option.some(start);
+    }
+
+    pub fn contains[ref P: Pattern](self, what: P) effects [trap, P] -> bool {
+        return self.find(what).is_some();
+    }
+
+    /// The text without white space at its ends.
+    pub fn trim(self) -> str in self {
+        return self.trim_start().trim_end();
+    }
+
+    pub fn trim_start(self) -> str in self {
+        for (i, c) in self.char_indices() {
+            if not c.is_whitespace() {
+                return self[i..self.len()];
+            }
+        }
+        return self[0..0];
+    }
+
+    pub fn trim_end(self) -> str in self {
+        var rest: Chars = self.chars();
+        loop {
+            let end: usize = rest.rest.bytes.len();
+            let c: char = rest.next_back() orelse return self[0..0];
+            if not c.is_whitespace() {
+                return self[0..end];
+            }
+        }
+    }
+
+    /// The parts between the places where `separator` occurs: a text, a character or characters with some property.
+    /// There is always one part more than there are separators.
+    pub fn split[ref P: Pattern](self, separator: P) effects [] -> Split[P] in [self, separator] {
+        return Split(rest: Option.some(self), separator: separator, left: usize.MAX);
+    }
+
+    /// The same, with at most `count` parts. The last one has all the rest.
+    pub fn splitn[ref P: Pattern](
+        self,
+        count: usize,
+        separator: P,
+    ) effects [] -> Split[P] in [self, separator] {
+        return Split(rest: Option.some(self), separator: separator, left: count);
+    }
+
+    /// What comes before the first `separator` and what comes after it.
+    pub fn split_once[ref P: Pattern](
+        self,
+        separator: P,
+    ) effects [trap, P] -> Option[(str, str)] in self {
+        var p: P = separator;
+        let (start, end) = p.first(self) orelse return Option.none;
+        return Option.some((self[0..start], self[end..self.len()]));
+    }
+
+    /// What comes before the last `separator` and what comes after it.
+    pub fn rsplit_once[ref P: Pattern](
+        self,
+        separator: P,
+    ) effects [trap, P] -> Option[(str, str)] in self {
+        var p: P = separator;
+        let (start, end) = p.last(self) orelse return Option.none;
+        return Option.some((self[0..start], self[end..self.len()]));
+    }
+
+    /// The first `middle` bytes, and the others.
+    pub fn split_at(self, middle: usize) -> (str, str) in self {
+        return (self[0..middle], self[middle..self.len()]);
+    }
+
+    /// The words between white space, of which none is empty.
+    pub fn split_whitespace(self) effects [] -> Words in self {
+        return Words(rest: self);
+    }
+
+    /// The lines without their ends, which are `\n` or `\r\n`. An end after the last line does not start another one.
+    pub fn lines(self) effects [] -> Lines in self {
+        return Lines(rest: self);
+    }
+
+    /// Reads a value of a type that the place that takes it says: `let n: u32 = text.parse() catch _ => 0;`.
+    pub fn parse[T: Parse](self) fails ParseError -> T {
+        return try T.parse(self);
+    }
+
+    pub fn is_char_boundary(self, i: usize) effects [] -> bool {
+        return i <= self.len() and not is_inside(self.as_bytes(), i);
+    }
+
+    /// The part between two positions in bytes, or `none` if it does not exist or cuts a character.
+    pub fn get(self, r: Range[usize]) effects [] -> Option[str] in self {
+        let end: usize = r.inclusive ? r.end.saturating_add(1) : r.end;
+        if r.start > end or not self.is_char_boundary(r.start) or not self.is_char_boundary(end) {
+            return Option.none;
+        }
+        unsafe("both positions are inside the text and between two characters") {
+            return Option.some(
+                str_make(
+                    Span.from_raw(self.as_bytes().ptr().add(r.start), end.wrapping_sub(r.start)),
+                ),
+            );
+        }
+    }
+
+    /// Whether both are the same but for the case of the letters from `a` to `z`.
+    pub fn eq_ignore_ascii_case(self, other: str) effects [] -> bool {
+        let (a, b) = (self.as_bytes(), other.as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        for i in 0..a.len() {
+            unsafe("`i` is below both lengths") {
+                if a.ptr().add(i).read().to_ascii_lowercase() != b.ptr().add(
+                    i,
+                ).read().to_ascii_lowercase() {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+}
+
+/// What can be looked for in a text: a `str`, a `char`, or a function that says which characters are meant.
+pub trait Pattern {
+    /// The start and the end of the first place in a text.
+    fn first(&mut self, text: str) effects [trap, Self] -> Option[(usize, usize)];
+
+    /// The start and the end of the last place in a text.
+    fn last(&mut self, text: str) effects [trap, Self] -> Option[(usize, usize)];
+
+    /// The end of the place at the start of a text, if there is one.
+    fn at_start(&mut self, text: str) effects [trap, Self] -> Option[usize];
+
+    /// The start of the place at the end of a text, if there is one.
+    fn at_end(&mut self, text: str) effects [trap, Self] -> Option[usize];
+}
+
+/// Where `what`, which is not empty, is in `bytes` first.
+fn position(bytes: Span[u8], what: Span[u8]) -> Option[usize] {
+    let n: usize = what.len();
+    if n > bytes.len() {
+        return Option.none;
+    }
+    let (p, q) = (bytes.ptr(), what.ptr());
+    // How many places there are where it can begin
+    let places: usize = bytes.len().wrapping_sub(n).wrapping_add(1);
+    var i: usize = 0;
+    unsafe("`i` is below `places`, so `n` bytes follow from there") {
+        let first: u8 = q.read();
+        while i < places {
+            i = i.wrapping_add(core.mem.find_byte(p.add(i), places.wrapping_sub(i), first));
+            if i < places and (n == 1 or core.mem.same_bytes(p.add(i), q, n)) {
+                return Option.some(i);
+            }
+            i = i.wrapping_add(1);
+        }
+    }
+    return Option.none;
+}
+
+impl Pattern for str {
+    fn first(&mut self, text: str) -> Option[(usize, usize)] {
+        let (a, b) = (text.as_bytes(), self.as_bytes());
+        if b.is_empty() {
+            return Option.some((0, 0));
+        }
+        let i: usize = position(a, b) orelse return Option.none;
+        return Option.some((i, i + b.len()));
+    }
+
+    fn last(&mut self, text: str) -> Option[(usize, usize)] {
+        let (a, b) = (text.as_bytes(), self.as_bytes());
+        var end: usize = a.len();
+        while end >= b.len() {
+            if a[end - b.len()..end] == b {
+                return Option.some((end - b.len(), end));
+            }
+            end -= 1;
+        }
+        return Option.none;
+    }
+
+    fn at_start(&mut self, text: str) -> Option[usize] {
+        return text.as_bytes().starts_with(self.as_bytes()) ? Option.some(self.len()) : Option.none;
+    }
+
+    fn at_end(&mut self, text: str) -> Option[usize] {
+        return text.as_bytes().ends_with(self.as_bytes()) ? Option.some(
+            text.len() - self.len(),
+        ) : Option.none;
+    }
+}
+
+impl Pattern for char {
+    fn first(&mut self, text: str) -> Option[(usize, usize)] {
+        let bytes: [u8; 4] = self.encode_utf8();
+        let n: usize = self.len_utf8();
+        let i: usize = position(text.as_bytes(), bytes.span()[0..n]) orelse return Option.none;
+        return Option.some((i, i + n));
+    }
+
+    fn last(&mut self, text: str) -> Option[(usize, usize)] {
+        var rest: Chars = text.chars();
+        loop {
+            let end: usize = rest.rest.bytes.len();
+            let c: char = rest.next_back() orelse return Option.none;
+            if c == *self {
+                return Option.some((end - c.len_utf8(), end));
+            }
+        }
+    }
+
+    fn at_start(&mut self, text: str) -> Option[usize] {
+        return text.chars().next() == Option.some(*self) ? Option.some(
+            self.len_utf8(),
+        ) : Option.none;
+    }
+
+    fn at_end(&mut self, text: str) -> Option[usize] {
+        return text.chars().next_back() == Option.some(*self) ? Option.some(
+            text.len() - self.len_utf8(),
+        ) : Option.none;
+    }
+}
+
+/// Any of these characters.
+impl Pattern for Span[char] {
+    fn first(&mut self, text: str) -> Option[(usize, usize)] {
+        for (i, c) in text.char_indices() {
+            if self.contains(&c) {
+                return Option.some((i, i + c.len_utf8()));
+            }
+        }
+        return Option.none;
+    }
+
+    fn last(&mut self, text: str) -> Option[(usize, usize)] {
+        var rest: Chars = text.chars();
+        loop {
+            let end: usize = rest.rest.bytes.len();
+            let c: char = rest.next_back() orelse return Option.none;
+            if self.contains(&c) {
+                return Option.some((end - c.len_utf8(), end));
+            }
+        }
+    }
+
+    fn at_start(&mut self, text: str) -> Option[usize] {
+        let c: char = text.chars().next() orelse return Option.none;
+        return self.contains(&c) ? Option.some(c.len_utf8()) : Option.none;
+    }
+
+    fn at_end(&mut self, text: str) -> Option[usize] {
+        let c: char = text.chars().next_back() orelse return Option.none;
+        return self.contains(&c) ? Option.some(text.len() - c.len_utf8()) : Option.none;
+    }
+}
+
+/// Any of these characters.
+impl[const N: usize] Pattern for [char; N] {
+    fn first(&mut self, text: str) -> Option[(usize, usize)] {
+        for (i, c) in text.char_indices() {
+            if self.span().contains(&c) {
+                return Option.some((i, i + c.len_utf8()));
+            }
+        }
+        return Option.none;
+    }
+
+    fn last(&mut self, text: str) -> Option[(usize, usize)] {
+        var rest: Chars = text.chars();
+        loop {
+            let end: usize = rest.rest.bytes.len();
+            let c: char = rest.next_back() orelse return Option.none;
+            if self.span().contains(&c) {
+                return Option.some((end - c.len_utf8(), end));
+            }
+        }
+    }
+
+    fn at_start(&mut self, text: str) -> Option[usize] {
+        let c: char = text.chars().next() orelse return Option.none;
+        return self.span().contains(&c) ? Option.some(c.len_utf8()) : Option.none;
+    }
+
+    fn at_end(&mut self, text: str) -> Option[usize] {
+        let c: char = text.chars().next_back() orelse return Option.none;
+        return self.span().contains(&c) ? Option.some(text.len() - c.len_utf8()) : Option.none;
+    }
+}
+
+impl[ref F: FnMut(char) effects [trap, F] -> bool] Pattern for F {
+    fn first(&mut self, text: str) effects [trap, F] -> Option[(usize, usize)] {
+        for (i, c) in text.char_indices() {
+            if self(c) {
+                return Option.some((i, i + c.len_utf8()));
+            }
+        }
+        return Option.none;
+    }
+
+    fn last(&mut self, text: str) effects [trap, F] -> Option[(usize, usize)] {
+        var rest: Chars = text.chars();
+        loop {
+            let end: usize = rest.rest.bytes.len();
+            let c: char = rest.next_back() orelse return Option.none;
+            if self(c) {
+                return Option.some((end - c.len_utf8(), end));
+            }
+        }
+    }
+
+    fn at_start(&mut self, text: str) effects [trap, F] -> Option[usize] {
+        let c: char = text.chars().next() orelse return Option.none;
+        return self(c) ? Option.some(c.len_utf8()) : Option.none;
+    }
+
+    fn at_end(&mut self, text: str) effects [trap, F] -> Option[usize] {
+        let c: char = text.chars().next_back() orelse return Option.none;
+        return self(c) ? Option.some(text.len() - c.len_utf8()) : Option.none;
+    }
+}
+
+/// Whether two texts have the same bytes.
+pub fn same(a: str, b: str) effects [] -> bool {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    if x.len() != y.len() {
+        return false;
+    }
+    unsafe("both have so many bytes") {
+        return core.mem.same_bytes(x.ptr(), y.ptr(), x.len());
+    }
+}
+
+/// The order of two texts by their bytes, which is also the order by their characters.
+pub fn order(a: str, b: str) effects [] -> Ordering {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let count: usize = x.len().min(y.len());
+    let (p, q) = (x.ptr(), y.ptr());
+    var i: usize = 0;
+    unsafe("`i` is below both lengths") {
+        while count.wrapping_sub(i) >= 8 {
+            let (c, d) = (core.mem.load_u64(p.add(i)), core.mem.load_u64(q.add(i)));
+            if c != d {
+                // The first byte weighs most.
+                return c.swap_bytes().cmp(&d.swap_bytes());
+            }
+            i = i.wrapping_add(8);
+        }
+        while i < count {
+            let (c, d) = (p.add(i).read(), q.add(i).read());
+            if c != d {
+                return c.cmp(&d);
+            }
+            i = i.wrapping_add(1);
+        }
+    }
+    return x.len().cmp(&y.len());
+}
+
+pub fn hash_into[H: Hasher](text: str, state: &mut H) effects [] {
+    state.write_bytes(text.as_bytes());
+}
+
+/// A part of a text, for `text[start..end]`. It traps at a bound that is inside a character.
+pub fn slice(text: str, start: usize, end: usize) -> str in text {
+    let bytes: Span[u8] = text.as_bytes();
+    let part: Span[u8] = bytes[start..end];
+    if is_inside(bytes, start) or is_inside(bytes, end) {
+        trap("slice through a character");
+    }
+    return str_make(part);
+}
+
+fn is_inside(bytes: Span[u8], i: usize) effects [] -> bool {
+    let b: &u8 = bytes.get(i) orelse return false;
+    return (*b & 0xc0) == 0x80;
+}
+
+/// The bytes of a text.
+pub ref struct Bytes {
+    rest: Span[u8],
+    at: usize,
+}
+
+impl Iterator for Bytes {
+    type Item = u8;
+
+    fn next(&mut self) effects [] -> Option[u8] {
+        let b: &u8 = self.rest.get(self.at) orelse return Option.none;
+        self.at = self.at.wrapping_add(1);
+        return Option.some(*b);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.rest.len().wrapping_sub(self.at);
+    }
+}
+
+impl DoubleEndedIterator for Bytes {
+    fn next_back(&mut self) -> Option[u8] {
+        let last: usize = self.rest.len().wrapping_sub(1);
+        if self.at > last or self.rest.is_empty() {
+            return Option.none;
+        }
+        let b: u8 = self.rest[last];
+        self.rest = self.rest[0..last];
+        return Option.some(b);
+    }
+}
+
+impl core.iter.ExactSizeIterator for Bytes {
+}
+
+/// Reads characters from bytes.
+pub ref struct Decoder {
+    bytes: Span[u8],
+    at: usize,
+}
+
+impl Decoder {
+    pub fn new(bytes: Span[u8]) effects [] -> Decoder in bytes {
+        return Decoder(bytes: bytes, at: 0);
+    }
+
+    pub fn is_done(&self) effects [] -> bool {
+        return self.at >= self.bytes.len();
+    }
+
+    /// Goes on behind a byte that belongs to no character.
+    pub fn skip(&mut self) effects [] -> char {
+        self.at = self.at.wrapping_add(1);
+        return '\u{fffd}';
+    }
+
+    /// The byte at a distance from the position, or 0 past the end, which continues nothing.
+    fn peek(&self, distance: usize) effects [] -> u32 {
+        let b: &u8 = self.bytes.get(self.at.wrapping_add(distance)) orelse return 0;
+        return u32.from(*b);
+    }
+
+    /// The character at the position, which moves past it, or `none` if there is none.
+    pub fn decode(&mut self) effects [] -> Option[char] {
+        if self.at >= self.bytes.len() {
+            return Option.none;
+        }
+        let a: u32 = self.peek(0);
+        if a < 0x80 {
+            self.at = self.at.wrapping_add(1);
+            unsafe("a number below 128 is a character") {
+                return Option.some(char_make(a));
+            }
+        }
+        let (b, c, d) = (self.peek(1), self.peek(2), self.peek(3));
+        let follows = fn (x: u32) effects [] -> bool {
+            return (x & 0xc0) == 0x80;
+        };
+        var code: u32 = a;
+        var length: usize = 1;
+        var least: u32 = 0;
+        if a >= 0xf0 and a < 0xf8 and follows(b) and follows(c) and follows(d) {
+            code = ((a & 0x07) << 18) | ((b & 0x3f) << 12) | ((c & 0x3f) << 6) | (d & 0x3f);
+            length = 4;
+            least = 0x1_0000;
+        } else if a >= 0xe0 and a < 0xf0 and follows(b) and follows(c) {
+            code = ((a & 0x0f) << 12) | ((b & 0x3f) << 6) | (c & 0x3f);
+            length = 3;
+            least = 0x800;
+        } else if a >= 0xc0 and a < 0xe0 and follows(b) {
+            code = ((a & 0x1f) << 6) | (b & 0x3f);
+            length = 2;
+            least = 0x80;
+        }
+        if code < least or length == 1 {
+            return Option.none;
+        }
+        self.at = self.at.wrapping_add(length);
+        return char.try_from(code);
+    }
+}
+
+/// The characters of a text.
+pub ref struct Chars {
+    rest: Decoder,
+}
+
+impl Iterator for Chars {
+    type Item = char;
+
+    fn next(&mut self) effects [] -> Option[char] {
+        return self.rest.decode();
+    }
+}
+
+impl DoubleEndedIterator for Chars {
+    fn next_back(&mut self) -> Option[char] {
+        let bytes: Span[u8] = self.rest.bytes;
+        var start: usize = bytes.len();
+        while start > self.rest.at {
+            start -= 1;
+            if (bytes[start] & 0xc0) != 0x80 {
+                break;
+            }
+        }
+        var last: Decoder = Decoder(bytes: bytes, at: start);
+        let c: char = last.decode() orelse return Option.none;
+        self.rest.bytes = bytes[0..start];
+        return Option.some(c);
+    }
+}
+
+/// The characters of a text with their positions.
+pub ref struct CharIndices {
+    rest: Decoder,
+}
+
+impl Iterator for CharIndices {
+    type Item = (usize, char);
+
+    fn next(&mut self) effects [] -> Option[(usize, char)] {
+        let i: usize = self.rest.at;
+        return Option.some((i, self.rest.decode() orelse return Option.none));
+    }
+}
+
+/// The parts of a text between separators.
+pub ref struct Split[ref P] {
+    rest: Option[str],
+    separator: P,
+    /// How many parts there may still be.
+    left: usize,
+}
+
+impl[ref P: Pattern] Iterator for Split[P] {
+    type Item = str;
+
+    fn next(&mut self) effects [trap, P] -> Option[str] in *self {
+        let text: str = self.rest orelse return Option.none;
+        if self.left == 0 {
+            return Option.none;
+        }
+        self.left -= 1;
+        let place: Option[(usize, usize)] = self.left == 0 ? Option.none : self.separator.first(
+            text,
+        );
+        if place.is_none() {
+            self.rest = Option.none;
+            return Option.some(text);
+        }
+        let (before, after) = place orelse (0, 0);
+        if after == before {
+            trap("split at an empty text");
+        }
+        self.rest = Option.some(text[after..text.len()]);
+        return Option.some(text[0..before]);
+    }
+}
+
+/// The words of a text.
+pub ref struct Words {
+    rest: str,
+}
+
+impl Iterator for Words {
+    type Item = str;
+
+    fn next(&mut self) -> Option[str] in *self {
+        let text: str = self.rest.trim_start();
+        if text.is_empty() {
+            return Option.none;
+        }
+        let end: usize = text.find(fn (c: char) -> bool {
+            return c.is_whitespace();
+        }) orelse text.len();
+        self.rest = text[end..text.len()];
+        return Option.some(text[0..end]);
+    }
+}
+
+/// The lines of a text.
+pub ref struct Lines {
+    rest: str,
+}
+
+impl Iterator for Lines {
+    type Item = str;
+
+    fn next(&mut self) -> Option[str] in *self {
+        let text: str = self.rest;
+        if text.is_empty() {
+            return Option.none;
+        }
+        self.rest = text[text.len()..text.len()];
+        let (line, rest) = text.split_once('\n') orelse return Option.some(text);
+        self.rest = rest;
+        return Option.some(line.strip_suffix('\r') orelse line);
+    }
+}
+
+impl char {
+    pub fn is_ascii_digit(self) effects [] -> bool {
+        return self >= '0' and self <= '9';
+    }
+
+    pub fn is_ascii_alphabetic(self) effects [] -> bool {
+        return (self >= 'a' and self <= 'z') or (self >= 'A' and self <= 'Z');
+    }
+
+    pub fn is_ascii_alphanumeric(self) effects [] -> bool {
+        return self.is_ascii_alphabetic() or self.is_ascii_digit();
+    }
+
+    pub fn is_ascii_uppercase(self) effects [] -> bool {
+        return self >= 'A' and self <= 'Z';
+    }
+
+    pub fn is_ascii_lowercase(self) effects [] -> bool {
+        return self >= 'a' and self <= 'z';
+    }
+
+    pub fn is_ascii_hexdigit(self) effects [] -> bool {
+        return self.to_digit(16).is_some();
+    }
+
+    /// Whether it is a sign such as `.` or `+`.
+    pub fn is_ascii_punctuation(self) effects [] -> bool {
+        return self > ' ' and self < '\u{7f}' and not self.is_ascii_alphanumeric();
+    }
+
+    pub fn is_ascii(self) effects [] -> bool {
+        return self < '\u{80}';
+    }
+
+    /// The same letter in upper case, if it is one from `a` to `z`.
+    pub fn to_ascii_uppercase(self) effects [] -> char {
+        return self.is_ascii_lowercase() ? char_make(u32.from(self) & 0x5f) : self;
+    }
+
+    /// The same letter in lower case, if it is one from `A` to `Z`.
+    pub fn to_ascii_lowercase(self) effects [] -> char {
+        return self.is_ascii_uppercase() ? char_make(u32.from(self) | 0x20) : self;
+    }
+
+    /// Whether Unicode counts it as white space.
+    pub fn is_whitespace(self) effects [] -> bool {
+        let c: u32 = u32.from(self);
+        if c < 0x1680 {
+            return c == 0x20 or (c >= 0x9 and c <= 0xd) or c == 0x85 or c == 0xa0;
+        }
+        return c == 0x1680 or (c >= 0x2000 and c <= 0x200a) or c == 0x2028 or c == 0x2029 or c == 0x202f or c == 0x205f or c == 0x3000;
+    }
+
+    /// The number of bytes in UTF-8.
+    pub fn len_utf8(self) effects [] -> usize {
+        let code: u32 = u32.from(self);
+        return code < 0x80 ? 1 : (code < 0x800 ? 2 : (code < 0x1_0000 ? 3 : 4));
+    }
+
+    /// The bytes in UTF-8, of which the first `len_utf8()` count.
+    pub fn encode_utf8(self) effects [] -> [u8; 4] {
+        let code: u32 = u32.from(self);
+        let last = fn [code] (shift: u32) effects [] -> u8 {
+            return u8.truncate(code.wrapping_shr(shift) & 0x3f) | 0x80;
+        };
+        if code < 0x80 {
+            return [u8.truncate(code), 0, 0, 0];
+        }
+        if code < 0x800 {
+            return [u8.truncate(code >> 6) | 0xc0, last(0), 0, 0];
+        }
+        if code < 0x1_0000 {
+            return [u8.truncate(code >> 12) | 0xe0, last(6), last(0), 0];
+        }
+        return [u8.truncate(code >> 18) | 0xf0, last(12), last(6), last(0)];
+    }
+
+    /// The value of a digit in a base up to 36.
+    pub fn to_digit(self, base: u32) effects [] -> Option[u32] {
+        let code: u32 = u32.from(self);
+        var digit: u32 = 99;
+        if self.is_ascii_digit() {
+            digit = code.wrapping_sub(0x30);
+        } else if self >= 'a' and self <= 'z' {
+            digit = code.wrapping_sub(0x57);
+        } else if self >= 'A' and self <= 'Z' {
+            digit = code.wrapping_sub(0x37);
+        }
+        return digit < base ? Option.some(digit) : Option.none;
+    }
+}
+
+impl u8 {
+    pub fn is_ascii_digit(self) effects [] -> bool {
+        return self >= b'0' and self <= b'9';
+    }
+
+    pub fn is_ascii_alphabetic(self) effects [] -> bool {
+        return self.is_ascii_uppercase() or self.is_ascii_lowercase();
+    }
+
+    pub fn is_ascii_alphanumeric(self) effects [] -> bool {
+        return self.is_ascii_alphabetic() or self.is_ascii_digit();
+    }
+
+    pub fn is_ascii_uppercase(self) effects [] -> bool {
+        return self >= b'A' and self <= b'Z';
+    }
+
+    pub fn is_ascii_lowercase(self) effects [] -> bool {
+        return self >= b'a' and self <= b'z';
+    }
+
+    pub fn is_ascii_whitespace(self) effects [] -> bool {
+        return self == b' ' or (self >= b'\t' and self <= b'\r');
+    }
+
+    pub fn to_ascii_uppercase(self) effects [] -> u8 {
+        return self.is_ascii_lowercase() ? self & 0x5f : self;
+    }
+
+    pub fn to_ascii_lowercase(self) effects [] -> u8 {
+        return self.is_ascii_uppercase() ? self | 0x20 : self;
+    }
+}

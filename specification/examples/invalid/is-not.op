@@ -1,0 +1,4 @@
+// expect: hint: the whole test is negated
+fn there(x: Option[u32]) -> bool {
+    return x is not Option.none;
+}

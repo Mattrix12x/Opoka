@@ -1,0 +1,26 @@
+use alloc.string.String;
+
+trait Priced {
+    fn price(&self) -> u64;
+}
+
+struct Book {
+    title: String,
+    cents: u64,
+}
+
+impl Priced for Book {
+    fn price(&self) -> u64 {
+        return self.cents;
+    }
+}
+
+fn cheapest[T: Priced](items: Span[T]) -> Option[&T] in items {
+    var best: usize = 0;
+    for i in 1..items.len() {
+        if items[i].price() < items[best].price() {
+            best = i;
+        }
+    }
+    return items.get(best);
+}

@@ -1,0 +1,135 @@
+//! Fields that have no address of their own, in packed structs and bit layouts, and values to begin with.
+
+use core.c;
+use core.mem;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+@layout(tag(u2))
+@derive(Copy, Clone, PartialEq, Hash, Format)
+enum State {
+    idle,
+    ready,
+    broken,
+}
+
+@layout(bits(u16))
+@derive(Copy, Clone, PartialEq, Hash, Format)
+struct Port {
+    state: State,
+    on: bool,
+    level: i7,
+    _: u4,
+    last: u2,
+}
+
+@layout(packed)
+@derive(Copy, Clone, PartialEq, PartialOrd, Default, Format)
+struct Tight {
+    a: u8,
+    b: u32,
+    c: Option[u16],
+}
+
+@layout(c)
+@derive(Copy, Clone, Default)
+union Data {
+    pointer: PtrMut[c.Void],
+    fd: c.Int,
+    word: u64,
+}
+
+/// Like `struct epoll_event`.
+@layout(packed)
+@derive(Copy, Clone, Default)
+struct Event {
+    events: u32,
+    data: Data,
+}
+
+@derive(Clone, Default)
+struct Many {
+    list: Vec[u8],
+    names: [String; 3],
+    pointer: Ptr[u8],
+    long: [u32; 100],
+    nested: [[Tight; 2]; 2],
+    call: Option[extern "c" fn(c.Int) effects [] -> c.Int],
+}
+
+fn of(p: &Port, t: &Tight) effects [alloc, trap] -> String {
+    var out: String = String.new();
+    out.write(f"{p.state} {p.level} {t.b} {p.state.clone()} {t.c orelse 0}");
+    return out;
+}
+
+@test
+fn values_of_fields_can_be_looked_at() effects [alloc, trap] {
+    let p: Port = Port(state: State.ready, on: true, level: -5, last: 3);
+    let t: Tight = Tight(a: 1, b: 70_000, c: Option.some(9));
+    assert(p.state == State.ready and p.level == -5 and t.c == Option.some(9) and t.b == 70_000);
+    assert(of(&p, &t).as_str() == "State.ready -5 70000 State.ready 9");
+    match p.state {
+        State.ready => {
+        }
+        _ => assert(false),
+    }
+    match t.c {
+        Option.some(n) => assert(n == 9),
+        Option.none => assert(false),
+    }
+    let Port(state: state, level: level, ..) = p;
+    let Tight(a: a, b: b, c: _) = t;
+    assert(state == State.ready and level == -5 and a == 1 and b == 70_000);
+}
+
+@test
+fn derived_code_reads_such_fields() effects [alloc, trap] {
+    let p: Port = Port(state: State.broken, on: false, level: 63, last: 1);
+    var q: Port = p.clone();
+    assert(p == q);
+    q.last = 2;
+    assert(p != q);
+    let t: Tight = Tight(a: 1, b: 2, c: Option.none);
+    var u: Tight = t.clone();
+    assert(t == u);
+    u.b = 3;
+    assert(t != u and t < u);
+    var out: String = String.new();
+    out.write(f"{p} {t}");
+    assert(
+        out.as_str() == "Port(state: State.broken, on: false, level: 63, last: 1) Tight(a: 1, b: 2, c: Option.none)",
+    );
+}
+
+@test
+fn values_to_begin_with() effects [alloc, trap] {
+    var e: Event = Event.default();
+    e.events = 5;
+    unsafe("the fields of the union are numbers and a pointer, and all its bytes are 0") {
+        assert(e.data.word == 0 and e.data.fd == 0 and e.data.pointer.is_null());
+        e.data.fd = 7;
+        assert(e.data.word == 7);
+    }
+    var m: Many = Many.default();
+    assert(m.list.is_empty() and m.names[2].is_empty() and m.pointer.is_null() and m.long[99] == 0);
+    assert(m.nested[1][1] == Tight.default() and m.call.is_none());
+    m.names[1] = String.from("one");
+    let n: Many = m.clone();
+    assert(n.names[1].as_str() == "one" and n.names[0].is_empty());
+    let o: Option[u8] = Option[u8].default();
+    assert(o.is_none());
+}
+
+@test
+fn bytes_are_written() {
+    unsafe("an array of numbers can have all its bytes at 0") {
+        let z: [u64; 9] = mem.zeroed();
+        assert(z == [0; 9]);
+    }
+    var some: [u16; 4] = [7; 4];
+    unsafe("the array has two numbers behind the first") {
+        PtrMut.from(&mut some).cast[u16]().add(1).write_bytes(255, 2);
+    }
+    assert(some == [7, 65535, 65535, 7]);
+}

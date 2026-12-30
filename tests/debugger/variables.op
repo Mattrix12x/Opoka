@@ -1,0 +1,38 @@
+struct Point {
+    x: i32,
+    y: f64,
+}
+
+ref enum Shape {
+    circle(radius: u32),
+    square(side: u16, name: str),
+    point,
+}
+
+fn work(count: u32, big: [u64; 5]) effects [alloc, trap] -> u32 {
+    let p: Point = Point(x: -7, y: 2.5);
+    let s: Shape = Shape.square(side: 9, name: "abc");
+    let o: Option[&Point] = Option.some(&p);
+    let v: Vec[u32] = (0..count).collect();
+    let view: Span[u32] = v.span();
+    let t: (bool, char) = (true, 'k');
+    var i: u32 = 1;
+    for k in 10..12_u32 {
+        assert(k > count);
+    }
+    for k in 20..22_u64 {
+        assert(k > 3);
+    }
+    i += 5;
+    stop(i);
+    return i + count + view[0];
+}
+
+@inline(never)
+fn stop(n: u32) {
+    assert(n > 0);
+}
+
+fn main() effects [alloc, trap] {
+    let _ = work(4, [1, 2, 3, 4, 5]);
+}

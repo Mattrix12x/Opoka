@@ -1,0 +1,10 @@
+[package]
+name = "e4-ownership"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+syn = { version = "2", features = ["full"] }

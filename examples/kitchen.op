@@ -1,0 +1,53 @@
+//! A kitchen with one cook. Each dish is a task: while one of them is in the oven, the cook goes on with another. So three
+//! dishes take as long as the slowest, and not as long as all of them.
+
+use core.cell.Cell;
+use core.time.Duration;
+use std.io;
+use std.task;
+use std.task.JoinHandle;
+use std.task.Scope;
+
+ref struct Dish {
+    name: str,
+    minutes: u64,
+}
+
+/// A minute takes a hundredth of a second here.
+fn bake(dish: &Dish, clock: &Cell[u64]) effects [alloc, io, suspend, trap] -> u64 {
+    io.println(f"{dish.name} goes into the oven");
+    await task.sleep(Duration.from_millis(dish.minutes * 10));
+    clock.set(clock.get().max(dish.minutes));
+    io.println(f"{dish.name} is done after {dish.minutes} minutes");
+    return dish.minutes;
+}
+
+fn cook(menu: Span[Dish]) effects [alloc, io, suspend, trap] {
+    let clock: Cell[u64] = Cell.new(0);
+    var s: Scope = await Scope.new();
+    var alone: u64 = 0;
+    for dish in menu {
+        alone += dish.minutes;
+        s.spawn(fn [dish, &clock] () {
+            let _ = await bake(dish, clock);
+        });
+    }
+    let table: JoinHandle[str] = s.spawn_with_result(fn () -> str {
+        await task.yield_now();
+        return "the table is set";
+    });
+    io.println(await table.join());
+    await s.wait();
+    io.println(f"dinner after {clock.get()} minutes instead of {alone}");
+}
+
+fn main() effects [alloc, block, io, trap] {
+    let menu: [Dish; 3] = [
+        Dish(name: "bread", minutes: 12),
+        Dish(name: "cake", minutes: 20),
+        Dish(name: "soup", minutes: 4),
+    ];
+    task.run(fn [&menu] () {
+        await cook(menu.span());
+    });
+}

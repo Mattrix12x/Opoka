@@ -1,0 +1,196 @@
+//! Values that travel by the rules of C, between functions of Opoka. `tests/tools/abi.py` compares the same with C.
+
+@layout(c)
+@derive(Copy, Clone, PartialEq)
+pub struct Mixed {
+    a: i32,
+    b: f32,
+    c: f64,
+}
+
+@layout(c)
+@derive(Copy, Clone, PartialEq)
+pub struct Floats {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+pub struct Large {
+    head: u8,
+    parts: [u32; 9],
+    end: u16,
+}
+
+@layout(c)
+@align(16)
+@derive(Copy, Clone, PartialEq)
+pub struct Raised {
+    a: u64,
+}
+
+@layout(packed)
+@derive(Copy, Clone)
+pub struct Tight {
+    a: u8,
+    b: u32,
+    c: u16,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+pub union Either {
+    whole: u64,
+    halves: [f32; 2],
+    byte: u8,
+}
+
+@layout(c)
+@derive(Copy, Clone, PartialEq)
+pub enum Shape {
+    empty,
+    circle(f64),
+    box(width: i32, height: i32),
+}
+
+pub extern "c" fn mixed(n: i32, v: Mixed) effects [] -> Mixed {
+    return Mixed(a: v.a.wrapping_add(n), b: v.b * 2.0, c: v.c + 0.5);
+}
+
+pub extern "c" fn turned(v: Floats) effects [] -> Floats {
+    return Floats(x: v.z, y: v.x, z: v.y);
+}
+
+/// Changes its own copy.
+pub extern "c" fn changed(a: u8, v: Large, b: u8) effects [] -> Large {
+    var w: Large = v;
+    w.head = a;
+    w.parts[8] = u32.from(b);
+    w.end = w.end.wrapping_add(1);
+    return w;
+}
+
+/// More than there are registers for.
+pub extern "c" fn many(
+    a: u64,
+    b: u64,
+    c: u64,
+    d: Mixed,
+    e: u64,
+    f: Large,
+    g: Raised,
+    h: u64,
+    i: i128,
+    j: Raised,
+    k: u8,
+) effects [] -> u64 {
+    var sum: u64 = a.wrapping_add(b.wrapping_mul(2)).wrapping_add(c.wrapping_mul(3));
+    sum = sum.wrapping_add(u64.truncate(d.a)).wrapping_add(e.wrapping_mul(5)).wrapping_add(
+        u64.from(f.end).wrapping_mul(7),
+    );
+    sum = sum.wrapping_add(g.a.wrapping_mul(11)).wrapping_add(h.wrapping_mul(13)).wrapping_add(
+        u64.truncate(i >> 64),
+    );
+    return sum.wrapping_add(j.a.wrapping_mul(17)).wrapping_add(u64.from(k).wrapping_mul(19));
+}
+
+pub extern "c" fn tight(v: Tight, n: u8) effects [] -> Tight {
+    let b: u32 = v.b;
+    return Tight(a: n, b: b.wrapping_add(1), c: v.c);
+}
+
+pub extern "c" fn either(v: Either) effects [] -> Either {
+    unsafe("each of the parts can be read as the others") {
+        return Either(whole: v.whole ^ 0xffff);
+    }
+}
+
+pub extern "c" fn doubled(v: Shape) effects [] -> Shape {
+    match v {
+        Shape.empty => {
+            return Shape.box(width: 1, height: -1);
+        }
+        Shape.circle(r) => {
+            return Shape.circle(r * 2.0);
+        }
+        Shape.box(width: w, height: h) => {
+            return Shape.box(width: h, height: w);
+        }
+    }
+}
+
+fn large() effects [] -> Large {
+    return Large(head: 1, parts: [2, 3, 4, 5, 6, 7, 8, 9, 10], end: 11);
+}
+
+@test
+fn small_structs() effects [io, trap] {
+    let v: Mixed = mixed(3, Mixed(a: 4, b: 1.5, c: 2.0));
+    assert(v == Mixed(a: 7, b: 3.0, c: 2.5));
+    assert(
+        turned(turned(turned(Floats(x: 1.0, y: 2.0, z: 3.0)))) == Floats(x: 1.0, y: 2.0, z: 3.0),
+    );
+    assert(turned(Floats(x: 1.0, y: 2.0, z: 3.0)) == Floats(x: 3.0, y: 1.0, z: 2.0));
+}
+
+@test
+fn a_callee_changes_only_its_copy() effects [io, trap] {
+    var v: Large = large();
+    let w: Large = changed(100, v, 200);
+    assert(v.head == 1 and v.parts[8] == 10 and v.end == 11);
+    assert(w.head == 100 and w.parts[0] == 2 and w.parts[8] == 200 and w.end == 12);
+    // The result replaces what the call gets.
+    v = changed(5, v, 6);
+    assert(v.head == 5 and v.parts[7] == 9 and v.parts[8] == 6 and v.end == 12);
+}
+
+@test
+fn more_than_registers() effects [io, trap] {
+    let a: Raised = Raised(a: 7);
+    let sum: u64 = many(
+        1,
+        2,
+        3,
+        Mixed(a: 4, b: 0.0, c: 0.0),
+        5,
+        large(),
+        a,
+        8,
+        9 << 64,
+        Raised(a: 10),
+        11,
+    );
+    assert(sum == 1 + 4 + 9 + 4 + 25 + 77 + 77 + 104 + 9 + 170 + 209);
+}
+
+@test
+fn packed_structs_and_unions() effects [io, trap] {
+    let v: Tight = tight(Tight(a: 1, b: 0xffff_fffe, c: 3), 9);
+    let b: u32 = v.b;
+    let c: u16 = v.c;
+    assert(v.a == 9 and b == 0xffff_ffff and c == 3);
+    let e: Either = either(Either(halves: [1.0, 2.0]));
+    unsafe("each of the parts can be read as the others") {
+        assert(e.whole == 0x4000_0000_3f80_ffff and e.byte == 0xff);
+    }
+}
+
+@test
+fn choices() effects [io, trap] {
+    assert(doubled(Shape.empty) == Shape.box(width: 1, height: -1));
+    assert(doubled(Shape.circle(1.5)) == Shape.circle(3.0));
+    assert(doubled(Shape.box(width: 2, height: 3)) == Shape.box(width: 3, height: 2));
+}
+
+@test
+fn through_pointers() effects [io, trap] {
+    let functions: [extern "c" fn(u8, Large, u8) effects [] -> Large; 2] = [changed, changed];
+    let shapes: extern "c" fn(Shape) effects [] -> Shape = doubled;
+    unsafe("both are functions of this module, which can be called with anything") {
+        let w: Large = functions[1](100, large(), 200);
+        assert(w.head == 100 and w.parts[8] == 200);
+        assert(shapes(Shape.circle(0.25)) == Shape.circle(0.5));
+    }
+}

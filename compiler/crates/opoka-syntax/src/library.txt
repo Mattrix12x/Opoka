@@ -1,0 +1,82 @@
+core.alloc AllocError Allocator Layout
+core.arch InterruptFrame
+core.atomic compiler_fence fence
+core.build
+core.c CStr Char Function Int Long LongLong SChar Short UChar UInt ULong ULongLong UShort Void WChar address_of function_at
+core.cell Cell Interior Ref RefCell RefMut
+core.checksum Adler32 Crc32 adler32 crc32
+core.clone Clone
+core.cmp Eq Ord Ordering PartialEq PartialOrd Reverse
+core.date Date DateTime Weekday days_in_month is_leap_year
+core.default Default make
+core.float Decimal read rounded shortest
+core.fmt Args FixedBuffer Format Formatter Piece Spec format_bool format_char format_float format_int format_span format_str write_nothing write_operand write_text
+core.hash Hash Hasher WordHasher
+core.hint black_box keep spin_loop
+core.iter Chain Cloned Copied DoubleEndedIterator Enumerate ExactSizeIterator Extend Filter FilterMap FlatMap FromFn FromIterator Inspect IntoIterator Iterator Map MapWhile Once Peekable RepeatN Rev Scan Skip SkipWhile StepBy Successors Sum Take TakeWhile Zip from_fn once repeat_n successors
+core.marker Copy Send Sync
+core.math
+core.mem ManuallyDrop Volatile align_of find_byte forget needs_drop replace same_bytes size_of swap take type_name variant_index zeroed
+core.net IpAddr Ipv4Addr Ipv6Addr SocketAddr
+core.num Integer Number Parse ParseError signed_power unsigned_power wrapping_power
+core.ops Deref DerefMut Drop Fn FnMut FnOnce Index IndexMut IndexRange
+core.option IntoIter Option
+core.ptr Ptr PtrMut
+core.random Random Uniform
+core.range Range
+core.result Result
+core.simd Arithmetic Bits Bitwise Lane Mask Simd
+core.span ArrayItems Chunks Items ItemsMut Span SpanMut Windows hash_into merge_sort order partial_order same
+core.spin SpinGuard SpinLock
+core.str Bytes CharIndices Chars Decoder Lines Pattern Split Words hash_into order same slice
+core.sync Atomic Ordering
+core.task Actions Waker begin current layout pause resume waker yield_now
+core.time Duration
+core.trap TrapReport report_trap
+core.whole
+alloc.allocators Counting Fixed Pool
+alloc.arc Arc Weak
+alloc.arena Arena
+alloc.boxed Box
+alloc.btree BTreeMap BTreeSet Entry IntoIter IntoValues Iter IterMut Keys Merge OrderOf Values ValuesMut
+alloc.c CString ZeroInside
+alloc.codec Decode DecodeError Decoder Encode Encoder Kind Number element end field found no_variant variant
+alloc.deque IntoIter VecDeque
+alloc.encoding base64 base64_url dump from_base64 from_hex hex
+alloc.global Global
+alloc.heap BinaryHeap
+alloc.map Common Entry HashMap HashSet IntoIter IntoValues Iter IterMut KeyOf Keys Values ValuesMut
+alloc.path components extension file_name file_stem is_absolute join normalize parent with_extension
+alloc.rc Rc Weak
+alloc.string String
+alloc.vec Elements IntoIter Vec
+std.bench measure
+std.env args current_dir var
+std.fs Contents DirEntry File Metadata copy create_dir create_dir_all exists is_dir is_file metadata read read_dir read_to_string remove_dir remove_dir_all remove_file rename symlink_metadata write
+std.io BufReader BufWriter Error ErrorKind Read Stdin Stdout Write eprint eprintln print println read_all read_line read_text stdin stdout write_all
+std.log Field Fields Level Record Sink debug error info is_on send_to set_level trace warn with write
+std.net TcpListener TcpStream UdpSocket resolve
+std.process exit
+std.random fill generator seed
+std.sync Barrier Condvar Mutex MutexGuard OnceLock ReadGuard Receiver RwLock Sender WriteGuard channel
+std.task JoinHandle Mutex MutexGuard Permit Receiver Scope Semaphore Sender TimedOut blocking channel run sleep
+std.test Failure Gen for_all search
+std.thread JoinHandle Scope available_parallelism sleep spawn yield_now
+std.time Instant unix_time
+parse Scanner SyntaxError
+parse.args Error Options
+parse.csv read write_row
+json Reader Value Writer from_str to_string to_string_pretty
+compress.deflate Error compress decompress decompress_at_most
+compress.gzip compress decompress decompress_at_most
+compress.zlib compress decompress decompress_at_most
+unicode Graphemes fold graphemes is_alphabetic is_alphanumeric is_lowercase is_numeric is_uppercase to_lowercase to_uppercase width
+unicode.normal nfc nfd nfkc nfkd
+crypto.digest Digest equal
+crypto.sha2 Sha224 Sha256 Sha384 Sha512 sha224 sha256 sha384 sha512
+crypto.sha3 Sha3x256 Sha3x384 Sha3x512 sha3_256 sha3_384 sha3_512 shake128 shake256
+crypto.hmac Hmac hkdf_sha256 hmac_sha256 hmac_sha512 pbkdf2_sha256
+crypto.chacha20poly1305 Forged chacha20 open seal xopen xseal
+crypto.x25519 public_key shared_secret
+crypto.ed25519 SigningKey verify
+crypto.aes_gcm open seal

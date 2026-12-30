@@ -1,0 +1,41 @@
+//! Parts of spans that do not trap where there is no such part.
+
+@test
+fn a_part_of_a_span() {
+    let v: [u32; 5] = [1, 2, 3, 4, 5];
+    let s: Span[u32] = v.span();
+    assert((s.get_range(1..3) orelse s) == [2, 3].span());
+    assert((s.get_range(1..=3) orelse s) == [2, 3, 4].span());
+    assert((s.get_range(5..5) orelse s).is_empty());
+    assert((s.get_range(0..5) orelse trap("it is all of it")).len() == 5);
+    assert(s.get_range(0..6).is_none());
+    assert(s.get_range(0..=5).is_none());
+    assert(s.get_range(6..6).is_none());
+    assert(s.get_range(3..2).is_none());
+    assert(s.get_range(0..=usize.MAX).is_none());
+    assert(s.get_range(usize.MAX..=usize.MAX).is_none());
+}
+
+@test
+fn a_part_that_can_be_changed() {
+    var v: [u32; 4] = [1, 2, 3, 4];
+    for x in v.span_mut().get_range_mut(2..4) orelse trap("it is there") {
+        *x *= 10;
+    }
+    assert(v == [1, 2, 30, 40]);
+    assert(v.span_mut().get_range_mut(2..5).is_none());
+    assert(v.span_mut().get_range_mut(3..1).is_none());
+    assert(v.span_mut().get_range_mut(0..=usize.MAX).is_none());
+}
+
+/// A function without the effect `trap` can use both.
+@test
+fn it_cannot_trap() {
+    assert(third([7_u8, 8, 9].span()) == 9);
+    assert(third([7_u8].span()) == 0);
+}
+
+fn third(s: Span[u8]) effects [] -> u8 {
+    let rest: Span[u8] = s.get_range(2..s.len()) orelse return 0;
+    return *(rest.first() orelse return 0);
+}

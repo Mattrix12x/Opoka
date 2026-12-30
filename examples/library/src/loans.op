@@ -1,0 +1,77 @@
+//! Who has what.
+
+use library.books.Shelf;
+use library.loans.rules;
+internal use library.loans.rules.LIMIT;
+
+/// Why a book cannot be lent.
+pub enum Problem {
+    unknown,
+    lent(u32),
+    too_many,
+}
+
+struct Loan {
+    book: usize,
+    reader: u32,
+    day: u32,
+}
+
+/// Lends the books of a shelf.
+pub struct Desk {
+    shelf: Shelf,
+    loans: Vec[Loan],
+}
+
+impl Desk {
+    pub fn new(shelf: Shelf) effects [] -> Desk {
+        return Desk(shelf: shelf, loans: Vec.new());
+    }
+
+    pub fn lend(&mut self, title: str, reader: u32, day: u32) fails Problem effects [alloc, trap] {
+        let book: usize = self.shelf.find(title) orelse fail Problem.unknown;
+        var has: usize = 0;
+        for loan in self.loans.span() {
+            if loan.book == book {
+                fail Problem.lent(loan.reader);
+            }
+            if loan.reader == reader {
+                has += 1;
+            }
+        }
+        if has >= LIMIT {
+            fail Problem.too_many;
+        }
+        self.loans.push(Loan(book: book, reader: reader, day: day));
+    }
+
+    pub fn give_back(&mut self, title: str) fails Problem {
+        let book: usize = self.shelf.find(title) orelse fail Problem.unknown;
+        for i in 0..self.loans.len() {
+            if self.loans[i].book == book {
+                let _ = self.loans.swap_remove(i);
+                return;
+            }
+        }
+    }
+
+    /// How many books are late.
+    pub fn late(&self, today: u32) -> usize {
+        var count: usize = 0;
+        for loan in self.loans.span() {
+            if rules.days_late(loan.day, today) > 0 {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    /// What all readers owe.
+    pub fn fines(&self, today: u32) -> u32 {
+        var sum: u32 = 0;
+        for loan in self.loans.span() {
+            sum += rules.fine(rules.days_late(loan.day, today));
+        }
+        return sum;
+    }
+}

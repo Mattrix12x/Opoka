@@ -1,0 +1,87 @@
+//! Tables as text (RFC 4180): a line for each row, and values between separators. A value in quotes can hold
+//! separators and line breaks, and `""` in it is one quote.
+//!
+//!     for row in try csv.read(text, ',') {
+//!         io.println(f"{row[0]} has {row[1]}");
+//!     }
+//!
+//!     var out: String = String.new();
+//!     csv.write_row(&mut out, &["a", "b,c"], ',');
+
+use parse.Scanner;
+use parse.SyntaxError;
+
+/// All rows of a table. An empty line is a row with one empty value, except at the end.
+pub fn read(
+    text: str,
+    separator: char,
+) fails SyntaxError effects [alloc, trap] -> Vec[Vec[String]] {
+    var s: Scanner = Scanner.new(text);
+    var rows: Vec[Vec[String]] = Vec.new();
+    while s.peek().is_some() {
+        var row: Vec[String] = Vec.new();
+        loop {
+            row.push(try cell(&mut s, separator));
+            let c: char = s.next() orelse break;
+            if c == separator {
+                continue;
+            }
+            if c == '\r' and s.peek() == Option.some('\n') {
+                let _ = s.next();
+            }
+            break;
+        }
+        rows.push(row);
+    }
+    return rows;
+}
+
+/// One value. What ends it stays unread.
+fn cell(s: &mut Scanner, separator: char) fails SyntaxError effects [alloc, trap] -> String {
+    let start: usize = s.position();
+    if s.peek() != Option.some('"') {
+        let plain: str = s.take_while(fn [separator] (c: char) -> bool {
+            return c != separator and c != '\n' and c != '\r';
+        });
+        return String.from(plain);
+    }
+    var all: String = String.new();
+    let _ = s.next();
+    loop {
+        all.push_str(s.take_until("\""));
+        if s.next().is_none() {
+            s.go_to(start);
+            fail s.error(f"this value has no closing quote");
+        }
+        if s.peek() != Option.some('"') {
+            break;
+        }
+        all.push('"');
+        let _ = s.next();
+    }
+    let c: char = s.peek() orelse return all;
+    if c != separator and c != '\n' and c != '\r' {
+        fail s.expected("a separator or the end of the line");
+    }
+    return all;
+}
+
+/// Adds a row to a text, with quotes where they are needed.
+pub fn write_row(out: &mut String, values: Span[str], separator: char) effects [alloc, trap] {
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(separator);
+        }
+        // A line with nothing would be no row for some programs.
+        if v.contains(separator) or v.contains("\"") or v.contains("\n") or v.contains(
+            "\r",
+        ) or (v.is_empty() and values.len() == 1) {
+            out.push('"');
+            out.push_str(v.replace("\"", "\"\"").as_str());
+            out.push('"');
+        } else {
+            out.push_str(*v);
+        }
+    }
+    out.push('\n');
+}

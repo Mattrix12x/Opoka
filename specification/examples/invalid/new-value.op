@@ -1,0 +1,4 @@
+// expect: hint: there is no `new`
+fn origin() -> Point {
+    return new Point(0, 0);
+}

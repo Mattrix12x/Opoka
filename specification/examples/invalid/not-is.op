@@ -1,0 +1,4 @@
+// expect: hint: `not` applies only to the operand after it
+fn there(x: Option[u32]) -> bool {
+    return not x is Option.none;
+}

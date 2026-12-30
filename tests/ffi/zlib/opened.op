@@ -1,0 +1,32 @@
+//! Opens a library while the program runs, and asks it for a function. It needs no declarations and no `-l`.
+
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.io;
+
+extern "c" {
+    fn dlopen(name: Ptr[u8], how: c.Int) effects [alloc, block, io] -> PtrMut[c.Void];
+
+    fn dlsym(library: PtrMut[c.Void], name: Ptr[u8]) effects [alloc, block, io] -> Ptr[c.Void];
+
+    fn dlclose(library: PtrMut[c.Void]) effects [alloc, block, io] -> c.Int;
+}
+
+type Crc32 = extern "c" fn(c.ULong, Ptr[u8], c.UInt) effects [] -> c.ULong;
+
+const RTLD_NOW: c.Int = 2;
+
+fn main() effects [alloc, block, io, trap] {
+    unsafe("the names are strings, and `crc32` has the type that zlib.h gives it") {
+        let library: PtrMut[c.Void] = dlopen(c"libz.so.1".ptr(), RTLD_NOW);
+        if library.is_null() {
+            io.println(f"there is no zlib");
+            return;
+        }
+        let crc32: Crc32 = c.function_at(dlsym(library, c"crc32".ptr())) orelse trap("too old");
+        let missing: Option[Crc32] = c.function_at(dlsym(library, c"no_such_function".ptr()));
+        io.println(f"{crc32(0, b"123456789".ptr(), 9):x} {missing.is_none()}");
+        let _ = dlclose(library);
+    }
+}

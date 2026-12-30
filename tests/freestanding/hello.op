@@ -1,0 +1,36 @@
+//! A program that says something, calculates, and traps.
+
+use board;
+use core.trap.TrapReport;
+
+@entry
+fn start() effects [io, trap] -> never {
+    board.write("hello from nowhere\n");
+    board.write("sum ");
+    board.number(sum([1, 2, 3, 4].span()));
+    board.write("\n");
+    var n: u8 = 253;
+    loop {
+        board.number(u64.from(n));
+        board.write("\n");
+        n += 1;
+    }
+}
+
+fn sum(list: Span[u64]) -> u64 {
+    var total: u64 = 0;
+    for x in list {
+        total += *x;
+    }
+    return total;
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    board.write("trap: ");
+    board.write(report.what);
+    board.write(" at ");
+    board.write(report.place);
+    board.write("\n");
+    board.leave(0);
+}

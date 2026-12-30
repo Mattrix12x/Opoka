@@ -1,0 +1,4130 @@
+//! Written by `compiler/port` from `opoka-lower`.
+
+use alloc.btree.BTreeMap;
+use alloc.btree.BTreeSet;
+use alloc.deque.VecDeque;
+use alloc.map.HashMap;
+use alloc.rc.Rc;
+use alloc.vec.IntoIter;
+use core.cell.Ref;
+use core.cell.RefCell;
+use core.cell.RefMut;
+use core.cmp.Ordering;
+use core.default.make;
+use core.iter.Peekable;
+use core.mem;
+use core.span.Items;
+use core.str.Chars;
+use opc.assembly.handler;
+use opc.assembly.start;
+use opc.interp.AddressesOrigin;
+use opc.interp.COMPILE_TIME_FUEL;
+use opc.interp.MachineMachine;
+use opc.interp.MachineStop;
+use opc.interp.Nowhere;
+use opc.interp.Points;
+use opc.interp.interp_explain;
+use opc.lir.Access;
+use opc.lir.Address;
+use opc.lir.Asm;
+use opc.lir.AsmOperand;
+use opc.lir.AsmOptions;
+use opc.lir.Attributes;
+use opc.lir.Binary;
+use opc.lir.Block;
+use opc.lir.BlockData;
+use opc.lir.Builder;
+use opc.lir.Callee;
+use opc.lir.Compare;
+use opc.lir.Convert;
+use opc.lir.Data;
+use opc.lir.DataId;
+use opc.lir.Effects;
+use opc.lir.End;
+use opc.lir.Extend;
+use opc.lir.Facts;
+use opc.lir.FloatCompare;
+use opc.lir.Form;
+use opc.lir.Func;
+use opc.lir.Function;
+use opc.lir.Lane;
+use opc.lir.Linkage;
+use opc.lir.LirTarget;
+use opc.lir.LirValue;
+use opc.lir.Loc;
+use opc.lir.MOST_BYTES;
+use opc.lir.Module;
+use opc.lir.Op;
+use opc.lir.Order;
+use opc.lir.Overflowing;
+use opc.lir.PTR;
+use opc.lir.Param;
+use opc.lir.Passing;
+use opc.lir.Register;
+use opc.lir.Shown;
+use opc.lir.Signature;
+use opc.lir.Slot;
+use opc.lir.SlotData;
+use opc.lir.Symbol;
+use opc.lir.Type;
+use opc.lir.Unary;
+use opc.lir.Update;
+use opc.lir.Variable;
+use opc.lir.infer;
+use opc.lir.promote;
+use opc.mir.AtomicOp;
+use opc.mir.Call;
+use opc.mir.Constant;
+use opc.mir.Instance;
+use opc.mir.LayoutLayout;
+use opc.mir.LayoutShape;
+use opc.mir.Layouts;
+use opc.mir.LocalDecl;
+use opc.mir.Mir;
+use opc.mir.MirBlock;
+use opc.mir.MirCallee;
+use opc.mir.MirConvert;
+use opc.mir.MirPlace;
+use opc.mir.MirStmtKind;
+use opc.mir.Operand;
+use opc.mir.Pos;
+use opc.mir.Proj;
+use opc.mir.Rvalue;
+use opc.mir.Term;
+use opc.mir.Trap;
+use opc.mir.describe;
+use opc.mir.int_of;
+use opc.mir.is_object;
+use opc.mir.lower_name_of;
+use opc.mir.ready;
+use opc.mir.table;
+use opc.support;
+use opc.target.Arch;
+use opc.target.Features;
+use opc.target.Package;
+use opc.target.Target;
+use opc.tree.ATTR_ARGS;
+use opc.tree.ATTR_NAME;
+use opc.tree.ATTR_STR_VALUE;
+use opc.tree.ATTR_WORD_NAME;
+use opc.tree.Node;
+use opc.tree.STATIC_MUTABLE;
+use opc.types.ALLOC;
+use opc.types.Arg;
+use opc.types.BLOCK;
+use opc.types.BinOp;
+use opc.types.Closure;
+use opc.types.Const;
+use opc.types.Cx;
+use opc.types.CxLayout;
+use opc.types.CxSource;
+use opc.types.Def;
+use opc.types.DefId;
+use opc.types.DefKind;
+use opc.types.Field;
+use opc.types.FnTy;
+use opc.types.HirBody;
+use opc.types.HirOp;
+use opc.types.HirRegister;
+use opc.types.IO;
+use opc.types.Int;
+use opc.types.Program;
+use opc.types.Res;
+use opc.types.SUSPEND;
+use opc.types.Sig;
+use opc.types.TRAP;
+use opc.types.Ty;
+use opc.types.TyEffects;
+use opc.types.TyKind;
+use opc.types.Types;
+use opc.types.Variant;
+
+@derive(PartialEq, Clone)
+pub enum CWay {
+    nothing,
+    scalar,
+    pieces(Vec[(Type, u64)]),
+    copy(size: u64, align: u64),
+    address,
+}
+
+pub struct CPlan {
+    pub signature: Signature,
+    pub params: Vec[(usize, CWay)],
+    pub result: CWay,
+}
+
+pub enum CShown {
+    nothing,
+    scalar(Param),
+    whole(size: u64, align: u64, natural: u64, parts: Vec[(u64, Type)]),
+}
+
+pub struct CPlaces {
+    pub arch: Arch,
+    pub general: u64,
+    pub float: u64,
+    pub stack: u64,
+    pub params: Vec[Param],
+}
+
+pub const ARM_REGISTERS: u64 = 8;
+
+pub fn memory(passing: Passing, bytes2: u64, align: u64) effects [alloc, trap] -> Param {
+let field: u32 = u32.truncate(align);
+let rest: Facts = Facts.default();
+return Param(ty: PTR, facts: Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: true, bytes: bytes2, align: field, range: rest.range, extend: rest.extend, passing: passing));
+}
+
+pub fn floats(size2: u64, parts2: Span[(u64, Type)]) effects [alloc, trap] -> Option[(Type, u64)] {
+let ty2: Type = (parts2.first() orelse return Option.none).1;
+let count2: u64 = size2 / u64.from(ty2.size());
+let each = fn [parts2, ty2] (i: u64) -> bool {
+return parts2.iter().any(fn [i, ty2] (p: &(u64, Type)) -> bool {
+return p.0 == (i * u64.from(ty2.size()));
+});
+};
+return ((((ty2.is_float() and parts2.iter().all(fn [ty2] (p2: &(u64, Type)) -> bool {
+return p2.1 == ty2;
+})) and (count2 <= 4)) and (size2 == (count2 * u64.from(ty2.size())))) and (0_u64..count2).all(fn [&each] (x: u64) -> bool {
+return each(x);
+})) ? Option.some((ty2, count2)) : Option.none;
+}
+
+pub fn eights(size2: u64, parts2: Span[(u64, Type)]) effects [alloc, trap] -> Vec[(Type, u64)] {
+let general = fn (t: Type) -> Type {
+return t.is_float() ? (Type.int(u64.from(t.size())) orelse trap("a float is as large as a number")) : t;
+};
+return (0_u64..size2.div_ceil(8)).map(fn [&general, size2, parts2] (i: u64) -> (Type, u64) {
+return (general(piece(size2, parts2, 8 * i, false)), 8_u64 * i);
+}).collect[Vec[(Type, u64)]]();
+}
+
+pub fn piece(size2: u64, parts2: Span[(u64, Type)], at2: u64, float2: bool) effects [alloc, trap] -> Type {
+let left: u64 = (size2 - at2).min(8);
+var inside2 = parts2.iter().filter(fn [at2] (p: & &(u64, Type)) -> bool {
+return (p.0 < (at2 + 8)) and ((p.0 + u64.from(p.1.size())) > at2);
+});
+return match (inside2.next(), inside2.next()) {
+(Option.some((o, t)), Option.none) if (((*o) == at2) and (u64.from(t.size()) == left)) => *t,
+_ if float2 => (left == 4) ? Type.f32 : Type.f64,
+_ => Type.int(left) orelse Type.i64,
+};
+}
+
+@derive(Clone, Copy)
+pub enum Home {
+    nothing,
+    slot(Slot),
+    given(LirValue),
+}
+
+@derive(Clone, Copy)
+pub enum FunctionSpot {
+    nothing,
+    memory(Address, u64, Option[LirValue]),
+    bits(Address, Type, u32, u32),
+}
+
+@derive(Clone, Copy)
+pub enum FunctionVal {
+    nothing,
+    one(LirValue),
+    two(LirValue, LirValue),
+    memory(Address, u64),
+}
+
+pub ref struct FunctionBody {
+    pub unit: &mut Unit,
+    pub b: Builder,
+    pub mir: Rc[Mir],
+    pub homes: Vec[Home],
+    pub blocks: Vec[Block],
+    pub result: Option[LirValue],
+    pub error: Option[LirValue],
+    pub traps: Vec[(Block, String, Pos)],
+    pub module: Option[u32],
+    pub last: (u32, Loc),
+    pub plan: Option[CPlan],
+}
+
+pub fn define(unit: &mut Unit, i: &Instance, id: Func, mir: Mir) effects [alloc, trap] -> UnitAnswer[Function] {
+let b: Builder = Builder.new(unit.module.functions[id.index()].clone());
+let module2: Option[u32] = unit.source(i).map(fn (s: (usize, u32)) -> u32 {
+return u32.truncate(s.0);
+});
+let plan2: Option[CPlan] = match i {
+Instance.fn_(d, _) if unit.is_c(i) => Option.some((unit.plan(&unit.layouts.cx.sig(*d).ty).get() catch e => return Result.err(e))),
+_ => Option.none,
+};
+var f: FunctionBody = FunctionBody(unit: unit, b: b, mir: Rc[Mir].new(mir), homes: Vec[Home].new(), blocks: Vec[Block].new(), result: Option.none, error: Option.none, traps: Vec[(Block, String, Pos)].new(), module: module2, last: (0_u32, make[Loc]()), plan: plan2);
+(f.whole().get() catch e2 => return Result.err(e2));
+return Result.ok(f.b.f);
+}
+
+pub fn after(align: u64, offset: u64) effects [alloc, trap] -> u64 {
+return (offset == 0) ? align : align.min(1 << offset.trailing_zeros());
+}
+
+static TABLE_LOWER_1: [Type; 1] = [Type.i8];
+
+pub const FIXED: Access = Access(align: 8, volatile: false, constant: true, range: Option.none, written: true);
+
+pub fn function_access(ty2: Type, align: u64) effects [alloc, trap] -> Access {
+return Access.aligned(u32.truncate(align.min(u64.from(ty2.size()))));
+}
+
+pub fn function_known(ty2: Type, align: u64) effects [alloc, trap] -> Access {
+let rest: Access = function_access(ty2, align);
+return Access(align: rest.align, volatile: rest.volatile, constant: rest.constant, range: rest.range, written: true);
+}
+
+pub fn given_order(o: &Operand) effects [alloc, trap] -> Order {
+return match o {
+Operand.const_(Constant.variant(v), _) => Order.ALL[usize.from(*v)],
+_ => Order.sequential,
+};
+}
+
+pub fn low(bits: u32) effects [alloc, trap] -> u128 {
+return (bits >= 128) ? u128.MAX : ((1 << bits) - 1);
+}
+
+fn parts_2[G0: Fn(usize) effects [alloc, trap] -> Vec[String]](variant2: usize, offsets: Span[u64], me: &mut Unit, t: Ty, names2: &G0) effects [alloc, trap] -> Vec[(String, u64, u32)] {
+let types: Vec[Ty] = me.layouts.part_types(t, u32.truncate(variant2)).unwrap_or_default();
+let names3: Vec[String] = names2(variant2);
+var list2: Vec[(String, u64, u32)] = Vec.new();
+for x in offsets.iter().zip(types.into_iter()).enumerate() {
+let (i, (at2, ty2)) = x;
+list2.push((names3.get(i).cloned() orelse String.format(f"_{i}"), *at2, me.shown_type(ty2)));
+}
+return list2;
+}
+
+pub struct Failed {
+    pub message: String,
+    pub place: String,
+}
+
+pub type UnitAnswer[ref T] = Result[T, Failed];
+
+@derive(PartialEq, Clone, Copy)
+pub struct Leaf {
+    pub at: u32,
+    pub ty: Type,
+    pub range: Option[(u128, u128)],
+    pub there: bool,
+}
+
+@derive(PartialEq, Clone, Copy)
+pub enum Class {
+    empty,
+    one(Leaf),
+    two(Leaf, Leaf),
+    memory(u64, u64),
+}
+
+pub const UNIT_FEW: usize = 8;
+
+pub ref struct Unit {
+    pub program: &Program,
+    pub layouts: &Layouts,
+    pub module: Module,
+    pub functions: HashMap[Instance, Func],
+    pub queue: VecDeque[(Instance, Func, Mir)],
+    pub names: HashMap[String, Func],
+    pub strings: HashMap[Vec[u8], DataId],
+    pub tables: HashMap[(Ty, Ty), DataId],
+    pub statics: HashMap[DefId, DataId],
+    pub foreign_data: HashMap[String, DataId],
+    pub exports: BTreeMap[DefId, String],
+    pub constants: HashMap[Instance, DataId],
+    pub leaves: RefCell[HashMap[Ty, Option[Rc[Vec[Leaf]]]]],
+    pub bytes: u64,
+    pub files: HashMap[usize, u32],
+    pub variables: bool,
+    pub shown: HashMap[Ty, u32],
+    pub paths: BTreeMap[String, String],
+}
+
+@derive(Clone, Copy)
+pub ref enum Start {
+    exports,
+    library(str, &BTreeSet[String]),
+    main(DefId),
+    entry(DefId),
+    tests(Span[DefId]),
+}
+
+pub ref struct Job {
+    pub start: Start,
+    pub files: &BTreeMap[String, String],
+    pub graphs: Option[UnitReader],
+    pub variables: bool,
+}
+
+/// What gets to see graphs.
+pub type UnitReader = &fn(&Instance, &Mir) effects [alloc, trap];
+
+pub fn unit_lower(program: &Program, layouts: &Layouts, job_: Job) effects [alloc, trap] -> Result[Module, Failed] {
+var job: Job = job_;
+let field = layouts.cx.build.target;
+let field2: Features = layouts.cx.build.features.clone();
+let rest: Module = Module.default();
+let field3: Module = Module(target: field, features: field2, files: rest.files, data: rest.data, functions: rest.functions, types: rest.types);
+let field4: HashMap[Instance, Func] = HashMap[Instance, Func].new();
+let field5: VecDeque[(Instance, Func, Mir)] = VecDeque[(Instance, Func, Mir)].new();
+let field6: HashMap[String, Func] = HashMap[String, Func].new();
+let field7: HashMap[Vec[u8], DataId] = HashMap[Vec[u8], DataId].new();
+let field8: HashMap[(Ty, Ty), DataId] = HashMap[(Ty, Ty), DataId].new();
+let field9: HashMap[DefId, DataId] = HashMap[DefId, DataId].new();
+let field10: HashMap[String, DataId] = HashMap[String, DataId].new();
+let field11: BTreeMap[DefId, String] = BTreeMap[DefId, String].new();
+let field12: HashMap[Instance, DataId] = HashMap[Instance, DataId].new();
+let field13: RefCell[HashMap[Ty, Option[Rc[Vec[Leaf]]]]] = RefCell[HashMap[Ty, Option[Rc[Vec[Leaf]]]]].default();
+let field14: HashMap[usize, u32] = HashMap[usize, u32].new();
+let field15: BTreeMap[String, String] = job.files.clone();
+let field16: HashMap[Ty, u32] = HashMap[Ty, u32].new();
+var unit: Unit = Unit(program: program, layouts: layouts, module: field3, functions: field4, queue: field5, names: field6, strings: field7, tables: field8, statics: field9, foreign_data: field10, exports: field11, constants: field12, leaves: field13, bytes: 0, files: field14, variables: job.variables, shown: field16, paths: field15);
+var value: Option[(str, &BTreeSet[String])];
+match job.start {
+Start.library(path, wanted) => {
+value = Option.some((path, wanted));
+}
+_ => {
+value = Option.none;
+}
+}
+(unit.export(value).get() catch e => return Result.err(e));
+(unit.placed().get() catch e2 => return Result.err(e2));
+if not (job.start is Start.exports | Start.library(_, _)) {
+(unit.start(job.start).get() catch e3 => return Result.err(e3));
+}
+loop {
+match unit.queue.pop_front() {
+Option.some((i, id, mir)) => {
+match &mut job.graphs {
+Option.some(see) => {
+see(&i, &mir);
+}
+_ => {
+}
+}
+var f: Function = (define(&mut unit, &i, id, mir).get() catch e4 => return Result.err(e4));
+promote(&mut f);
+unit.module.functions[id.index()] = f;
+}
+_ => {
+break;
+}
+}
+}
+if job.start is Start.library(_, _) {
+for x in unit.module.functions.iter_mut() {
+let f2 = &x;
+if f2.linkage == Linkage.export {
+x.linkage = Linkage.weak;
+}
+}
+}
+infer(&mut unit.module);
+return Result.ok(unit.module);
+}
+
+static TABLE_LOWER_3: [Type; 1] = [Type.i32];
+
+static TABLE_LOWER_4: [static str; 3] = ["std", "env", "args"];
+
+pub struct Image {
+    pub bytes: Vec[u8],
+    pub addresses: Vec[(u32, Symbol)],
+}
+
+pub fn declared(e: &TyEffects) effects [alloc, trap] -> Effects {
+let has2 = fn [e] (bit: u8) -> bool {
+return ((not e.params.is_empty()) or (not e.of.is_empty())) or ((e.known & bit) != 0);
+};
+return Effects(alloc: has2(ALLOC), block: has2(BLOCK), io: has2(IO), suspend: has2(SUSPEND), trap_: has2(TRAP));
+}
+
+pub fn by_address(ret: Class, fails_: bool) effects [alloc, trap] -> bool {
+return match ret {
+Class.empty => false,
+Class.one(l) => fails_ and (l.ty == Type.i128),
+Class.two(_, _) => fails_,
+Class.memory(_, _) => true,
+};
+}
+
+pub fn merged(list_: Vec[Leaf]) effects [alloc, trap] -> Vec[Leaf] {
+var list2: Vec[Leaf] = list_;
+list2.sort_by_key(fn (l: &Leaf) -> (u32, u32) {
+return (l.at, l.ty.size());
+});
+var out: Vec[Leaf] = Vec[Leaf].new();
+var i: usize = 0;
+while i < list2.len() {
+let first: Leaf = list2[i];
+var end2: u32 = first.at + first.ty.size();
+var k2: usize = i + 1;
+while (k2 < list2.len()) and (list2[k2].at < end2) {
+end2 = end2.max(list2[k2].at + list2[k2].ty.size());
+k2 += 1;
+}
+let together2 = list2.span()[i..k2];
+i = k2;
+let same = fn [together2] (f: &fn(&Leaf) effects [alloc, trap] -> bool) -> bool {
+return together2.iter().all(f);
+};
+if same(&fn [first] (x: &Leaf) -> bool {
+return (*x) == first;
+}) {
+out.push(first);
+} else if same(&fn [first] (x2: &Leaf) -> bool {
+return (x2.at == first.at) and (x2.ty.size() == first.ty.size());
+}) {
+let ty2: Type = same(&fn [first] (x5: &Leaf) -> bool {
+return x5.ty == first.ty;
+}) ? first.ty : (together2.iter().any(fn (x6: &Leaf) -> bool {
+return x6.ty.is_ptr();
+}) ? PTR : (Type.int(u64.from(first.ty.size())) orelse trap("the size of a scalar")));
+out.push(Leaf(at: first.at, ty: ty2, range: Option.none, there: false));
+} else {
+var at2: u32 = first.at;
+while at2 < end2 {
+let size2: u32 = ([8_u32, 4, 2, 1].into_iter().find(fn [at2, end2] (s: &u32) -> bool {
+return (at2 % (*s) == 0) and ((at2 + (*s)) <= end2);
+}) orelse trap("one byte always fits"));
+out.push(Leaf(at: at2, ty: (Type.int(u64.from(size2)) orelse trap("the size of an integer")), range: Option.none, there: false));
+at2 += size2;
+}
+}
+}
+return out;
+}
+
+pub fn unit_plain(name2: str) effects [alloc, trap] -> String {
+return name2.chars().map(fn (c: char) -> char {
+return ((c.is_ascii_alphanumeric() or (c == '_')) or (c == '.')) ? c : '_';
+}).take(80).collect[String]();
+}
+
+pub fn unit_attribute(n: static &Node, name2: str) effects [alloc, trap] -> Option[String] {
+var found: Option[static &Node] = Option.none;
+label once loop {
+for x in n.list(0).iter() {
+let a = &x;
+if a.text(ATTR_NAME) == Option.some(name2) {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+let a2 = (found orelse return Option.none);
+return Option.some(String.from(support.trim_matches(((a2.list(ATTR_ARGS).first() orelse return Option.none).text(ATTR_STR_VALUE) orelse return Option.none), '"')));
+}
+
+pub fn comparison(op2: BinOp, signed2: bool) effects [alloc, trap] -> Option[Compare] {
+let value: Compare = match (op2, signed2) {
+(BinOp.eq, _) => Compare.equal,
+(BinOp.ne, _) => Compare.not_equal,
+(BinOp.lt, true) => Compare.less_signed,
+(BinOp.le, true) => Compare.less_equal_signed,
+(BinOp.gt, true) => Compare.greater_signed,
+(BinOp.ge, true) => Compare.greater_equal_signed,
+(BinOp.lt, false) => Compare.less_unsigned,
+(BinOp.le, false) => Compare.less_equal_unsigned,
+(BinOp.gt, false) => Compare.greater_unsigned,
+(BinOp.ge, false) => Compare.greater_equal_unsigned,
+_ => return Option.none,
+};
+return Option.some(value);
+}
+
+pub fn nowhere(b: &mut Builder, align: u64) effects [alloc, trap] -> LirValue {
+return b.int(PTR, u128.from(align));
+}
+
+impl Unit {
+pub fn plan(&self, f: &FnTy) effects [alloc, trap] -> UnitAnswer[CPlan] {
+var at2: CPlaces = CPlaces(arch: self.module.target.arch, general: 0, float: 0, stack: 0, params: Vec[Param].new());
+var value: (CWay, Vec[Param]);
+match (self.shown(f.ret).get() catch e => return Result.err(e)) {
+CShown.nothing => {
+value = (CWay.nothing, Vec[Param].new());
+}
+CShown.scalar(p) => {
+value = (CWay.scalar, Vec[Param].from([p]));
+}
+CShown.whole(size: size2, align, natural: _, parts: parts2) => {
+match at2.registers(size2, parts2.span()) {
+Option.some(pieces2) => {
+let list2: Vec[Param] = pieces2.iter().map(fn (p2: &(Type, u64)) -> Param {
+return Param.new(p2.0);
+}).collect[Vec[Param]]();
+value = (CWay.pieces(pieces2), list2);
+}
+Option.none => {
+at2.general += ((at2.arch == Arch.x86_64) ? 1 : 0);
+at2.params.push(memory(Passing.result, size2, align));
+value = (CWay.address, Vec[Param].new());
+}
+}
+}
+}
+let (result, results2) = value;
+var params2: Vec[(usize, CWay)] = Vec[(usize, CWay)].new();
+for t in &f.params {
+let before: usize = at2.params.len();
+var way: CWay;
+match (self.shown(*t).get() catch e2 => return Result.err(e2)) {
+CShown.nothing => {
+way = CWay.nothing;
+}
+CShown.scalar(p3) => {
+at2.scalar(p3);
+way = CWay.scalar;
+}
+CShown.whole(size: size3, align: align2, natural, parts: parts3) => {
+if (align2 > 16) and (at2.arch == Arch.x86_64) {
+return Result.err(self.failed(String.format(f"this compiler cannot pass `{self.layouts.cx.show(*t)}` to or from C on {at2.arch.name()}, because it is aligned to {align2} bytes; pass a pointer")));
+}
+way = at2.whole(size3, align2, natural, parts3.span());
+}
+}
+let own: usize = match &way {
+CWay.nothing => 0,
+CWay.pieces(p4) => p4.len(),
+_ => 1,
+};
+params2.push(((at2.params.len() - before) - own, way));
+}
+let signature2: Signature = Signature(c: true, params: at2.params, named: Option.none, results: results2, may: declared(&f.effects_));
+return Result.ok(CPlan(signature: signature2, params: params2, result: result));
+}
+
+pub fn shown(&self, t: Ty) effects [alloc, trap] -> UnitAnswer[CShown] {
+let l: Rc[LayoutLayout] = (self.layout(t).get() catch e => return Result.err(e));
+if l.size == 0 {
+return Result.ok(CShown.nothing);
+}
+let is_whole: bool = ((&*self.kind(t)) is TyKind.array(_, _)) or ((&l.shape) is LayoutShape.parts(_));
+match (is_whole, (self.class(t).get() catch e2 => return Result.err(e2))) {
+(false, Class.one(leaf)) => {
+if leaf.ty != Type.i128 {
+var p: Param = Param.new(leaf.ty);
+match &*self.kind(t) {
+_ if (((not self.module.target.widens_arguments()) or (leaf.ty.size() >= 4)) or (not leaf.ty.is_int())) => {
+p.facts.extend = Extend.no;
+}
+TyKind.adt(d, _) => {
+var fits2: bool = false;
+match self.layouts.cx.layout(*d) {
+Option.some(CxLayout.tag(i2)) => {
+fits2 = i2.signed();
+}
+_ => {
+}
+}
+if fits2 {
+p.facts.extend = Extend.sign;
+} else {
+p.facts.extend = Extend.zero;
+}
+}
+TyKind.int(i3) if i3.signed() => {
+p.facts.extend = Extend.sign;
+}
+_ => {
+p.facts.extend = Extend.zero;
+}
+}
+return Result.ok(CShown.scalar(p));
+}
+}
+_ => {
+}
+}
+var parts2: Vec[(u64, Type)] = Vec[(u64, Type)].new();
+if (l.size <= 32) and (not (self.scalars(t, 0, &mut parts2).get() catch e3 => return Result.err(e3))) {
+return Result.err(self.failed(String.format(f"this compiler cannot pass `{self.layouts.cx.show(t)}` to or from C; pass a pointer")));
+}
+return Result.ok(CShown.whole(size: l.size, align: l.align, natural: (self.natural(t).get() catch e4 => return Result.err(e4)), parts: parts2));
+}
+
+pub fn scalars(&self, t: Ty, at2: u64, out: &mut Vec[(u64, Type)]) effects [alloc, trap] -> UnitAnswer[bool] {
+let l: Rc[LayoutLayout] = (self.layout(t).get() catch e => return Result.err(e));
+if l.size == 0 {
+return Result.ok(true);
+}
+let t2: Ty = self.layouts.cx.types.plain(t);
+match (&l.shape, &*self.kind(t2)) {
+(LayoutShape.array(stride, count: count2), TyKind.array(e2, _)) => {
+for i in 0_u64..(*count2) {
+if not (self.scalars(*e2, at2 + (i * (*stride)), out).get() catch e3 => return Result.err(e3)) {
+return Result.ok(false);
+}
+}
+}
+(LayoutShape.parts(offsets), _) => {
+return self.scalars_of(t2, 0, offsets.span(), at2, out);
+}
+(LayoutShape.tagged(tag, variants, ..), _) => {
+out.push((at2, (Type.int(*tag) orelse trap("a tag is a number"))));
+for (i2, offsets2) in variants.iter().enumerate() {
+if not (self.scalars_of(t2, u32.truncate(i2), offsets2.span(), at2, out).get() catch e4 => return Result.err(e4)) {
+return Result.ok(false);
+}
+}
+}
+_ => {
+match (self.class(t2).get() catch e5 => return Result.err(e5)) {
+Class.one(leaf) => {
+out.push((at2, leaf.ty));
+}
+_ => {
+return Result.ok(false);
+}
+}
+}
+}
+return Result.ok(true);
+}
+
+pub fn scalars_of(&self, t: Ty, variant2: u32, offsets: Span[u64], at2: u64, out: &mut Vec[(u64, Type)]) effects [alloc, trap] -> UnitAnswer[bool] {
+let types: Vec[Ty] = self.layouts.part_types(t, variant2) orelse {
+return Result.ok(false);
+};
+for (o, e) in offsets.iter().zip(types.into_iter()) {
+if not (self.scalars(e, at2 + (*o), out).get() catch e2 => return Result.err(e2)) {
+return Result.ok(false);
+}
+}
+return Result.ok(true);
+}
+
+pub fn natural(&self, t: Ty) effects [alloc, trap] -> UnitAnswer[u64] {
+let l: Rc[LayoutLayout] = (self.layout(t).get() catch e => return Result.err(e));
+let held: Rc[TyKind] = self.kind(self.layouts.cx.types.plain(t));
+var d: &DefId;
+var args: &Vec[Arg];
+match &*held {
+TyKind.adt(d2, args2) => {
+d = d2;
+args = args2;
+}
+_ => {
+return Result.ok(l.align);
+}
+}
+var most2: u64 = match &l.shape {
+LayoutShape.parts(_) if (self.layouts.cx.layout(*d) == Option.some(CxLayout.packed)) => return Result.ok(1),
+LayoutShape.parts(_) => 1,
+LayoutShape.tagged(tag, ..) => *tag,
+_ => return Result.ok(l.align),
+};
+for v in 0_u32..u32.truncate(self.layouts.cx.variants(*d).len()) {
+for p in self.layouts.field_types(*d, v, args.span()) {
+most2 = most2.max((self.layout(p).get() catch e2 => return Result.err(e2)).align);
+}
+}
+return Result.ok(most2);
+}
+
+pub fn shown_type(&mut self, t: Ty) effects [alloc, trap] -> u32 {
+let cx = self.layouts.cx;
+let t2: Ty = cx.types.plain(t);
+match self.shown.get(&t2) {
+Option.some(i) => {
+return *i;
+}
+_ => {
+}
+}
+let i2: u32 = u32.truncate(self.module.types.len());
+let _ = self.shown.insert(t2, i2);
+let layout: Option[Rc[LayoutLayout]] = self.layouts.of(t2).ok();
+self.module.types.push(Shown(name: cx.show(t2), size: layout.as_ref().map(fn (l: &Rc[LayoutLayout]) -> u64 {
+return l.size;
+}) orelse 0, form: Form.bytes));
+let layout2: Rc[LayoutLayout] = layout orelse {
+return i2;
+};
+let kind2: Rc[TyKind] = cx.types.kind(t2);
+let view2 = fn [cx] (s: &mut Self, of: Ty) -> Form {
+let to: u32 = s.pointer_to(of);
+let count2: u32 = s.shown_type(cx.types.usize());
+return Form.parts(Vec[(String, u64, u32)].from([(String.from("pointer"), 0_u64, to), (String.from("length"), 8_u64, count2)]));
+};
+var form: Form;
+match &*kind2 {
+TyKind.int(n) => {
+form = n.signed() ? Form.signed : Form.unsigned;
+}
+TyKind.bool => {
+form = Form.bool;
+}
+TyKind.char => {
+form = Form.char;
+}
+TyKind.float(_) => {
+form = Form.float;
+}
+TyKind.str => {
+form = view2(self, cx.types.int(Int.u(8)));
+}
+TyKind.span(e) | TyKind.span_mut(e) => {
+form = view2(self, *e);
+}
+TyKind.ref_(e2) | TyKind.ref_mut(e2) | TyKind.ptr(e2) | TyKind.ptr_mut(e2) if (layout2.size == 8) => {
+form = Form.pointer(self.shown_type(*e2));
+}
+TyKind.array(e3, _) => {
+form = match layout2.shape {
+LayoutShape.array(count: count3, ..) => Form.array(self.shown_type(*e3), count3),
+_ => Form.bytes,
+};
+}
+TyKind.tuple(_) | TyKind.adt(_, _) | TyKind.closure(_, _) => {
+form = self.shown_parts(t2, &layout2.shape);
+}
+_ => {
+form = Form.bytes;
+}
+}
+self.module.types[usize.from(i2)].form = form;
+return i2;
+}
+
+pub fn pointer_to(&mut self, of: Ty) effects [alloc, trap] -> u32 {
+let to: u32 = self.shown_type(of);
+self.module.types.push(Shown(name: String.new(), size: 8, form: Form.pointer(to)));
+return u32.truncate(self.module.types.len()) - 1;
+}
+
+pub fn shown_parts(&mut self, t: Ty, shape2: &LayoutShape) effects [alloc, trap] -> Form {
+let cx = self.layouts.cx;
+let kind2: Rc[TyKind] = cx.types.kind(t);
+let names2 = fn [&kind2, cx] (variant2: usize) -> Vec[String] {
+return match &*(*kind2) {
+TyKind.adt(d, _) => cx.variants(*d).get(variant2).map(fn (v: &Variant) -> Vec[String] {
+return v.fields.iter().enumerate().map(fn [v] (p0: (usize, &Field)) -> String {
+let (i, f) = p0;
+return v.positional ? String.format(f"_{i}") : f.name.clone();
+}).collect[Vec[String]]();
+}) orelse Vec[String].new(),
+_ => Vec[String].new(),
+};
+};
+let variant3 = fn [&kind2, cx] (i2: usize) -> String {
+return match &*(*kind2) {
+TyKind.adt(d2, _) => cx.variants(*d2).get(i2).map(fn (v2: &Variant) -> String {
+return v2.name.clone();
+}) orelse String.new(),
+_ => String.new(),
+};
+};
+match shape2 {
+LayoutShape.parts(offsets) => {
+return Form.parts(parts_2(0, offsets.span(), &mut *self, t, &names2));
+}
+LayoutShape.tagged(tag, tags, variants) => {
+var list2: Vec[(String, u128, Vec[(String, u64, u32)])] = Vec.new();
+for x in variants.iter().zip(tags.iter()).enumerate() {
+let (i3, (offsets2, n)) = x;
+list2.push((variant3(i3), *n, parts_2(i3, offsets2.span(), &mut *self, t, &names2)));
+}
+return Form.choice(*tag, list2);
+}
+LayoutShape.nullable(payload, parts: offsets3, ..) => {
+return Form.choice(0, Vec[(String, u128, Vec[(String, u64, u32)])].from([(variant3(usize.from(*payload)), 0_u128, parts_2(usize.from(*payload), offsets3.span(), &mut *self, t, &names2))]));
+}
+_ => {
+return Form.bytes;
+}
+}
+}
+
+pub fn failed(&self, message: String) effects [alloc, trap] -> Failed {
+return Failed(message: message, place: String.new());
+}
+
+pub fn kind(&self, t: Ty) effects [alloc, trap] -> Rc[TyKind] {
+let types = &self.layouts.cx.types;
+return types.kind(types.plain(t));
+}
+
+pub fn layout(&self, t: Ty) effects [alloc, trap] -> UnitAnswer[Rc[LayoutLayout]] {
+var got: Result[Rc[LayoutLayout], Failed];
+match self.layouts.of(t) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(_) => {
+got = Result.err(self.failed(String.format(f"`{self.layouts.cx.show(t)}` has no size that is known, or it is larger than memory")));
+}
+}
+let l: Rc[LayoutLayout] = (got.get() catch e2 => return Result.err(e2));
+if l.size > MOST_BYTES {
+return Result.err(self.failed(String.format(f"`{self.layouts.cx.show(t)}` has {l.size} bytes, and this compiler makes values of at most {MOST_BYTES}")));
+}
+return Result.ok(l);
+}
+
+pub fn class(&self, t: Ty) effects [alloc, trap] -> UnitAnswer[Class] {
+let l: Rc[LayoutLayout] = (self.layout(t).get() catch e => return Result.err(e));
+if l.size == 0 {
+return Result.ok(Class.empty);
+}
+var value: Class;
+let held: Option[Rc[Vec[Leaf]]] = (self.leaves(t).get() catch e2 => return Result.err(e2));
+let seen2 = support.inside_rc(&held);
+label once loop {
+match seen2 {
+Option.some(list2) if list2.len() == 1 => {
+let a = &list2[0];
+value = Class.one(*a);
+break once;
+}
+Option.some(list3) if list3.len() == 2 => {
+let a2 = &list3[0];
+let b = &list3[1];
+if (a2.ty != Type.i128) and (b.ty != Type.i128) {
+value = Class.two(*a2, *b);
+break once;
+}
+}
+_ => {
+}
+}
+match seen2 {
+_ => {
+value = Class.memory(l.size, l.align);
+}
+}
+break;
+}
+return Result.ok(value);
+}
+
+pub fn leaves(&self, t: Ty) effects [alloc, trap] -> UnitAnswer[Option[Rc[Vec[Leaf]]]] {
+match self.leaves.borrow().get(&t) {
+Option.some(l) => {
+return Result.ok(l.clone());
+}
+_ => {
+}
+}
+var list2: Vec[Leaf] = Vec[Leaf].new();
+let few: bool = (self.collect(t, 0, true, &mut list2).get() catch e => return Result.err(e));
+let out: Option[Rc[Vec[Leaf]]] = (few ? Option.some(merged(list2)) : Option.none).filter(fn (l2: &Vec[Leaf]) -> bool {
+return l2.len() <= UNIT_FEW;
+}).map(fn (x: Vec[Leaf]) -> Rc[Vec[Leaf]] {
+return Rc[Vec[Leaf]].new(x);
+});
+let _ = self.leaves.borrow_mut().insert(t, out.clone());
+return Result.ok(out);
+}
+
+pub fn lane(&self, t: Ty) effects [alloc, trap] -> Option[(Lane, u64)] {
+var value: (Lane, u64);
+match &*self.kind(self.layouts.cx.types.plain(t)) {
+TyKind.float(32) => {
+value = (Lane.f32, 4_u64);
+}
+TyKind.float(_) => {
+value = (Lane.f64, 8_u64);
+}
+TyKind.int(i2) => {
+value = match i2.size() {
+1 => (Lane.i8, 1_u64),
+2 => (Lane.i16, 2_u64),
+4 => (Lane.i32, 4_u64),
+8 => (Lane.i64, 8_u64),
+_ => return Option.none,
+};
+}
+_ => {
+return Option.none;
+}
+}
+return Option.some(value);
+}
+
+pub fn collect(&self, t: Ty, at2: u64, sure: bool, out: &mut Vec[Leaf]) effects [alloc, trap] -> UnitAnswer[bool] {
+let l: Rc[LayoutLayout] = (self.layout(t).get() catch e => return Result.err(e));
+if l.size == 0 {
+return Result.ok(true);
+}
+if (out.len() > (8 * UNIT_FEW)) or (at2 > u64.truncate(i32.MAX)) {
+return Result.ok(false);
+}
+let t2: Ty = self.layouts.cx.types.plain(t);
+let kind2: Rc[TyKind] = self.kind(t2);
+let leaf = fn [sure] (at3: u64, ty2: Type, range: Option[(u128, u128)]) -> Leaf {
+return Leaf(at: u32.truncate(at3), ty: ty2, range: range.filter(fn [sure] (unused0: &(u128, u128)) -> bool {
+return sure;
+}), there: sure);
+};
+let whole = fn (bytes2: u64) -> Type {
+return (Type.int(bytes2) orelse trap("the size of an integer"));
+};
+let parts2 = fn [self, t2, at2] (out2: &mut Vec[Leaf], variant2: u32, offsets: Span[u64], sure2: bool) -> Result[bool, Failed] {
+let types: Vec[Ty] = (self.layouts.part_types(t2, variant2) orelse trap("it has parts"));
+for (o, e2) in offsets.iter().zip(types.into_iter()) {
+if not (self.collect(e2, at2 + (*o), sure2, out2).get() catch e3 => return Result.err(e3)) {
+return Result.ok(false);
+}
+}
+return Result.ok(true);
+};
+match &*kind2 {
+TyKind.adt(d, args) => {
+if not self.module.target.kernel {
+let value: Option[(Lane, u64)] = match args.first() {
+Option.some(Arg.ty(e4)) if self.layouts.cx.is_lang(*d, "Simd") => self.lane(*e4),
+_ if self.layouts.cx.is_lang(*d, "SimdMask") => Option.some((Lane.i8, 1_u64)),
+_ => Option.none,
+};
+match value {
+Option.some((lane, size2)) => {
+let (each, k_): (u64, u64) = (16_u64 / size2, 0_u64);
+var k2: u64 = k_;
+while (l.size - k2) >= 16 {
+out.push(leaf(at2 + k2, Type.vector(lane, u8.truncate(each)), Option.none));
+k2 += 16;
+}
+while k2 < l.size {
+out.push(leaf(at2 + k2, lane.of(), Option.none));
+k2 += size2;
+}
+return Result.ok(true);
+}
+_ => {
+}
+}
+}
+}
+_ => {
+}
+}
+match &l.shape {
+LayoutShape.scalar => {
+let value2: (Type, Option[(u128, u128)]) = match &*kind2 {
+TyKind.float(32) => (Type.f32, Option.none),
+TyKind.float(_) => (Type.f64, Option.none),
+TyKind.bool => (Type.i8, Option.some((0_u128, 1_u128))),
+TyKind.char => (Type.i32, Option.some((0_u128, 0x10ffff_u128))),
+TyKind.int(i2) => (whole(l.size), ((not i2.signed()) and (u64.from(i2.bits()) < (8 * l.size))) ? Option.some((0_u128, i2.max())) : Option.none),
+_ => (PTR, Option.none),
+};
+let (ty3, range2) = value2;
+out.push(leaf(at2, ty3, range2));
+}
+LayoutShape.pair => {
+let second: Type = match &*kind2 {
+TyKind.str | TyKind.span(_) | TyKind.span_mut(_) => Type.i64,
+_ => PTR,
+};
+out.extend([leaf(at2, PTR, Option.none), leaf(at2 + 8, second, Option.none)]);
+}
+LayoutShape.bits(_) => {
+out.push(leaf(at2, whole(l.size), Option.none));
+}
+LayoutShape.array(stride, count: count2) => {
+var e5: &Ty;
+match &*kind2 {
+TyKind.array(e6, _) => {
+e5 = e6;
+}
+_ => {
+trap("internal error: entered unreachable code: {}");
+}
+}
+for i3 in 0_u64..(*count2) {
+if not (self.collect(*e5, at2 + (i3 * (*stride)), sure, out).get() catch e7 => return Result.err(e7)) {
+return Result.ok(false);
+}
+}
+}
+LayoutShape.parts(offsets2) => {
+var fits2: bool = false;
+match &*kind2 {
+TyKind.adt(d2, _) => {
+fits2 = self.layouts.cx.def(*d2).kind == DefKind.union_;
+}
+_ => {
+}
+}
+let union_: bool = fits2;
+return parts2(out, 0, offsets2.span(), sure and (not union_));
+}
+LayoutShape.tagged(tag, tags, variants) => {
+for (v, offsets3) in variants.iter().enumerate() {
+if not (parts2(out, u32.truncate(v), offsets3.span(), false).get() catch e8 => return Result.err(e8)) {
+return Result.ok(false);
+}
+}
+let range3: Option[(u128, u128)] = support.option_zip(tags.iter().min().copied(), tags.iter().max().copied());
+out.push(leaf(at2, whole(*tag), range3));
+}
+LayoutShape.nullable(payload, parts: offsets4, pointer) => {
+let before: usize = out.len();
+if not (parts2(out, *payload, offsets4.span(), false).get() catch e9 => return Result.err(e9)) {
+return Result.ok(false);
+}
+let length2: usize = out.len();
+for x in out.span_mut()[before..length2].iter_mut() {
+let l2 = &x;
+if u64.from(l2.at) == (at2 + (*pointer)) {
+x.there = sure;
+}
+}
+}
+}
+return Result.ok(true);
+}
+
+pub fn signature(&self, params2: Span[Ty], ret: Ty, fails_: Option[Ty]) effects [alloc, trap] -> UnitAnswer[Signature] {
+var s: Signature = Signature.own();
+let class2: Class = (self.class(ret).get() catch e => return Result.err(e));
+let by_address2: bool = by_address(class2, fails_.is_some());
+if by_address2 {
+s.params.push((self.hidden(ret).get() catch e2 => return Result.err(e2)));
+}
+match fails_ {
+Option.some(e3) => {
+if (self.class(e3).get() catch e4 => return Result.err(e4)) != Class.empty {
+s.params.push((self.hidden(e3).get() catch e5 => return Result.err(e5)));
+}
+let field: Option[(u128, u128)] = Option.some((0_u128, 1_u128));
+let rest: Facts = Facts.default();
+s.results.push(Param(ty: Type.i8, facts: Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: rest.non_null, bytes: rest.bytes, align: rest.align, range: field, extend: rest.extend, passing: rest.passing)));
+}
+_ => {
+}
+}
+if not by_address2 {
+s.results.extend(class2.leaves().map(fn [fails_, self, ret] (l: Leaf) -> Param {
+return Param(ty: l.ty, facts: fails_.is_some() ? Facts.default() : self.facts(ret, l, false));
+}));
+}
+for t in params2 {
+match (self.class(*t).get() catch e6 => return Result.err(e6)) {
+Class.memory(_, _) => {
+s.params.push((self.hidden(*t).get() catch e7 => return Result.err(e7)));
+}
+c => {
+s.params.extend(c.leaves().map(fn [self, t] (l2: Leaf) -> Param {
+return Param(ty: l2.ty, facts: self.facts(*t, l2, true));
+}));
+}
+}
+}
+return Result.ok(s);
+}
+
+pub fn hidden(&self, t: Ty) effects [alloc, trap] -> UnitAnswer[Param] {
+let l: Rc[LayoutLayout] = (self.layout(t).get() catch e => return Result.err(e));
+let field: u64 = l.size;
+let field2: u32 = u32.truncate(l.align);
+let rest: Facts = Facts.default();
+return Result.ok(Param(ty: PTR, facts: Facts(no_alias: true, read_only: rest.read_only, non_null: true, bytes: field, align: field2, range: rest.range, extend: rest.extend, passing: rest.passing)));
+}
+
+pub fn facts(&self, t: Ty, l: Leaf, given: bool) effects [alloc, trap] -> Facts {
+let field: Option[(u128, u128)] = l.range;
+let rest: Facts = Facts.default();
+var f: Facts = Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: rest.non_null, bytes: rest.bytes, align: rest.align, range: field, extend: rest.extend, passing: rest.passing);
+var target2 = fn [self, &mut f, given] (e: Ty, exclusive: bool, one: bool) {
+let changes: bool = self.layouts.changes_when_shared(e);
+let device: bool = self.layouts.is_of_device(e);
+f.non_null = true;
+var got: u32;
+match self.layouts.of(e) {
+Result.ok(x) => {
+got = (x.align > 1) ? u32.truncate(x.align) : 0;
+}
+Result.err(_) => {
+got = 0;
+}
+}
+f.align = got;
+if one and (not changes) {
+var got2: u64;
+match self.layouts.of(e) {
+Result.ok(x2) => {
+got2 = x2.size;
+}
+Result.err(_) => {
+got2 = 0;
+}
+}
+f.bytes = got2;
+}
+f.no_alias = (given and (not device)) and (exclusive or (not changes));
+f.read_only = (given and (not exclusive)) and (not changes);
+};
+match &*self.kind(t) {
+TyKind.ref_(e4) if (l.at == 0) => {
+target2(*e4, false, true);
+}
+TyKind.ref_mut(e5) if (l.at == 0) => {
+target2(*e5, true, true);
+}
+TyKind.span(e6) if (l.at == 0) => {
+target2(*e6, false, false);
+}
+TyKind.span_mut(e7) if (l.at == 0) => {
+target2(*e7, true, false);
+}
+TyKind.str if (l.at == 0) => {
+target2(self.layouts.cx.types.int(Int.u(8)), false, false);
+}
+TyKind.ref_(_) | TyKind.ref_mut(_) | TyKind.callable(_) | TyKind.fn_(_) => {
+f.non_null = true;
+}
+_ => {
+
+}
+}
+return f;
+}
+
+pub fn signature_of(&self, i: &Instance, mir: &Mir) effects [alloc, trap] -> UnitAnswer[Signature] {
+if self.is_c(i) {
+var d: &DefId;
+match i {
+Instance.fn_(d2, _) => {
+d = d2;
+}
+_ => {
+trap("internal error: entered unreachable code: {}");
+}
+}
+return Result.ok((self.plan(&self.layouts.cx.sig(*d).ty).get() catch e => return Result.err(e)).signature);
+}
+let params2: Vec[Ty] = mir.locals.span()[1..(mir.params + 1)].iter().map(fn (l: &LocalDecl) -> Ty {
+return l.ty;
+}).collect[Vec[Ty]]();
+return self.signature(params2.span(), mir.locals[0].ty, mir.error.map(fn [mir] (e2: u32) -> Ty {
+return mir.locals[usize.from(e2)].ty;
+}));
+}
+
+pub fn is_c(&self, i: &Instance) effects [alloc, trap] -> bool {
+var fits2: bool = false;
+match i {
+Instance.fn_(d, _) => {
+fits2 = self.layouts.cx.sig(*d).ty.c;
+}
+_ => {
+}
+}
+return fits2 or self.is_handler(i);
+}
+
+pub fn declaration(&self, d: DefId) effects [alloc, trap] -> UnitAnswer[Signature] {
+let sig: Rc[Sig] = self.layouts.cx.sig(d);
+var s: Signature = (self.plan(&sig.ty).get() catch e => return Result.err(e)).signature;
+s.named = sig.variadic ? Option.some(u32.truncate(s.params.len())) : Option.none;
+return Result.ok(s);
+}
+
+pub fn declare(&mut self, f: Function) effects [alloc, trap] -> Func {
+self.module.functions.push(f);
+return Func(n0: u32.truncate(self.module.functions.len()) - 1);
+}
+
+pub fn function(&mut self, i: &Instance) effects [alloc, trap] -> UnitAnswer[Func] {
+match self.functions.get(i) {
+Option.some(f) => {
+return Result.ok(*f);
+}
+_ => {
+}
+}
+match i {
+Instance.fn_(d, _) => {
+let cx = self.layouts.cx;
+if self.layouts.cx.def(*d).parent.is_some_and(fn [cx] (p: DefId) -> bool {
+return cx.def(p).kind == DefKind.extern_;
+}) {
+let s: Signature = (self.declaration(*d).get() catch e => return Result.err(e));
+return Result.ok(self.foreign(self.foreign_name(*d).as_str(), &s).0);
+}
+}
+_ => {
+}
+}
+var got: Result[Mir, Failed];
+match ready(self.program, self.layouts, i) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e2) => {
+got = Result.err(Failed(message: e2.message, place: describe(self.layouts.cx, e2.pos)));
+}
+}
+let mir: Mir = (got.get() catch e3 => return Result.err(e3));
+let signature2: Signature = (self.signature_of(i, &mir).get() catch e4 => return Result.err(e4));
+var exported: Option[String];
+match i {
+Instance.fn_(d2, _) => {
+exported = self.exports.get(d2).cloned();
+}
+_ => {
+exported = Option.none;
+}
+}
+let field: bool = mir.error.is_none() and ((&*self.kind(mir.locals[0].ty)) is TyKind.never_);
+let rest: Attributes = self.attributes(i);
+let attributes: Attributes = Attributes(cold: rest.cold, never_returns: field, inline: rest.inline, naked: rest.naked, section: rest.section, align: rest.align, features: rest.features);
+let place2: Option[(u32, u32)] = self.source(i).map(fn [&mut self] (p0: (usize, u32)) -> (u32, u32) {
+let (m, at2) = p0;
+return (self.file(m), self.layouts.cx.position(m, at2).0);
+});
+let value: (String, Linkage) = match &exported {
+Option.some(name2) => (name2.clone(), Linkage.export),
+Option.none => (String.format(f"{unit_plain(mir.name.as_str())}.{self.module.functions.len()}"), Linkage.local),
+};
+let (name3, linkage2) = value;
+let field2: String = mir.name.clone();
+let rest2: Function = Function.default();
+let id: Func = self.declare(Function(name: name3, shown: field2, linkage: linkage2, signature: signature2, attributes: attributes, place: place2, slots: rest2.slots, variables: rest2.variables, values: rest2.values, blocks: rest2.blocks));
+match exported {
+Option.some(name4) => {
+let _ = self.names.insert(name4, id);
+}
+_ => {
+}
+}
+let front: Func = self.is_handler(i) ? (self.handler(id, mir.params).get() catch e6 => return Result.err(e6)) : id;
+let _ = self.functions.insert(i.clone(), front);
+self.queue.push_back((i.clone(), id, mir));
+return Result.ok(front);
+}
+
+pub fn is_handler(&self, i: &Instance) effects [alloc, trap] -> bool {
+var fits2: bool = false;
+match i {
+Instance.fn_(d, _) => {
+fits2 = self.layouts.cx.attribute(*d, "interrupt").is_some();
+}
+_ => {
+}
+}
+return fits2;
+}
+
+pub fn handler(&mut self, to: Func, params2: usize) effects [alloc, trap] -> UnitAnswer[Func] {
+let (f, m) = (&self.module.functions[to.index()], &self.module);
+let asm_2: String = handler(m.target, &m.features, params2);
+let place2: Option[(u32, u32)] = f.place;
+let (name2, shown2): (String, String) = (String.format(f"{f.name}.interrupt"), String.format(f"{f.shown}, as the processor calls it"));
+let rest: Function = Function.default();
+return self.assembly(Function(name: name2, shown: shown2, linkage: rest.linkage, signature: rest.signature, attributes: rest.attributes, place: place2, slots: rest.slots, variables: rest.variables, values: rest.values, blocks: rest.blocks), asm_2, Vec[Symbol].from([Symbol.func(to)]));
+}
+
+pub fn assembly(&mut self, f: Function, template2: String, symbols: Vec[Symbol]) effects [alloc, trap] -> UnitAnswer[Func] {
+let rest: Attributes = f.attributes.clone();
+let attributes: Attributes = Attributes(cold: rest.cold, never_returns: true, inline: rest.inline, naked: true, section: rest.section, align: rest.align, features: rest.features);
+let rest2: Signature = Signature.default();
+let field: Signature = Signature(c: true, params: rest2.params, named: rest2.named, results: rest2.results, may: rest2.may);
+var b: Builder = Builder.new(Function(name: f.name, shown: f.shown, linkage: f.linkage, signature: field, attributes: attributes, place: f.place, slots: f.slots, variables: f.variables, values: f.values, blocks: f.blocks));
+let operands: Vec[AsmOperand] = symbols.into_iter().map(fn (s: Symbol) -> AsmOperand {
+return AsmOperand(register: Register.symbol(s), input: Option.none, output: Option.none, late: false);
+}).collect[Vec[AsmOperand]]();
+let rest3: AsmOptions = AsmOptions.default();
+let options: AsmOptions = AsmOptions(pure: rest3.pure, no_memory: rest3.no_memory, read_only: rest3.read_only, no_stack: rest3.no_stack, keeps_flags: rest3.keeps_flags, no_return: true);
+let _ = b.push(Op.asm_(Box[Asm].new(Asm(template: template2, operands: operands, options: options))), [].span());
+b.end(End.unreachable);
+return Result.ok(self.declare(b.f));
+}
+
+pub fn source(&self, i: &Instance) effects [alloc, trap] -> Option[(usize, u32)] {
+let cx = self.layouts.cx;
+match i {
+Instance.fn_(d, _) => {
+return Option.some((cx.def(*d).module, cx.def(*d).node.span.start));
+}
+Instance.closure(c, _) => {
+let held: Ref[Vec[Closure]] = cx.closures.borrow();
+let c2 = &held[usize.from(*c)];
+return c2.body.as_ref().map(fn [c2] (b: &Rc[HirBody]) -> (usize, u32) {
+return (c2.module, b.block.span.start);
+});
+}
+_ => {
+return Option.none;
+}
+}
+}
+
+pub fn file(&mut self, module2: usize) effects [alloc, trap] -> u32 {
+match self.files.get(&module2) {
+Option.some(n) => {
+return *n;
+}
+_ => {
+}
+}
+let path = self.layouts.cx.modules[module2].path;
+var got: String;
+match self.paths.get(path).cloned() {
+Option.some(x) => {
+got = x;
+}
+Option.none => {
+let shown3: String = support.replacen(path, String.format(f"{'.'}").as_str(), "/src/", 1).replace('.', "/");
+got = String.format(f"stdlib/{shown3}.op");
+}
+}
+let file: String = got;
+let n2: u32 = u32.truncate(self.module.files.len());
+self.module.files.push(file);
+let _ = self.files.insert(module2, n2);
+return n2;
+}
+
+pub fn attributes(&self, i: &Instance) effects [alloc, trap] -> Attributes {
+let cx = self.layouts.cx;
+var out: Attributes = Attributes.default();
+match i {
+Instance.fn_(d, _) => {
+for a in cx.def(*d).node.list(0) {
+match a.text(ATTR_NAME) {
+Option.some("cold") => {
+out.cold = true;
+}
+Option.some("inline") => {
+out.inline = a.list(ATTR_ARGS).first().map(fn (w: &Node) -> bool {
+return w.text(ATTR_WORD_NAME) == Option.some("always");
+});
+}
+Option.some("naked") => {
+out.naked = true;
+}
+_ => {
+
+}
+}
+}
+out.section = unit_attribute(cx.def(*d).node, "section");
+out.align = Option.some(u32.truncate(self.layouts.alignment(*d))).filter(fn (n: &u32) -> bool {
+return (*n) > 1;
+}) orelse 0;
+}
+_ => {
+}
+}
+out.features = match i {
+Instance.fn_(d2, _) => cx.features(*d2),
+Instance.closure(c, _) => cx.features(cx.closures.borrow()[usize.from(*c)].owner),
+_ => Features.default(),
+};
+return out;
+}
+
+pub fn foreign(&mut self, name2: str, s: &Signature) effects [alloc, trap] -> (Func, bool) {
+match self.names.get(name2) {
+Option.some(f) => {
+let known2 = &mut self.module.functions[f.index()].signature;
+known2.may.bitor_assign(s.may);
+return (*f, s.fits(&*known2));
+}
+_ => {
+}
+}
+let field: String = String.from(name2);
+let field2: Linkage = Linkage.import;
+let field3: Signature = s.clone();
+let rest: Function = Function.default();
+let id: Func = self.declare(Function(name: field, shown: rest.shown, linkage: field2, signature: field3, attributes: rest.attributes, place: rest.place, slots: rest.slots, variables: rest.variables, values: rest.values, blocks: rest.blocks));
+let _ = self.names.insert(String.from(name2), id);
+return (id, true);
+}
+
+pub fn foreign_name(&self, d: DefId) effects [alloc, trap] -> String {
+let def = self.layouts.cx.def(d);
+return unit_attribute(def.node, "link_name") orelse String.from(def.name);
+}
+
+pub fn export(&mut self, only2: Option[(str, &BTreeSet[String])]) effects [alloc, trap] -> UnitAnswer[()] {
+let cx = self.layouts.cx;
+let chosen = fn [cx, only2] (d: DefId) -> bool {
+let m = &cx.modules[cx.def(d).module];
+return only2.map(fn [m] (p0: (str, &BTreeSet[String])) -> bool {
+let (path, _) = p0;
+return m.path == path;
+}) orelse (not m.library);
+};
+for d3 in cx.all().filter(fn [cx, &chosen] (d2: &DefId) -> bool {
+return (cx.def(*d2).kind is DefKind.fn_ | DefKind.static_) and chosen(*d2);
+}) {
+match unit_attribute(cx.def(d3).node, "export").filter(fn [only2] (n: &String) -> bool {
+return only2.is_none_or(fn [n] (p02: (str, &BTreeSet[String])) -> bool {
+let (_, wanted) = p02;
+return wanted.contains(n);
+});
+}) {
+Option.some(name2) => {
+var found: Option[(&DefId, &String)] = Option.none;
+label once loop {
+for x in self.exports.iter() {
+let x2 = &x;
+if (*x2.1).as_str() == name2.as_str() {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+match found {
+Option.some((other, _)) => {
+return Result.err(self.failed(String.format(f"`{cx.path(*other)}` and `{cx.path(d3)}` are both exported as `{name2}` (ATT-6)")));
+}
+_ => {
+}
+}
+let _ = self.exports.insert(d3, name2);
+}
+_ => {
+}
+}
+}
+var found2: Vec[DefId] = Vec.new();
+var others: Vec[DefId] = Vec.new();
+for x3 in self.exports.keys() {
+let d4 = &x3;
+if cx.def(*(*d4)).kind == DefKind.static_ {
+found2.push(*x3);
+} else {
+others.push(*x3);
+}
+}
+let (statics, functions): (Vec[DefId], Vec[DefId]) = (found2, others);
+for d5 in functions {
+let _ = (self.function(&Instance.fn_(d5, Vec[Arg].new())).get() catch e => return Result.err(e));
+}
+for d6 in statics {
+let _ = (self.static_data(d6).get() catch e2 => return Result.err(e2));
+}
+return Result.ok(());
+}
+
+pub fn placed(&mut self) effects [alloc, trap] -> UnitAnswer[()] {
+for d in self.layouts.cx.marked("section") {
+match self.layouts.cx.def(d).kind {
+DefKind.fn_ => {
+var got: Result[(), Failed];
+match self.function(&Instance.fn_(d, Vec[Arg].new())) {
+Result.ok(_) => {
+got = Result.ok(());
+}
+Result.err(e) => {
+got = Result.err(e);
+}
+}
+(got.get() catch e2 => return Result.err(e2));
+}
+_ => {
+var got2: Result[(), Failed];
+match self.static_data(d) {
+Result.ok(_) => {
+got2 = Result.ok(());
+}
+Result.err(e3) => {
+got2 = Result.err(e3);
+}
+}
+(got2.get() catch e4 => return Result.err(e4));
+}
+}
+}
+return Result.ok(());
+}
+
+pub fn data(&mut self, kind2: str, image: Image, align: u64, writable: bool) effects [alloc, trap] -> DataId {
+let Image(bytes: bytes2, addresses: addresses_) = image;
+var addresses: Vec[(u32, Symbol)] = addresses_;
+self.bytes += u64.from(bytes2.len());
+addresses.sort_by_key(fn (a: &(u32, Symbol)) -> u32 {
+return a.0;
+});
+let name2: String = String.format(f"{kind2}.{self.module.data.len()}");
+self.module.data.push(Data(name: name2, linkage: Linkage.local, writable: writable, align: u32.truncate(align), bytes: bytes2, addresses: addresses, section: Option.none));
+return DataId(n0: u32.truncate(self.module.data.len()) - 1);
+}
+
+pub fn string(&mut self, bytes2: Span[u8]) effects [alloc, trap] -> DataId {
+match self.strings.get(bytes2) {
+Option.some(d) => {
+return *d;
+}
+_ => {
+}
+}
+let id: DataId = self.data("text", Image(bytes: bytes2.to_vec(), addresses: Vec[(u32, Symbol)].new()), 1, false);
+let _ = self.strings.insert(bytes2.to_vec(), id);
+return id;
+}
+
+pub fn table(&mut self, me: Ty, object: Ty) effects [alloc, trap] -> UnitAnswer[DataId] {
+match self.tables.get(&(me, object)) {
+Option.some(d) => {
+return Result.ok(*d);
+}
+_ => {
+}
+}
+let l: Rc[LayoutLayout] = (self.layout(me).get() catch e => return Result.err(e));
+let (drop, methods) = table(self.layouts, me, object);
+var image: Image = Image(bytes: Vec[u8].filled(24 + (8 * methods.len()), 0), addresses: Vec[(u32, Symbol)].new());
+image.bytes.span_mut()[8..16].copy_from(l.size.to_le_bytes().span());
+image.bytes.span_mut()[16..24].copy_from(l.align.to_le_bytes().span());
+for (at2, i) in drop.as_ref().into_iter().map(fn (d2: &Instance) -> (u32, &Instance) {
+return (0_u32, d2);
+}).chain(methods.iter().enumerate().map(fn (p0: (usize, &Instance)) -> (u32, &Instance) {
+let (k2, m) = p0;
+return (24_u32 + (8 * u32.truncate(k2)), m);
+})) {
+image.addresses.push((at2, Symbol.func((self.function(i).get() catch e2 => return Result.err(e2)))));
+}
+let id: DataId = self.data("table", image, 8, false);
+let _ = self.tables.insert((me, object), id);
+return Result.ok(id);
+}
+
+pub fn static_data(&mut self, d: DefId) effects [alloc, trap] -> UnitAnswer[DataId] {
+match self.statics.get(&d) {
+Option.some(id) => {
+return Result.ok(*id);
+}
+_ => {
+}
+}
+let cx = self.layouts.cx;
+let ty2: Ty = cx.const_type(d);
+let align: u64 = self.layouts.alignment(d);
+var id2: DataId;
+if cx.def(d).parent.is_some_and(fn [cx] (p: DefId) -> bool {
+return cx.def(p).kind == DefKind.extern_;
+}) {
+let align2: u32 = u32.truncate((self.layout(ty2).get() catch e => return Result.err(e)).align.max(align));
+let name2: String = self.foreign_name(d);
+var found: Option[(&DefId, &String)] = Option.none;
+label once loop {
+for x in self.exports.iter() {
+let x2 = &x;
+if ((*x2.1).as_str() == name2.as_str()) and (cx.def(*x2.0).kind == DefKind.static_) {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+match found.map(fn (x3: (&DefId, &String)) -> DefId {
+return *x3.0;
+}) {
+Option.some(own) => {
+id2 = (self.static_data(own).get() catch e2 => return Result.err(e2));
+}
+Option.none => {
+id2 = self.elsewhere(name2.as_str(), align2);
+}
+}
+} else {
+let changes: bool = cx.def(d).node.flag(STATIC_MUTABLE) or self.layouts.changes_when_shared(ty2);
+let kind2: String = String.format(f"{unit_plain(cx.path(d).as_str())}.static");
+let id3: DataId = (self.value(&Instance.value(d, Vec[Arg].new()), ty2, kind2.as_str(), changes, align).get() catch e3 => return Result.err(e3));
+let data2 = &mut self.module.data[id3.index()];
+data2.section = unit_attribute(cx.def(d).node, "section");
+match self.exports.get(&d) {
+Option.some(name3) => {
+let (part, part2): (String, Linkage) = (name3.clone(), Linkage.export);
+data2.name = part;
+data2.linkage = part2;
+}
+_ => {
+}
+}
+id2 = id3;
+}
+let _ = self.statics.insert(d, id2);
+return Result.ok(id2);
+}
+
+pub fn elsewhere(&mut self, name2: str, align: u32) effects [alloc, trap] -> DataId {
+match self.foreign_data.get(name2) {
+Option.some(id) => {
+let known2 = &mut self.module.data[id.index()].align;
+*known2 = align.max(*known2);
+return *id;
+}
+_ => {
+}
+}
+let field: String = String.from(name2);
+let field2: Linkage = Linkage.import;
+let rest: Data = Data.default();
+self.module.data.push(Data(name: field, linkage: field2, writable: true, align: align, bytes: rest.bytes, addresses: rest.addresses, section: rest.section));
+let id2: DataId = DataId(n0: u32.truncate(self.module.data.len()) - 1);
+let _ = self.foreign_data.insert(String.from(name2), id2);
+return id2;
+}
+
+pub fn constant(&mut self, i: &Instance, ty2: Ty) effects [alloc, trap] -> UnitAnswer[DataId] {
+match self.constants.get(i) {
+Option.some(id) => {
+return Result.ok(*id);
+}
+_ => {
+}
+}
+let id2: DataId = (self.value(i, ty2, "const", false, 1).get() catch e => return Result.err(e));
+let _ = self.constants.insert(i.clone(), id2);
+return Result.ok(id2);
+}
+
+pub fn value(&mut self, i: &Instance, ty2: Ty, kind2: str, writable: bool, align: u64) effects [alloc, trap] -> UnitAnswer[DataId] {
+var host: Nowhere = Nowhere();
+let (program, layouts) = (self.program, self.layouts);
+var m: MachineMachine = MachineMachine.new(program, layouts, &mut host);
+m.fuel = program.cx.build.packages.values().filter_map(fn (p: &Package) -> Option[u64] {
+return p.fuel;
+}).fold(COMPILE_TIME_FUEL, fn (x: u64, x2: u64) -> u64 {
+return x.max(x2);
+});
+let place2: String = lower_name_of(program, i);
+var got: Result[(u64, bool), Failed];
+match m.evaluate(i) {
+Result.ok(x3) => {
+got = Result.ok(x3);
+}
+Result.err(e) => {
+got = Result.err(Failed(message: String.format(f"this value cannot be calculated: {interp_explain(&e)}"), place: place2));
+}
+}
+let at2: u64 = (got.get() catch e2 => return Result.err(e2)).0;
+return self.copied(&m, at2, ty2, kind2, writable, align);
+}
+
+pub fn copied(&mut self, m: &MachineMachine, at2: u64, ty2: Ty, kind2: str, writable: bool, align: u64) effects [alloc, trap] -> UnitAnswer[DataId] {
+let l: Rc[LayoutLayout] = (self.layout(ty2).get() catch e => return Result.err(e));
+if (self.bytes + l.size) > MOST_BYTES {
+return Result.err(self.failed(String.format(f"all constants and statics together have more than {MOST_BYTES} bytes, which this compiler does not take")));
+}
+var got: Result[Span[u8], Failed];
+match m.memory().raw(at2, l.size) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e2) => {
+got = Result.err(self.failed(e2.n0));
+}
+}
+let bytes2: Vec[u8] = (got.get() catch e3 => return Result.err(e3)).to_vec();
+var image: Image = Image(bytes: bytes2, addresses: Vec[(u32, Symbol)].new());
+(self.pointers(m, at2, ty2, &mut image).get() catch e4 => return Result.err(e4));
+return Result.ok(self.data(kind2, image, l.align.max(align), writable));
+}
+
+pub fn pointers(&mut self, m: &MachineMachine, at2: u64, ty2: Ty, image: &mut Image) effects [alloc, trap] -> UnitAnswer[()] {
+let bytes2: Ty = self.layouts.cx.types.int(Int.u(8));
+var got: Result[BTreeMap[u64, (u64, Points)], Failed];
+match m.addresses(at2, ty2) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(self.failed(e.n0));
+}
+}
+label loop_ for (offset, (a, points)) in (got.get() catch e2 => return Result.err(e2)) {
+let gone = "a constant points to something that only exists while it is calculated";
+var to: Symbol;
+match (m.origin(a), points) {
+(_, Points.running) => {
+return Result.err(self.failed(String.from("a constant holds something that only a running program has")));
+}
+(AddressesOrigin.number, Points.anywhere) => {
+continue loop_;
+}
+(AddressesOrigin.function(i), _) => {
+to = Symbol.func((self.function(&i).get() catch e3 => return Result.err(e3)));
+}
+(AddressesOrigin.static_(d, k2), _) => {
+to = Symbol.data((self.static_data(d).get() catch e4 => return Result.err(e4)), i32.truncate(k2));
+}
+(_, Points.many(e5, 0)) => {
+to = match (self.layout(e5).get() catch e6 => return Result.err(e6)).align {
+1 => Symbol.data(self.string([].span()), 0),
+align => Symbol.data(self.data("const", Image(bytes: Vec[u8].new(), addresses: Vec[(u32, Symbol)].new()), align, false), 0),
+};
+}
+(AddressesOrigin.literal(all2, k3), Points.many(e7, n)) if ((e7 == bytes2) and ((k3, n) == (0_u64, u64.from(all2.len())))) => {
+to = Symbol.data(self.string(all2.span()), 0);
+}
+(AddressesOrigin.literal(all3, k4), Points.anywhere) => {
+to = Symbol.data(self.string(all3.span()), i32.truncate(k4));
+}
+(_, Points.to(e8)) => {
+to = Symbol.data((self.copied(m, a, e8, "const", false, 1).get() catch e9 => return Result.err(e9)), 0);
+}
+(_, Points.many(e10, n2)) => {
+let all4: Ty = self.layouts.cx.types.mk(TyKind.array(e10, Const.value(n2)));
+to = Symbol.data((self.copied(m, a, all4, "const", false, 1).get() catch e11 => return Result.err(e11)), 0);
+}
+(AddressesOrigin.passing, Points.anywhere) => {
+return Result.err(self.failed(String.from(gone)));
+}
+}
+image.point(offset, to);
+}
+return Result.ok(());
+}
+
+pub fn start(&mut self, start2: Start) effects [alloc, trap] -> UnitAnswer[()] {
+match start2 {
+Start.entry(d) => {
+return self.entry(d);
+}
+_ => {
+}
+}
+if self.names.contains_key("main") {
+return Result.err(self.failed(String.from("the program has a start of its own and exports a function as `main` (ATT-6)")));
+}
+let field: Vec[Param] = Vec[Param].from([Param.new(Type.i32), Param.new(PTR)]);
+let field2: Vec[Param] = Vec[Param].from([Param.new(Type.i32)]);
+let rest: Signature = Signature.default();
+let signature2: Signature = Signature(c: true, params: field, named: rest.named, results: field2, may: rest.may);
+let field3: String = String.from("main");
+let field4: Linkage = Linkage.export;
+let rest2: Function = Function.default();
+let declared2: Function = Function(name: field3, shown: rest2.shown, linkage: field4, signature: signature2, attributes: rest2.attributes, place: rest2.place, slots: rest2.slots, variables: rest2.variables, values: rest2.values, blocks: rest2.blocks);
+let id: Func = self.declare(declared2.clone());
+let _ = self.names.insert(String.from("main"), id);
+var b: Builder = Builder.new(declared2);
+let given: Vec[LirValue] = b.params(b.at).to_vec();
+match start2 {
+Start.exports | Start.library(_, _) | Start.entry(_) => {
+trap("internal error: entered unreachable code: {}");
+}
+Start.main(d2) => {
+(self.run(&mut b, d2, given.span()).get() catch e => return Result.err(e));
+}
+Start.tests(tests) => {
+let s: Signature = Signature(c: true, params: Vec[Param].from([Param.new(PTR)]), named: Option.none, results: Vec[Param].from([Param.new(Type.i32)]), may: Effects.NONE);
+let (number2, _) = self.foreign("atoi", &s);
+let argv: LirValue = b.params(b.at)[1];
+let first: Address = Address.from_lir_value(argv).plus(8);
+let rest3: Access = Access.aligned(8);
+let argument: LirValue = b.load(PTR, first, Access(align: rest3.align, volatile: rest3.volatile, constant: rest3.constant, range: rest3.range, written: true));
+let number3: LirValue = b.call(Callee.known(number2), Vec[LirValue].from([argument]), TABLE_LOWER_3.span())[0];
+let cases2: Vec[Block] = tests.iter().map(fn [&mut b] (unused0: &DefId) -> Block {
+return b.block();
+}).collect[Vec[Block]]();
+let none: Block = b.block();
+b.end(End.switch(number3, cases2.iter().enumerate().map(fn (p0: (usize, &Block)) -> (u128, LirTarget) {
+let (i, c) = p0;
+return (u128.from(i), LirTarget.from_block(*c));
+}).collect[Vec[(u128, LirTarget)]](), LirTarget.from_block(none)));
+b.switch_to(none);
+let status: LirValue = b.int(Type.i32, 2);
+b.end(End.return_(Vec[LirValue].from([status])));
+for (d3, block) in tests.iter().zip(cases2.into_iter()) {
+b.switch_to(block);
+(self.run(&mut b, *d3, given.span()).get() catch e2 => return Result.err(e2));
+}
+}
+}
+promote(&mut b.f);
+self.module.functions[id.index()] = b.f;
+return Result.ok(());
+}
+
+pub fn entry(&mut self, d: DefId) effects [alloc, trap] -> UnitAnswer[()] {
+let to: Func = (self.function(&Instance.fn_(d, Vec[Arg].new())).get() catch e => return Result.err(e));
+if self.exports.values().any(fn (name2: &String) -> bool {
+return name2.as_str() == "_start";
+}) {
+return Result.ok(());
+}
+var list2: Vec[Symbol] = Vec.new();
+let few = ["__stack_top", "__bss_start", "__bss_end"];
+for x in few.iter() {
+list2.push(Symbol.data(self.elsewhere(*x, 16), 0));
+}
+let bounds2: Vec[Symbol] = list2;
+let asm_2: String = start(self.module.target, &self.module.features);
+let field: Option[String] = Option.some(String.from(".start.text"));
+let rest: Attributes = Attributes.default();
+let attributes: Attributes = Attributes(cold: rest.cold, never_returns: rest.never_returns, inline: rest.inline, naked: rest.naked, section: field, align: rest.align, features: rest.features);
+let field2: String = String.from("_start");
+let field3: Linkage = Linkage.export;
+let rest2: Function = Function.default();
+let f: Function = Function(name: field2, shown: rest2.shown, linkage: field3, signature: rest2.signature, attributes: attributes, place: rest2.place, slots: rest2.slots, variables: rest2.variables, values: rest2.values, blocks: rest2.blocks);
+let id: Func = (self.assembly(f, asm_2, core.iter.once(Symbol.func(to)).chain(bounds2.into_iter()).collect[Vec[Symbol]]()).get() catch e2 => return Result.err(e2));
+match self.names.insert(String.from("_start"), id) {
+Option.some(known2) => {
+let made: Function = (self.module.functions.pop() orelse trap("it is the last one"));
+self.module.functions[known2.index()] = made;
+let _ = self.names.insert(String.from("_start"), known2);
+}
+_ => {
+}
+}
+return Result.ok(());
+}
+
+pub fn run(&mut self, b: &mut Builder, d: DefId, given: Span[LirValue]) effects [alloc, trap] -> UnitAnswer[()] {
+if self.layouts.cx.absolute(TABLE_LOWER_4.span()).is_some() {
+let keep: Func = (self.function(&self.library("std.sys.keep_arguments", Vec[Arg].new())).get() catch e => return Result.err(e));
+let _ = b.call(Callee.known(keep), given.to_vec(), [].span());
+}
+let user: Func = (self.function(&Instance.fn_(d, Vec[Arg].new())).get() catch e2 => return Result.err(e2));
+let fails_: Option[Ty] = self.layouts.cx.sig(d).ty.fails_;
+let results2: Vec[Type] = self.module.functions[user.index()].signature.results.iter().map(fn (r: &Param) -> Type {
+return r.ty;
+}).collect[Vec[Type]]();
+let give2 = fn (b2: &mut Builder, status: u128) {
+let status2: LirValue = b2.int(Type.i32, status);
+b2.end(End.return_(Vec[LirValue].from([status2])));
+};
+let e3: Ty = fails_ orelse {
+let _ = b.call(Callee.known(user), Vec[LirValue].new(), results2.span());
+give2(b, 0);
+return Result.ok(());
+};
+let report2: Func = (self.function(&self.library("std.rt.report_failure", Vec[Arg].from([Arg.ty(e3)]))).get() catch e4 => return Result.err(e4));
+let l: Rc[LayoutLayout] = (self.layout(e3).get() catch e5 => return Result.err(e5));
+var at2: LirValue;
+if l.size == 0 {
+at2 = b.int(PTR, u128.from(l.align));
+} else {
+let slot2: Slot = b.slot(l.size, l.align);
+at2 = b.address(Address.from_slot(slot2));
+}
+let args: Vec[LirValue] = (l.size == 0) ? Vec[LirValue].new() : Vec[LirValue].from([at2]);
+let failed: LirValue = b.call(Callee.known(user), args, results2.span())[0];
+let (bad, good): (Block, Block) = (b.cold_block(), b.block());
+b.branch(failed, LirTarget.from_block(bad), LirTarget.from_block(good), Option.some(false));
+b.switch_to(bad);
+let _ = b.call(Callee.known(report2), Vec[LirValue].from([at2]), [].span());
+give2(b, 1);
+b.switch_to(good);
+give2(b, 0);
+return Result.ok(());
+}
+
+pub fn library(&self, path: str, args: Vec[Arg]) effects [alloc, trap] -> Instance {
+let parts2 = support.listed(path.split('.'));
+return match self.layouts.cx.absolute(parts2.span()) {
+Option.some((Res.def(d), _)) => Instance.fn_(d, args),
+_ => trap("the library has no `{path}`"),
+};
+}
+
+}
+
+impl CPlaces {
+pub fn registers(&self, size2: u64, parts2: Span[(u64, Type)]) effects [alloc, trap] -> Option[Vec[(Type, u64)]] {
+match self.arch {
+Arch.x86_64 => {
+if (size2 > 16) or parts2.iter().any(fn (p0: &(u64, Type)) -> bool {
+let (at2, t) = p0;
+return ((*at2) % u64.from(t.size()).min(8)) != 0;
+}) {
+return Option.none;
+}
+var out: Vec[(Type, u64)] = Vec[(Type, u64)].new();
+for at3 in (0_u64..size2).step_by(8) {
+var inside2 = parts2.iter().filter(fn [at3] (p: & &(u64, Type)) -> bool {
+return (p.0 < (at3 + 8)) and ((p.0 + u64.from(p.1.size())) > at3);
+}).peekable();
+if inside2.peek().is_some() {
+out.push((piece(size2, parts2, at3, inside2.all(fn (p2: &(u64, Type)) -> bool {
+return p2.1.is_float();
+})), at3));
+}
+}
+return Option.some(out);
+}
+Arch.aarch64 => {
+return match floats(size2, parts2) {
+Option.some((t2, n)) => Option.some((0_u64..n).map(fn [t2] (i: u64) -> (Type, u64) {
+return (t2, i * u64.from(t2.size()));
+}).collect[Vec[(Type, u64)]]()),
+Option.none if (size2 > 16) => Option.none,
+Option.none => Option.some(eights(size2, parts2)),
+};
+}
+}
+}
+
+pub fn scalar(&mut self, p: Param) effects [alloc, trap] {
+let (used, most2) = p.ty.is_float() ? (&mut self.float, 8_u64) : (&mut self.general, (self.arch == Arch.x86_64) ? 6 : ARM_REGISTERS);
+if (*used) < most2 {
+*used += 1;
+} else {
+self.stack += 8;
+}
+self.params.push(p);
+}
+
+pub fn fill(&mut self, t: Type) effects [alloc, trap] {
+self.scalar(Param.new(t));
+}
+
+pub fn whole(&mut self, size2: u64, align: u64, natural: u64, parts2: Span[(u64, Type)]) effects [alloc, trap] -> CWay {
+match self.arch {
+Arch.x86_64 => {
+match self.registers(size2, parts2) {
+Option.some(pieces2) => {
+let float2: u64 = u64.from(pieces2.iter().filter(fn (p: & &(Type, u64)) -> bool {
+return p.0.is_float();
+}).count());
+let general: u64 = u64.from(pieces2.len()) - float2;
+if ((self.general + general) <= 6) and ((self.float + float2) <= 8) {
+for x in pieces2.iter() {
+self.scalar(Param.new(x.0));
+}
+return CWay.pieces(pieces2);
+}
+}
+_ => {
+}
+}
+let (size3, align2): (u64, u64) = (size2.next_multiple_of(8), align.max(8));
+if not (self.stack % align2 == 0) {
+self.params.push(memory(Passing.copy, 8, 8));
+self.stack += 8;
+}
+self.params.push(memory(Passing.copy, size3, align2));
+self.stack += size3;
+return CWay.copy(size: size3, align: align2);
+}
+Arch.aarch64 => {
+match floats(size2, parts2) {
+Option.some((t, n)) => {
+if (self.float + n) <= ARM_REGISTERS {
+for x2 in 0_u64..n {
+self.fill(t);
+}
+return CWay.pieces((0_u64..n).map(fn [t] (i: u64) -> (Type, u64) {
+return (t, i * u64.from(t.size()));
+}).collect[Vec[(Type, u64)]]());
+}
+while self.float < ARM_REGISTERS {
+self.fill(Type.f64);
+}
+let pieces3: Vec[(Type, u64)] = (0_u64..size2.div_ceil(8)).map(fn [size2] (i2: u64) -> (Type, u64) {
+return (((size2 - (8 * i2)) < 8) ? Type.f32 : Type.f64, 8_u64 * i2);
+}).collect[Vec[(Type, u64)]]();
+for x3 in pieces3.iter() {
+self.scalar(Param.new(x3.0));
+}
+return CWay.pieces(pieces3);
+}
+_ => {
+}
+}
+if size2 > 16 {
+let field: u32 = u32.truncate(align);
+let rest: Facts = Facts.default();
+self.scalar(Param(ty: PTR, facts: Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: true, bytes: size2, align: field, range: rest.range, extend: rest.extend, passing: rest.passing)));
+return CWay.address;
+}
+let pieces4: Vec[(Type, u64)] = eights(size2, parts2);
+if (natural >= 16) and (self.general < ARM_REGISTERS) and (not (self.general % 2 == 0)) {
+self.fill(Type.i64);
+}
+if (self.general + u64.from(pieces4.len())) > ARM_REGISTERS {
+while self.general < ARM_REGISTERS {
+self.fill(Type.i64);
+}
+if (natural >= 16) and (not (self.stack % 16 == 0)) {
+self.fill(Type.i64);
+}
+}
+for x4 in pieces4.iter() {
+self.scalar(Param.new(x4.0));
+}
+return CWay.pieces(pieces4);
+}
+}
+}
+
+}
+
+impl FunctionBody {
+pub fn kind(&self, t: Ty) effects [alloc, trap] -> Rc[TyKind] {
+return self.unit.kind(t);
+}
+
+pub fn int_of(&self, t: Ty) effects [alloc, trap] -> Option[Int] {
+return int_of(&*self.kind(t));
+}
+
+pub fn behind(&self, t: Ty) effects [alloc, trap] -> UnitAnswer[Ty] {
+return match &*self.kind(t) {
+TyKind.ref_(e) | TyKind.ref_mut(e) | TyKind.ptr(e) | TyKind.ptr_mut(e) => Result.ok(*e),
+_ => Result.err(self.unit.failed(String.from("something behind a value that is no pointer"))),
+};
+}
+
+pub fn whole(&mut self) effects [alloc, trap] -> UnitAnswer[()] {
+let entry: Block = self.b.at;
+var list2: Vec[Block] = Vec.new();
+for x in self.mir.blocks.iter() {
+list2.push(self.b.block());
+}
+self.blocks = list2;
+var given = self.b.params(entry).to_vec().into_iter();
+match &self.plan {
+Option.some(plan2) => {
+if plan2.result == CWay.address {
+self.result = given.next();
+}
+}
+_ => {
+if by_address((self.unit.class(self.mir.locals[0].ty).get() catch e => return Result.err(e)), self.mir.error.is_some()) {
+self.result = given.next();
+}
+}
+}
+match self.mir.error {
+Option.some(e2) => {
+if (self.unit.class(self.mir.locals[usize.from(e2)].ty).get() catch e3 => return Result.err(e3)) != Class.empty {
+self.error = given.next();
+}
+}
+_ => {
+}
+}
+let mir: Rc[Mir] = self.mir.clone();
+for (i, l) in mir.locals.iter().enumerate() {
+let is_param: bool = (1_usize..=self.mir.params).contains(&i);
+let layout: Rc[LayoutLayout] = (self.unit.layout(l.ty).get() catch e4 => return Result.err(e4));
+let way: Option[(usize, CWay)] = is_param ? self.plan.as_ref().map(fn [i] (p2: &CPlan) -> (usize, CWay) {
+return p2.params[i - 1].clone();
+}) : Option.none;
+match way {
+Option.some((fill2, _)) => {
+for _ in 0_usize..fill2 {
+let _ = given.next();
+}
+}
+_ => {
+}
+}
+var home2: Home;
+let seen2: Class = (self.unit.class(l.ty).get() catch e5 => return Result.err(e5));
+label once loop {
+match seen2 {
+Class.empty => {
+home2 = Home.nothing;
+break once;
+}
+_ => {
+match &way {
+Option.some((_, CWay.pieces(pieces2))) => {
+{
+let align: u64 = layout.align.max(8);
+let s: Slot = self.b.slot(layout.size.next_multiple_of(8), align);
+for (ty2, at2) in pieces2 {
+let v: LirValue = (given.next() orelse trap("one value for each piece"));
+self.b.store(v, Address.from_slot(s).plus(i32.truncate(*at2)), function_access(*ty2, after(align, *at2)));
+}
+home2 = Home.slot(s);
+}
+break once;
+}
+_ => {
+}
+}
+}
+}
+match seen2 {
+_ if (way is Option.some((_, CWay.copy(..) | CWay.address))) => {
+home2 = Home.given((given.next() orelse trap("an address for the parameter")));
+}
+Class.memory(_, _) if is_param => {
+home2 = Home.given((given.next() orelse trap("one value for each parameter")));
+}
+Class.memory(_, _) if ((i == 0) and self.result.is_some()) => {
+home2 = Home.given((self.result orelse trap("it has an address")));
+}
+class2 => {
+let pieces3: bool = (i == 0) and ((&self.plan) is Option.some(CPlan(result: CWay.pieces(_), ..)));
+let s2: Slot = pieces3 ? self.b.slot(layout.size.next_multiple_of(8), layout.align.max(8)) : self.b.slot(layout.size, layout.align);
+if is_param {
+for leaf in class2.leaves() {
+let v2: LirValue = (given.next() orelse trap("one value for each scalar of a parameter"));
+self.store_leaf(Address.from_slot(s2), layout.align, leaf, v2);
+}
+}
+home2 = Home.slot(s2);
+}
+}
+break;
+}
+self.homes.push(home2);
+}
+if self.unit.variables {
+self.name_variables();
+}
+self.b.jump(LirTarget.from_block(self.blocks[0]));
+for (i2, block) in mir.blocks.iter().enumerate() {
+self.b.switch_to(self.blocks[i2]);
+for s3 in &block.stmts {
+self.at(s3.pos);
+(self.stmt(&s3.kind, s3.pos).get() catch e6 => return Result.err(e6));
+}
+self.at(block.pos);
+(self.term(&block.term, block.pos).get() catch e7 => return Result.err(e7));
+}
+return self.write_traps();
+}
+
+pub fn name_variables(&mut self) effects [alloc, trap] {
+let module2: u32 = self.module orelse {
+return;
+};
+label loop_ for (i, l) in self.mir.locals.iter().enumerate() {
+let name2: String = l.name.clone().filter(fn [l, module2] (unused0: &String) -> bool {
+return (l.pos.end != 0) and (l.pos.module == module2);
+}) orelse {
+continue;
+};
+var value: (Slot, bool);
+match self.homes[i] {
+Home.nothing => {
+continue loop_;
+}
+Home.slot(s) => {
+value = (s, false);
+}
+Home.given(at2) => {
+let s2: Slot = self.b.slot(8, 8);
+self.b.store(at2, Address.from_slot(s2), function_access(PTR, 8));
+value = (s2, true);
+}
+}
+let (slot2, through) = value;
+let line: u32 = self.unit.layouts.cx.position(usize.from(module2), l.pos.start).0;
+let ty2: u32 = self.unit.shown_type(l.ty);
+self.b.f.variables.push(Variable(name: name2, ty: ty2, line: line, slot: slot2, through: through, parameter: (1_usize..=self.mir.params).contains(&i)));
+}
+}
+
+pub fn at(&mut self, pos: Pos) effects [alloc, trap] {
+if (pos.end == 0) or (self.module != Option.some(pos.module)) {
+self.b.loc = Loc.default();
+} else if (self.last.0 == pos.start) and (self.last.1 != Loc.default()) {
+self.b.loc = self.last.1;
+} else {
+let (line, column) = self.unit.layouts.cx.position(usize.from(pos.module), pos.start);
+let file: u32 = (self.b.f.place orelse trap("its module has a file")).0;
+self.last = (pos.start, Loc(file: file, line: line, column: column));
+self.b.loc = self.last.1;
+}
+}
+
+pub fn zero(&mut self, t: Type) effects [alloc, trap] -> LirValue {
+return t.is_float() ? self.b.float(t, 0.0) : self.b.int(t, 0);
+}
+
+pub fn spot(&mut self, p: &MirPlace) effects [alloc, trap] -> UnitAnswer[FunctionSpot] {
+var ty2: Ty = self.mir.locals[usize.from(p.local)].ty;
+let align: u64 = (self.unit.layout(ty2).get() catch e => return Result.err(e)).align;
+var spot: FunctionSpot = match self.homes[usize.from(p.local)] {
+Home.nothing => FunctionSpot.nothing,
+Home.slot(s) => FunctionSpot.memory(Address.from_slot(s), align, Option.none),
+Home.given(v) => FunctionSpot.memory(Address.from_lir_value(v), align, Option.none),
+};
+var variant2: u32 = 0;
+label loop_ for (step2, to) in &p.steps {
+match step2 {
+Proj.deref => {
+var a: Address;
+var n: u64;
+match spot {
+FunctionSpot.memory(a_, n_, _) => {
+var a2: Address = a_;
+var n2: u64 = n_;
+a = a2;
+n = n2;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a pointer is followed that is nowhere")));
+}
+}
+match (&*self.kind(ty2), &(self.unit.layout(ty2).get() catch e2 => return Result.err(e2)).shape) {
+(TyKind.adt(_, _), LayoutShape.parts(o)) => {
+let (part, part2): (Address, u64) = (a.plus(i32.truncate(o[0])), after(n, o[0]));
+a = part;
+n = part2;
+}
+_ => {
+}
+}
+let pointer: LirValue = self.b.load(PTR, a, function_known(PTR, n));
+let fat: bool = is_object(self.unit.layouts.cx, *to);
+let extra: Option[LirValue] = fat ? Option.some(self.b.load(PTR, a.plus(8), function_known(PTR, n))) : Option.none;
+let align2: u64 = fat ? 1 : (self.unit.layout(*to).get() catch e4 => return Result.err(e4)).align;
+spot = FunctionSpot.memory(Address.from_lir_value(pointer), align2, extra);
+}
+Proj.variant(v2) => {
+variant2 = *v2;
+}
+Proj.field(i) => {
+let layout: Rc[LayoutLayout] = (self.unit.layout(ty2).get() catch e5 => return Result.err(e5));
+var offset: u64;
+match &layout.shape {
+LayoutShape.parts(o2) => {
+offset = o2[usize.from(*i)];
+}
+LayoutShape.tagged(variants, ..) => {
+offset = variants[usize.from(variant2)][usize.from(*i)];
+}
+LayoutShape.nullable(parts: parts2, ..) => {
+offset = parts2[usize.from(*i)];
+}
+LayoutShape.bits(parts3) => {
+let (first, width) = parts3[usize.from(*i)];
+var a3: Address;
+match spot {
+FunctionSpot.memory(a4, _, _) => {
+a3 = a4;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a bit field is nowhere")));
+}
+}
+let whole: Type = (Type.int(layout.size) orelse trap("the size of an integer"));
+spot = FunctionSpot.bits(a3, whole, first, width);
+ty2 = *to;
+continue loop_;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a field of something without fields")));
+}
+}
+variant2 = 0;
+match spot {
+FunctionSpot.memory(a5, n3, _) => {
+spot = FunctionSpot.memory(a5.plus(i32.truncate(offset)), after(n3, offset), Option.none);
+}
+_ => {
+}
+}
+}
+Proj.index(l) => {
+let element: Rc[LayoutLayout] = (self.unit.layout(*to).get() catch e6 => return Result.err(e6));
+let start2: Option[(LirValue, u64)] = match (spot, &*self.kind(ty2)) {
+(FunctionSpot.nothing, _) => Option.none,
+(FunctionSpot.memory(a6, n4, _), TyKind.array(_, _)) => Option.some((self.b.address(a6), n4)),
+(FunctionSpot.memory(a7, n5, _), _) => Option.some((self.b.load(PTR, a7, function_known(PTR, n5)), element.align)),
+_ => return Result.err(self.unit.failed(String.from("a view is nowhere"))),
+};
+match start2 {
+Option.some((a8, n6)) => {
+let i2: FunctionVal = (self.read(&MirPlace.of(*l)).get() catch e7 => return Result.err(e7));
+var i3: LirValue;
+match i2 {
+FunctionVal.one(i4) => {
+i3 = i4;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("an index is no number")));
+}
+}
+spot = FunctionSpot.memory(Address.from_lir_value(self.b.offset(a8, i3, element.size)), after(n6, element.size), Option.none);
+}
+Option.none => {
+spot = FunctionSpot.nothing;
+}
+}
+}
+}
+ty2 = *to;
+}
+return Result.ok(spot);
+}
+
+pub fn address(&mut self, p: &MirPlace) effects [alloc, trap] -> UnitAnswer[(LirValue, Option[LirValue])] {
+var value: (LirValue, Option[LirValue]);
+match (self.spot(p).get() catch e => return Result.err(e)) {
+FunctionSpot.memory(a, _, extra) => {
+value = (self.b.address(a), extra);
+}
+FunctionSpot.nothing => {
+var got: u64;
+match self.unit.layout(p.ty(&*self.mir)) {
+Result.ok(x) => {
+got = x.align;
+}
+Result.err(_) => {
+got = 1;
+}
+}
+let align: u64 = got;
+value = (nowhere(&mut self.b, align), Option.none);
+}
+FunctionSpot.bits(_, _, _, _) => {
+return Result.err(self.unit.failed(String.from("the address of bits")));
+}
+}
+return Result.ok(value);
+}
+
+pub fn load_leaf(&mut self, a: Address, align: u64, l: Leaf) effects [alloc, trap] -> LirValue {
+let field: Option[(u128, u128)] = l.range;
+let field2: bool = l.there;
+let rest: Access = function_access(l.ty, after(align, u64.from(l.at)));
+let how: Access = Access(align: rest.align, volatile: rest.volatile, constant: rest.constant, range: field, written: field2);
+return self.b.load(l.ty, a.plus(i32.truncate(l.at)), how);
+}
+
+pub fn store_leaf(&mut self, a: Address, align: u64, l: Leaf, v: LirValue) effects [alloc, trap] {
+self.b.store(v, a.plus(i32.truncate(l.at)), function_access(l.ty, after(align, u64.from(l.at))));
+}
+
+pub fn load(&mut self, a: Address, align: u64, ty2: Ty) effects [alloc, trap] -> UnitAnswer[FunctionVal] {
+let value: FunctionVal = match (self.unit.class(ty2).get() catch e => return Result.err(e)) {
+Class.empty => FunctionVal.nothing,
+Class.one(l) => FunctionVal.one(self.load_leaf(a, align, l)),
+Class.two(l2, m) => FunctionVal.two(self.load_leaf(a, align, l2), self.load_leaf(a, align, m)),
+Class.memory(_, _) => FunctionVal.memory(a, align),
+};
+return Result.ok(value);
+}
+
+pub fn store(&mut self, a: Address, align: u64, v: FunctionVal, ty2: Ty) effects [alloc, trap] -> UnitAnswer[()] {
+match (v, (self.unit.class(ty2).get() catch e => return Result.err(e))) {
+(FunctionVal.nothing, _) | (_, Class.empty) => {
+
+}
+(FunctionVal.one(v2), Class.one(l)) => {
+self.store_leaf(a, align, l, v2);
+}
+(FunctionVal.two(v3, w), Class.two(l2, m)) => {
+self.store_leaf(a, align, l2, v3);
+self.store_leaf(a, align, m, w);
+}
+(FunctionVal.memory(from, n), Class.memory(_, _)) => {
+(self.copy(a, align, from, n, ty2).get() catch e2 => return Result.err(e2));
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a value does not fit its place")));
+}
+}
+return Result.ok(());
+}
+
+pub fn copy(&mut self, to: Address, n: u64, from: Address, m: u64, ty2: Ty) effects [alloc, trap] -> UnitAnswer[()] {
+if to == from {
+return Result.ok(());
+}
+let size2: u64 = (self.unit.layout(ty2).get() catch e => return Result.err(e)).size;
+var leaves2: Vec[Leaf];
+match (self.unit.leaves(ty2).get() catch e2 => return Result.err(e2)) {
+Option.some(l) => {
+leaves2 = l.to_vec();
+}
+Option.none if (size2 <= 64) => {
+var at2: u64 = 0;
+var out: Vec[Leaf] = Vec[Leaf].new();
+for bytes2 in [8_u64, 4, 2, 1] {
+while (size2 - at2) >= bytes2 {
+out.push(Leaf(at: u32.truncate(at2), ty: (Type.int(bytes2) orelse trap("the size of an integer")), range: Option.none, there: false));
+at2 += bytes2;
+}
+}
+leaves2 = out;
+}
+Option.none => {
+let (to2, from2, bytes3): (LirValue, LirValue, LirValue) = (self.b.address(to), self.b.address(from), self.b.size(size2));
+let _ = self.b.push(Op.copy(to: to2, from: from2, bytes: bytes3, align: u32.truncate(n.min(m)), overlap: true), [].span());
+return Result.ok(());
+}
+}
+var list2: Vec[LirValue] = Vec.new();
+for x in leaves2.iter() {
+list2.push(self.load_leaf(from, m, *x));
+}
+let values: Vec[LirValue] = list2;
+for (l2, v) in leaves2.iter().zip(values.into_iter()) {
+self.store_leaf(to, n, *l2, v);
+}
+return Result.ok(());
+}
+
+pub fn read(&mut self, p: &MirPlace) effects [alloc, trap] -> UnitAnswer[FunctionVal] {
+let ty2: Ty = p.ty(&*self.mir);
+match (self.spot(p).get() catch e => return Result.err(e)) {
+FunctionSpot.nothing => {
+return Result.ok(FunctionVal.nothing);
+}
+FunctionSpot.memory(a, n, _) => {
+return self.load(a, n, ty2);
+}
+FunctionSpot.bits(a2, whole, first, width) => {
+let v: LirValue = self.b.load(whole, a2, function_known(whole, u64.MAX));
+let v2: LirValue = self.shift_right(v, first, false);
+var l: Leaf;
+match (self.unit.class(ty2).get() catch e2 => return Result.err(e2)) {
+Class.one(l2) => {
+l = l2;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a bit field is no number")));
+}
+}
+let v3: LirValue = self.resize(v2, l.ty, false);
+return Result.ok(FunctionVal.one(self.extend(v3, width, self.int_of(ty2).is_some_and(fn (x: Int) -> bool {
+return x.signed();
+}))));
+}
+}
+}
+
+pub fn write(&mut self, p: &MirPlace, v: FunctionVal) effects [alloc, trap] -> UnitAnswer[()] {
+match ((self.spot(p).get() catch e => return Result.err(e)), v) {
+(FunctionSpot.nothing, _) | (_, FunctionVal.nothing) => {
+return Result.ok(());
+}
+(FunctionSpot.memory(a, n, _), v2) => {
+return self.store(a, n, v2, p.ty(&*self.mir));
+}
+(FunctionSpot.bits(a2, whole, first, width), FunctionVal.one(v3)) => {
+let how: Access = function_access(whole, u64.MAX);
+let old: LirValue = self.b.load(whole, a2, how);
+let ones: u128 = low(width);
+let v4: LirValue = self.resize(v3, whole, false);
+let v5: LirValue = self.b.binary_with(Binary.and_, v4, i128.truncate(ones));
+let v6: LirValue = self.shift_left(v5, first);
+let rest: LirValue = self.b.binary_with(Binary.and_, old, i128.truncate(~(ones << first)));
+let v7: LirValue = self.b.binary(Binary.or_, rest, v6);
+self.b.store(v7, a2, how);
+return Result.ok(());
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a value does not fit its place")));
+}
+}
+}
+
+pub fn operand_ty(&self, o: &Operand) effects [alloc, trap] -> Ty {
+return match o {
+Operand.copy(p) | Operand.move(p) => p.ty(&*self.mir),
+Operand.const_(_, t) => *t,
+};
+}
+
+pub fn value(&mut self, o: &Operand) effects [alloc, trap] -> UnitAnswer[FunctionVal] {
+let value: (&Constant, Ty) = match o {
+Operand.copy(p) | Operand.move(p) => return self.read(p),
+Operand.const_(c, ty2) => (c, *ty2),
+};
+let (c2, ty3) = value;
+var value2: FunctionVal;
+match c2 {
+Constant.int(v) => {
+value2 = match (self.unit.class(ty3).get() catch e => return Result.err(e)) {
+Class.one(l) => FunctionVal.one(self.b.int(l.ty, *v)),
+_ => FunctionVal.nothing,
+};
+}
+Constant.float(v2) => {
+value2 = match (self.unit.class(ty3).get() catch e2 => return Result.err(e2)) {
+Class.one(l2) => FunctionVal.one(self.b.float(l2.ty, *v2)),
+_ => return Result.err(self.unit.failed(String.from("a float that is no number"))),
+};
+}
+Constant.str(s) => {
+value2 = self.text(s.as_bytes());
+}
+Constant.bytes(s2) => {
+value2 = self.text(s2.span());
+}
+Constant.fn_(i) => {
+let f: Func = (self.unit.function(i).get() catch e3 => return Result.err(e3));
+value2 = FunctionVal.one(self.b.func(f));
+}
+Constant.static_(d) => {
+let d2: DataId = (self.unit.static_data(*d).get() catch e4 => return Result.err(e4));
+value2 = FunctionVal.one(self.b.address(Address.from_data_id(d2)));
+}
+Constant.variant(v3) => {
+let held: Rc[LayoutLayout] = (self.unit.layout(ty3).get() catch e5 => return Result.err(e5));
+var tags: &Vec[u128];
+var l3: Leaf;
+match (&held.shape, (self.unit.class(ty3).get() catch e6 => return Result.err(e6))) {
+(LayoutShape.tagged(tags: tags2, ..), Class.one(l4)) => {
+tags = tags2;
+l3 = l4;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a variant of something that is more than a choice")));
+}
+}
+value2 = FunctionVal.one(self.b.int(l3.ty, tags[usize.from(*v3)]));
+}
+Constant.unknown => {
+return Result.err(self.unit.failed(String.from("a constant that is not known")));
+}
+}
+return Result.ok(value2);
+}
+
+pub fn text(&mut self, bytes2: Span[u8]) effects [alloc, trap] -> FunctionVal {
+let d: DataId = self.unit.string(bytes2);
+return FunctionVal.two(self.b.address(Address.from_data_id(d)), self.b.size(u64.from(bytes2.len())));
+}
+
+pub fn one(&mut self, o: &Operand) effects [alloc, trap] -> UnitAnswer[LirValue] {
+return match (self.value(o).get() catch e => return Result.err(e)) {
+FunctionVal.one(v) => Result.ok(v),
+_ => Result.err(self.unit.failed(String.from("a number was expected"))),
+};
+}
+
+pub fn two(&mut self, o: &Operand) effects [alloc, trap] -> UnitAnswer[(LirValue, LirValue)] {
+return match (self.value(o).get() catch e => return Result.err(e)) {
+FunctionVal.two(v, w) => Result.ok((v, w)),
+_ => Result.err(self.unit.failed(String.from("a pair was expected"))),
+};
+}
+
+pub fn thin(&mut self, o: &Operand) effects [alloc, trap] -> UnitAnswer[LirValue] {
+return match (self.value(o).get() catch e => return Result.err(e)) {
+FunctionVal.one(v) | FunctionVal.two(v, _) => Result.ok(v),
+_ => Result.err(self.unit.failed(String.from("a pointer was expected"))),
+};
+}
+
+pub fn assert_(&mut self, holds2: LirValue, what: String, pos: Pos) effects [alloc, trap] {
+let (bad, fine): (Block, Block) = (self.trap_block(what, pos), self.b.block());
+self.b.branch(holds2, LirTarget.from_block(fine), LirTarget.from_block(bad), Option.some(true));
+self.b.switch_to(fine);
+}
+
+pub fn refuse(&mut self, wrong2: LirValue, what: String, pos: Pos) effects [alloc, trap] {
+let (bad, fine): (Block, Block) = (self.trap_block(what, pos), self.b.block());
+self.b.branch(wrong2, LirTarget.from_block(bad), LirTarget.from_block(fine), Option.some(false));
+self.b.switch_to(fine);
+}
+
+pub fn trap_block(&mut self, what: String, pos: Pos) effects [alloc, trap] -> Block {
+var found: Option[&(Block, String, Pos)] = Option.none;
+label once loop {
+for x in self.traps.iter() {
+let t = &x;
+if (t.1.as_str() == what.as_str()) and (t.2 == pos) {
+found = Option.some(x);
+break once;
+}
+}
+break;
+}
+match found {
+Option.some(t2) => {
+return t2.0;
+}
+_ => {
+}
+}
+let b: Block = self.b.cold_block();
+self.traps.push((b, what, pos));
+return b;
+}
+
+pub fn write_traps(&mut self) effects [alloc, trap] -> UnitAnswer[()] {
+for (b, what, pos) in core.mem.replace(&mut self.traps, Vec[(Block, String, Pos)].new()) {
+self.b.switch_to(b);
+self.at(pos);
+let text2: FunctionVal = self.text(what.as_bytes());
+(self.report(text2, pos).get() catch e => return Result.err(e));
+}
+return Result.ok(());
+}
+
+pub fn report(&mut self, what: FunctionVal, pos: Pos) effects [alloc, trap] -> UnitAnswer[()] {
+let place2: String = describe(self.unit.layouts.cx, pos);
+let place3: FunctionVal = self.text(place2.as_bytes());
+let report2 = self.unit.module.target.hosted() ? "std.rt.report_trap" : "core.trap.report_trap";
+let f: Func = (self.unit.function(&self.unit.library(report2, Vec[Arg].new())).get() catch e => return Result.err(e));
+var a: LirValue;
+var b: LirValue;
+var c: LirValue;
+var d: LirValue;
+match (what, place3) {
+(FunctionVal.two(a2, b2), FunctionVal.two(c2, d2)) => {
+a = a2;
+b = b2;
+c = c2;
+d = d2;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a message is no text")));
+}
+}
+let _ = self.b.call(Callee.known(f), Vec[LirValue].from([a, b, c, d]), [].span());
+self.b.end(End.trap_);
+return Result.ok(());
+}
+
+pub fn stmt(&mut self, s: &MirStmtKind, pos: Pos) effects [alloc, trap] -> UnitAnswer[()] {
+match s {
+MirStmtKind.assign(to, r) => {
+return self.assign(to, r, pos);
+}
+MirStmtKind.overflowing(op: op2, a, b, value, overflow) => {
+var got: Result[Int, Failed];
+match self.int_of(self.operand_ty(a)) {
+Option.some(x) => {
+got = Result.ok(x);
+}
+Option.none => {
+got = Result.err(self.unit.failed(String.from("arithmetic on something that is not a number")));
+}
+}
+let i: Int = (got.get() catch e2 => return Result.err(e2));
+let (a2, b2): (LirValue, LirValue) = ((self.one(a).get() catch e3 => return Result.err(e3)), (self.one(b).get() catch e4 => return Result.err(e4)));
+let (v, o): (LirValue, LirValue) = (self.overflowing(*op2, a2, b2, i).get() catch e5 => return Result.err(e5));
+(self.write(value, FunctionVal.one(v)).get() catch e6 => return Result.err(e6));
+return self.write(overflow, FunctionVal.one(o));
+}
+MirStmtKind.assert_(c, t) => {
+let c2: LirValue = (self.one(c).get() catch e7 => return Result.err(e7));
+self.assert_(c2, t.text(), pos);
+return Result.ok(());
+}
+MirStmtKind.copy_memory(to: to2, from, count: count2, ty: ty2) => {
+let l: Rc[LayoutLayout] = (self.unit.layout(*ty2).get() catch e8 => return Result.err(e8));
+let (to3, from2, count3): (LirValue, LirValue, LirValue) = ((self.thin(to2).get() catch e9 => return Result.err(e9)), (self.thin(from).get() catch e10 => return Result.err(e10)), (self.one(count2).get() catch e11 => return Result.err(e11)));
+let bytes2: LirValue = self.b.binary_with(Binary.mul, count3, i128.from(l.size));
+let _ = self.b.push(Op.copy(to: to3, from: from2, bytes: bytes2, align: u32.truncate(l.align), overlap: true), [].span());
+return Result.ok(());
+}
+MirStmtKind.fill_memory(to: to4, byte, count: count4, ty: ty3) => {
+let l2: Rc[LayoutLayout] = (self.unit.layout(*ty3).get() catch e12 => return Result.err(e12));
+let (to5, byte2, count5): (LirValue, LirValue, LirValue) = ((self.thin(to4).get() catch e13 => return Result.err(e13)), (self.one(byte).get() catch e14 => return Result.err(e14)), (self.one(count4).get() catch e15 => return Result.err(e15)));
+let bytes3: LirValue = self.b.binary_with(Binary.mul, count5, i128.from(l2.size));
+let _ = self.b.push(Op.fill(to: to5, byte: byte2, bytes: bytes3, align: u32.truncate(l2.align)), [].span());
+return Result.ok(());
+}
+MirStmtKind.end(_) | MirStmtKind.open(_, _) | MirStmtKind.watch(_, _) => {
+return Result.ok(());
+}
+MirStmtKind.spin_hint => {
+let _ = self.b.push(Op.pause, [].span());
+return Result.ok(());
+}
+MirStmtKind.atomic_store(p, v2, order2) => {
+let (p2, v3): (LirValue, LirValue) = ((self.thin(p).get() catch e16 => return Result.err(e16)), (self.one(v2).get() catch e17 => return Result.err(e17)));
+let _ = self.b.push(Op.atomic_store(v3, Address.from_lir_value(p2), given_order(order2)), [].span());
+return Result.ok(());
+}
+MirStmtKind.volatile_store(p3, v4) => {
+let (p4, v5): (LirValue, LirValue) = ((self.thin(p3).get() catch e18 => return Result.err(e18)), (self.one(v4).get() catch e19 => return Result.err(e19)));
+let rest: Access = function_access(self.b.ty(v5), u64.MAX);
+let how: Access = Access(align: rest.align, volatile: true, constant: rest.constant, range: rest.range, written: rest.written);
+self.b.store(v5, Address.from_lir_value(p4), how);
+return Result.ok(());
+}
+MirStmtKind.asm_(a3) => {
+let (operands_, types_, places_): (Vec[AsmOperand], Vec[Type], Vec[u32]) = (Vec[AsmOperand].new(), Vec[Type].new(), Vec[u32].new());
+var operands: Vec[AsmOperand] = operands_;
+var types: Vec[Type] = types_;
+var places2: Vec[u32] = places_;
+for o2 in &a3.operands {
+let register: Register = match (&o2.register, &o2.input) {
+(HirRegister.class(c3), _) => Register.class(c3.clone()),
+(HirRegister.named(n), _) => Register.named(n.clone()),
+(HirRegister.symbol, Option.some(Operand.const_(Constant.fn_(i2), _))) => Register.symbol(Symbol.func((self.unit.function(i2).get() catch e20 => return Result.err(e20)))),
+(HirRegister.symbol, Option.some(Operand.const_(Constant.static_(d), _))) => Register.symbol(Symbol.data((self.unit.static_data(*d).get() catch e21 => return Result.err(e21)), 0)),
+(HirRegister.symbol, _) => return Result.err(self.unit.failed(String.from("assembly names something that is no function and no static"))),
+};
+match register {
+Register.symbol(_) => {
+operands.push(AsmOperand(register: register, input: Option.none, output: Option.none, late: false));
+continue;
+}
+_ => {
+}
+}
+var got2: Option[Result[LirValue, Failed]];
+match o2.input.as_ref() {
+Option.some(x2) => {
+got2 = Option.some(self.one(x2));
+}
+Option.none => {
+got2 = Option.none;
+}
+}
+let input: Option[LirValue] = (support.option_transpose(got2).get() catch e23 => return Result.err(e23));
+var output: Option[Type];
+match o2.output {
+Option.some(l3) => {
+var leaf: Leaf;
+match (self.unit.class(self.mir.locals[usize.from(l3)].ty).get() catch e24 => return Result.err(e24)) {
+Class.one(leaf2) => {
+leaf = leaf2;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a result of assembly that is no number")));
+}
+}
+types.push(leaf.ty);
+places2.push(l3);
+output = Option.some(leaf.ty);
+}
+Option.none => {
+output = Option.none;
+}
+}
+operands.push(AsmOperand(register: register, input: input, output: output, late: o2.late));
+}
+let block: Asm = Asm(template: String.format(f"{a3.template}"), operands: operands, options: a3.options);
+let results2: Vec[LirValue] = self.b.push(Op.asm_(Box[Asm].new(block)), types.span());
+for (l4, v6) in places2.into_iter().zip(results2.into_iter()) {
+(self.write(&MirPlace.of(l4), FunctionVal.one(v6)).get() catch e25 => return Result.err(e25));
+}
+return Result.ok(());
+}
+MirStmtKind.fence(order3, signal) => {
+let _ = self.b.push(Op.fence(given_order(order3), *signal), [].span());
+return Result.ok(());
+}
+}
+}
+
+pub fn assign(&mut self, to: &MirPlace, r: &Rvalue, pos: Pos) effects [alloc, trap] -> UnitAnswer[()] {
+let ty2: Ty = to.ty(&*self.mir);
+var v: FunctionVal;
+match r {
+Rvalue.use_(o) => {
+v = (self.value(o).get() catch e => return Result.err(e));
+}
+Rvalue.reborrow(p) => {
+v = (self.read(p).get() catch e2 => return Result.err(e2));
+}
+Rvalue.ref_(_, p2) | Rvalue.address(p2) => {
+v = match (self.address(p2).get() catch e3 => return Result.err(e3)) {
+(a, Option.some(extra)) => FunctionVal.two(a, extra),
+(a2, Option.none) => FunctionVal.one(a2),
+};
+}
+Rvalue.binary(op2, a3, b) => {
+v = (self.binary(*op2, a3, b, Option.none).get() catch e4 => return Result.err(e4));
+}
+Rvalue.checked(op3, a4, b2) => {
+v = (self.binary(*op3, a4, b2, Option.some(pos)).get() catch e5 => return Result.err(e5));
+}
+Rvalue.neg(a5) => {
+let (t, v2): (Ty, LirValue) = (self.operand_ty(a5), (self.one(a5).get() catch e6 => return Result.err(e6)));
+match self.int_of(t) {
+Option.some(i2) => {
+let v3: LirValue = self.b.unary(Unary.neg, v2);
+v = FunctionVal.one(self.wrap(v3, i2));
+}
+Option.none => {
+v = FunctionVal.one(self.b.unary(Unary.float_neg, v2));
+}
+}
+}
+Rvalue.checked_neg(a6) => {
+var got: Result[Int, Failed];
+match self.int_of(self.operand_ty(a6)) {
+Option.some(x) => {
+got = Result.ok(x);
+}
+Option.none => {
+got = Result.err(self.unit.failed(String.from("arithmetic on something that is not a number")));
+}
+}
+let i3: Int = (got.get() catch e8 => return Result.err(e8));
+let v4: LirValue = (self.one(a6).get() catch e9 => return Result.err(e9));
+let wrong2: LirValue = self.b.compare_with(Compare.equal, v4, i3.min());
+let of: Trap = Trap.negate_overflow;
+self.refuse(wrong2, of.text(), pos);
+v = FunctionVal.one(self.b.unary(Unary.neg, v4));
+}
+Rvalue.not_(a7) => {
+let v5: LirValue = (self.one(a7).get() catch e10 => return Result.err(e10));
+var value: LirValue;
+match &*self.kind(ty2) {
+TyKind.bool => {
+value = self.b.binary_with(Binary.xor, v5, 1);
+}
+_ => {
+var got2: Result[Int, Failed];
+match self.int_of(ty2) {
+Option.some(x2) => {
+got2 = Result.ok(x2);
+}
+Option.none => {
+got2 = Result.err(self.unit.failed(String.from("the bits of something that is not a number")));
+}
+}
+let i4: Int = (got2.get() catch e12 => return Result.err(e12));
+let v6: LirValue = self.b.unary(Unary.not_, v5);
+value = self.wrap(v6, i4);
+}
+}
+v = FunctionVal.one(value);
+}
+Rvalue.convert(how, a8) => {
+v = (self.convert(*how, a8, ty2).get() catch e13 => return Result.err(e13));
+}
+Rvalue.math(op4, a9) => {
+v = FunctionVal.one((self.math(*op4, a9, ty2).get() catch e14 => return Result.err(e14)));
+}
+Rvalue.new(variant2, parts2) => {
+return self.make(to, *variant2, parts2.span());
+}
+Rvalue.array(parts3) => {
+var a10: Address;
+var n: u64;
+match (self.spot(to).get() catch e15 => return Result.err(e15)) {
+FunctionSpot.memory(a11, n2, _) => {
+a10 = a11;
+n = n2;
+}
+_ => {
+return Result.ok(());
+}
+}
+var at2: u64 = 0;
+for p3 in parts3 {
+let t2: Ty = self.operand_ty(p3);
+let v7: FunctionVal = (self.value(p3).get() catch e16 => return Result.err(e16));
+(self.store(a10.plus(i32.truncate(at2)), after(n, at2), v7, t2).get() catch e17 => return Result.err(e17));
+at2 += (self.unit.layout(t2).get() catch e18 => return Result.err(e18)).size;
+}
+return Result.ok(());
+}
+Rvalue.repeat(x3, count2) => {
+var holds2: bool = x3 is Operand.const_(Constant.int(0), _);
+if not holds2 {
+var fits2: bool = false;
+match x3 {
+Operand.const_(Constant.float(f), _) => {
+fits2 = (*f).to_bits() == 0;
+}
+_ => {
+}
+}
+holds2 = fits2;
+}
+let zero2: bool = holds2;
+let t3: Ty = self.operand_ty(x3);
+let v8: Option[FunctionVal] = (zero2 and (self.is_long(t3, *count2).get() catch e21 => return Result.err(e21))) ? Option.none : Option.some((self.value(x3).get() catch e22 => return Result.err(e22)));
+return self.repeat(to, v8, t3, *count2);
+}
+Rvalue.constants(i5, count3) => {
+let held: Rc[TyKind] = self.kind(ty2);
+var t4: &Ty;
+match &*held {
+TyKind.array(t5, _) => {
+t4 = t5;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("an array of constants that is none")));
+}
+}
+let d: DataId = (self.unit.constant(i5, *t4).get() catch e23 => return Result.err(e23));
+let data2 = &self.unit.module.data[d.index()];
+let zero3: bool = data2.addresses.is_empty() and data2.bytes.iter().all(fn (b3: &u8) -> bool {
+return (*b3) == 0;
+});
+let v9: Option[FunctionVal] = (zero3 and (self.is_long(*t4, *count3).get() catch e26 => return Result.err(e26))) ? Option.none : Option.some((self.stored(d, *t4).get() catch e27 => return Result.err(e27)));
+return self.repeat(to, v9, *t4, *count3);
+}
+Rvalue.variant(p4) => {
+v = FunctionVal.one((self.variant(p4).get() catch e28 => return Result.err(e28)));
+}
+Rvalue.view(p5, n3) => {
+v = FunctionVal.two((self.thin(p5).get() catch e29 => return Result.err(e29)), (self.one(n3).get() catch e30 => return Result.err(e30)));
+}
+Rvalue.view_ptr(v10) => {
+v = FunctionVal.one((self.two(v10).get() catch e31 => return Result.err(e31)).0);
+}
+Rvalue.view_len(v11) => {
+v = FunctionVal.one((self.two(v11).get() catch e32 => return Result.err(e32)).1);
+}
+Rvalue.dyn_(p6, r2) => {
+let object: Ty = (self.behind(ty2).get() catch e33 => return Result.err(e33));
+let me: Ty = self.unit.layouts.cx.types.plain(r2.self_ty());
+let table2: DataId = (self.unit.table(me, object).get() catch e34 => return Result.err(e34));
+v = FunctionVal.two((self.thin(p6).get() catch e35 => return Result.err(e35)), self.b.address(Address.from_data_id(table2)));
+}
+Rvalue.callable(p7, what) => {
+let f2: Func = (self.unit.function(&Instance.call(*what)).get() catch e36 => return Result.err(e36));
+v = FunctionVal.two((self.thin(p7).get() catch e37 => return Result.err(e37)), self.b.func(f2));
+}
+Rvalue.size_of(p8) | Rvalue.align_of(p8) => {
+let align: bool = r is Rvalue.align_of(_);
+let behind: Ty = (self.behind(self.operand_ty(p8)).get() catch e38 => return Result.err(e38));
+var value2: LirValue;
+if is_object(self.unit.layouts.cx, behind) {
+let table3: LirValue = (self.two(p8).get() catch e39 => return Result.err(e39)).1;
+value2 = self.b.load(Type.i64, Address.from_lir_value(table3).plus(align ? 16 : 8), FIXED);
+} else {
+let l: Rc[LayoutLayout] = (self.unit.layout(behind).get() catch e40 => return Result.err(e40));
+value2 = self.b.size(align ? l.align : l.size);
+}
+v = FunctionVal.one(value2);
+}
+Rvalue.has_feature(x4) => {
+let (f3, number2): (Instance, LirValue) = (self.unit.library("core.arch.detected", Vec[Arg].new()), self.b.int(Type.i32, u128.from(x4.number())));
+let f4: Func = (self.unit.function(&f3).get() catch e41 => return Result.err(e41));
+v = FunctionVal.one(self.b.call(Callee.known(f4), Vec[LirValue].from([number2]), TABLE_LOWER_1.span())[0]);
+}
+Rvalue.offset(p9, n4) => {
+let size2: u64 = (self.unit.layout((self.behind(self.operand_ty(p9)).get() catch e42 => return Result.err(e42))).get() catch e43 => return Result.err(e43)).size;
+let (p10, n5): (LirValue, LirValue) = ((self.thin(p9).get() catch e44 => return Result.err(e44)), (self.one(n4).get() catch e45 => return Result.err(e45)));
+v = FunctionVal.one(self.b.offset(p10, n5, size2));
+}
+Rvalue.atomic_load(p11, order2) => {
+let p12: LirValue = (self.thin(p11).get() catch e46 => return Result.err(e46));
+v = match (self.unit.class(ty2).get() catch e47 => return Result.err(e47)) {
+Class.one(l2) => FunctionVal.one(self.b.push(Op.atomic_load(l2.ty, Address.from_lir_value(p12), given_order(order2)), [l2.ty].span())[0]),
+Class.empty => FunctionVal.nothing,
+_ => return Result.err(self.unit.failed(String.from("an atomic value is a number or a pointer"))),
+};
+}
+Rvalue.volatile_load(p13) => {
+let p14: LirValue = (self.thin(p13).get() catch e48 => return Result.err(e48));
+var l3: Leaf;
+match (self.unit.class(ty2).get() catch e49 => return Result.err(e49)) {
+Class.one(l4) => {
+l3 = l4;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a volatile value is a number")));
+}
+}
+let rest: Access = function_access(l3.ty, u64.MAX);
+v = FunctionVal.one(self.b.load(l3.ty, Address.from_lir_value(p14), Access(align: rest.align, volatile: true, constant: rest.constant, range: rest.range, written: rest.written)));
+}
+Rvalue.atomic(op5, p15, v12, order3) => {
+var got3: Result[Int, Failed];
+match self.int_of(ty2) {
+Option.some(x5) => {
+got3 = Result.ok(x5);
+}
+Option.none => {
+got3 = Result.err(self.unit.failed(String.from("an atomic operation on something that is not a number")));
+}
+}
+let i6: Int = (got3.get() catch e51 => return Result.err(e51));
+let (p16, v13): (LirValue, LirValue) = ((self.thin(p15).get() catch e52 => return Result.err(e52)), (self.one(v12).get() catch e53 => return Result.err(e53)));
+v = FunctionVal.one(self.update(*op5, p16, v13, i6, given_order(order3)));
+}
+Rvalue.atomic_exchange_if(list2) => {
+let list3 = &*(*list2);
+let p17 = &list3[0];
+let a12 = &list3[1];
+let b4 = &list3[2];
+let success = &list3[3];
+let failure = &list3[4];
+let (p18, a13, b5): (LirValue, LirValue, LirValue) = ((self.thin(p17).get() catch e54 => return Result.err(e54)), (self.one(a12).get() catch e55 => return Result.err(e55)), (self.one(b4).get() catch e56 => return Result.err(e56)));
+let t6: Type = self.b.ty(a13);
+v = FunctionVal.one(self.b.push(Op.atomic_exchange(Address.from_lir_value(p18), a13, b5, given_order(success), given_order(failure)), [t6].span())[0]);
+}
+}
+return self.write(to, v);
+}
+
+pub fn update(&mut self, op2: AtomicOp, p: LirValue, v: LirValue, i: Int, order2: Order) effects [alloc, trap] -> LirValue {
+let t: Type = self.b.ty(v);
+let how: Update = match op2 {
+AtomicOp.swap => Update.swap,
+AtomicOp.add => Update.add,
+AtomicOp.sub => Update.sub,
+AtomicOp.and_ => Update.and_,
+AtomicOp.or_ => Update.or_,
+AtomicOp.xor => Update.xor,
+AtomicOp.min => i.signed() ? Update.min_signed : Update.min_unsigned,
+AtomicOp.max => i.signed() ? Update.max_signed : Update.max_unsigned,
+};
+let leaves_range: bool = (op2 is AtomicOp.add | AtomicOp.sub) and (i.bits() < t.bits());
+if not leaves_range {
+return self.b.push(Op.atomic_update(how, Address.from_lir_value(p), v, order2), [t].span())[0];
+}
+let (again, done): (Block, Block) = (self.b.block(), self.b.block());
+let old: LirValue = self.b.param(again, t);
+let first: LirValue = self.b.push(Op.atomic_load(t, Address.from_lir_value(p), Order.relaxed), [t].span())[0];
+self.b.jump(LirTarget(block: again, args: Vec[LirValue].from([first])));
+self.b.switch_to(again);
+let new: LirValue = self.b.binary((op2 == AtomicOp.add) ? Binary.add : Binary.sub, old, v);
+let new2: LirValue = self.wrap(new, i);
+let seen2: LirValue = self.b.push(Op.atomic_exchange(Address.from_lir_value(p), old, new2, order2, Order.relaxed), [t].span())[0];
+let same: LirValue = self.b.compare(Compare.equal, seen2, old);
+self.b.branch(same, LirTarget.from_block(done), LirTarget(block: again, args: Vec[LirValue].from([seen2])), Option.some(true));
+self.b.switch_to(done);
+return old;
+}
+
+pub fn make(&mut self, to: &MirPlace, variant2: u32, parts2: Span[(u32, Operand)]) effects [alloc, trap] -> UnitAnswer[()] {
+let layout: Rc[LayoutLayout] = (self.unit.layout(to.ty(&*self.mir)).get() catch e => return Result.err(e));
+var a: Address;
+var n: u64;
+match (self.spot(to).get() catch e2 => return Result.err(e2)) {
+FunctionSpot.memory(a2, n2, _) => {
+a = a2;
+n = n2;
+}
+_ => {
+return Result.ok(());
+}
+}
+var value: (&Vec[u64], Option[(u64, u128)], Option[u64]);
+match &layout.shape {
+LayoutShape.parts(x) => {
+value = (x, Option.none, Option.none);
+}
+LayoutShape.tagged(tag, tags, variants) => {
+value = (&variants[usize.from(variant2)], Option.some((*tag, tags[usize.from(variant2)])), Option.none);
+}
+LayoutShape.nullable(payload, parts: parts3, pointer) => {
+value = (parts3, Option.none, ((*payload) != variant2) ? Option.some(*pointer) : Option.none);
+}
+LayoutShape.bits(places2) => {
+let whole: Type = (Type.int(layout.size) orelse trap("the size of an integer"));
+var v: LirValue = self.zero(whole);
+for (i, p) in parts2 {
+let (first, width) = places2[usize.from(*i)];
+let x2: LirValue = (self.one(p).get() catch e3 => return Result.err(e3));
+let x3: LirValue = self.resize(x2, whole, false);
+let x4: LirValue = self.b.binary_with(Binary.and_, x3, i128.truncate(low(width)));
+let x5: LirValue = self.shift_left(x4, first);
+v = self.b.binary(Binary.or_, v, x5);
+}
+self.b.store(v, a, function_access(whole, n));
+return Result.ok(());
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a value made of parts that has none")));
+}
+}
+let (offsets, tag2, null) = value;
+for (i2, p2) in parts2 {
+let v2: FunctionVal = (self.value(p2).get() catch e4 => return Result.err(e4));
+let o: u64 = offsets[usize.from(*i2)];
+(self.store(a.plus(i32.truncate(o)), after(n, o), v2, self.operand_ty(p2)).get() catch e5 => return Result.err(e5));
+}
+match tag2 {
+Option.some((size2, tag3)) => {
+let t: Type = (Type.int(size2) orelse trap("the size of an integer"));
+let v3: LirValue = self.b.int(t, tag3);
+self.b.store(v3, a, function_access(t, n));
+}
+_ => {
+}
+}
+match null {
+Option.some(pointer2) => {
+let v4: LirValue = self.zero(PTR);
+self.b.store(v4, a.plus(i32.truncate(pointer2)), function_access(PTR, after(n, pointer2)));
+}
+_ => {
+}
+}
+return Result.ok(());
+}
+
+pub fn stored(&mut self, d: DataId, t: Ty) effects [alloc, trap] -> UnitAnswer[FunctionVal] {
+let align: u64 = (self.unit.layout(t).get() catch e => return Result.err(e)).align;
+return match (self.unit.class(t).get() catch e2 => return Result.err(e2)) {
+Class.memory(_, _) => Result.ok(FunctionVal.memory(Address.from_data_id(d), align)),
+_ => self.load(Address.from_data_id(d), align, t),
+};
+}
+
+pub fn is_long(&self, t: Ty, count2: u64) effects [alloc, trap] -> UnitAnswer[bool] {
+return Result.ok(((self.unit.layout(t).get() catch e => return Result.err(e)).size * count2) > 64);
+}
+
+pub fn repeat(&mut self, to: &MirPlace, v: Option[FunctionVal], t: Ty, count2: u64) effects [alloc, trap] -> UnitAnswer[()] {
+let size2: u64 = (self.unit.layout(t).get() catch e => return Result.err(e)).size;
+var a: Address;
+var n: u64;
+match (self.spot(to).get() catch e2 => return Result.err(e2)) {
+FunctionSpot.memory(a2, n2, _) => {
+a = a2;
+n = n2;
+}
+_ => {
+return Result.ok(());
+}
+}
+let v2: FunctionVal = v orelse {
+let (to2, byte, bytes2): (LirValue, LirValue, LirValue) = (self.b.address(a), self.b.int(Type.i8, 0), self.b.size(size2 * count2));
+let _ = self.b.push(Op.fill(to: to2, byte: byte, bytes: bytes2, align: u32.truncate(n)), [].span());
+return Result.ok(());
+};
+if count2 <= 16 {
+for i in 0_u64..count2 {
+(self.store(a.plus(i32.truncate(i * size2)), after(n, i * size2), v2, t).get() catch e3 => return Result.err(e3));
+}
+return Result.ok(());
+}
+let (body, done): (Block, Block) = (self.b.block(), self.b.block());
+let next: LirValue = self.b.param(body, Type.i64);
+let start2: LirValue = self.b.address(a);
+let first: LirValue = self.b.size(0);
+self.b.jump(LirTarget(block: body, args: Vec[LirValue].from([first])));
+self.b.switch_to(body);
+let at2: LirValue = self.b.offset(start2, next, size2);
+(self.store(Address.from_lir_value(at2), after(n, size2), v2, t).get() catch e4 => return Result.err(e4));
+let next2: LirValue = self.b.binary_with(Binary.add, next, 1);
+let more: LirValue = self.b.compare_with(Compare.less_unsigned, next2, i128.from(count2));
+self.b.branch(more, LirTarget(block: body, args: Vec[LirValue].from([next2])), LirTarget.from_block(done), Option.none);
+self.b.switch_to(done);
+return Result.ok(());
+}
+
+pub fn variant(&mut self, p: &MirPlace) effects [alloc, trap] -> UnitAnswer[LirValue] {
+let layout: Rc[LayoutLayout] = (self.unit.layout(p.ty(&*self.mir)).get() catch e => return Result.err(e));
+let spot: FunctionSpot = (self.spot(p).get() catch e2 => return Result.err(e2));
+var a: Address;
+var n: u64;
+match spot {
+FunctionSpot.memory(a2, n2, _) => {
+a = a2;
+n = n2;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("an enum is nowhere")));
+}
+}
+match &layout.shape {
+LayoutShape.tagged(tag, tags, ..) => {
+let t: Type = (Type.int(*tag) orelse trap("the size of an integer"));
+let range: Option[(u128, u128)] = support.option_zip(tags.iter().min().copied(), tags.iter().max().copied());
+let rest: Access = function_known(t, n);
+let v: LirValue = self.b.load(t, a, Access(align: rest.align, volatile: rest.volatile, constant: rest.constant, range: range, written: rest.written));
+if tags.iter().enumerate().all(fn (p0: (usize, &u128)) -> bool {
+let (i, t2) = p0;
+return u128.from(i) == (*t2);
+}) {
+return Result.ok(self.resize(v, Type.i32, false));
+}
+var out: LirValue = self.b.int(Type.i32, 0);
+for (i2, tag2) in tags.iter().enumerate() {
+let same: LirValue = self.b.compare_with(Compare.equal, v, i128.truncate(*tag2));
+let i3: LirValue = self.b.int(Type.i32, u128.from(i2));
+out = self.b.select(same, i3, out);
+}
+return Result.ok(out);
+}
+LayoutShape.nullable(payload, pointer, ..) => {
+let v2: LirValue = self.b.load(PTR, a.plus(i32.truncate(*pointer)), function_known(PTR, after(n, *pointer)));
+let v3: LirValue = self.b.compare_with(((*payload) == 1) ? Compare.not_equal : Compare.equal, v2, 0);
+return Result.ok(self.b.convert(Convert.extend_unsigned, v3, Type.i32));
+}
+_ => {
+return Result.err(self.unit.failed(String.from("the variant of something that is not an enum")));
+}
+}
+}
+
+pub fn term(&mut self, t: &Term, pos: Pos) effects [alloc, trap] -> UnitAnswer[()] {
+match t {
+Term.goto(b) => {
+self.b.jump(LirTarget.from_block(self.blocks[usize.from(*b)]));
+}
+Term.switch(o, cases2, other) => {
+let v: LirValue = (self.one(o).get() catch e => return Result.err(e));
+let other2: Block = self.blocks[usize.from(*other)];
+match (cases2.span(), self.b.ty(v)) {
+(list2, Type.i8) if list2.len() == 1 and list2[0] is (0, _) => {
+let no = match &list2[0] {
+(0, no_in) => no_in,
+_ => trap("it was asked before"),
+};
+self.b.branch(v, LirTarget.from_block(other2), LirTarget.from_block(self.blocks[usize.from(*no)]), Option.none);
+}
+(_, t2) => {
+let ones: u128 = low(t2.bits());
+let blocks = &self.blocks;
+let cases3: Vec[(u128, LirTarget)] = cases2.iter().map(fn [blocks, ones] (p0: &(u128, u32)) -> (u128, LirTarget) {
+let (c, to) = p0;
+return ((*c) & ones, LirTarget.from_block(blocks[usize.from(*to)]));
+}).collect[Vec[(u128, LirTarget)]]();
+self.b.end(End.switch(v, cases3, LirTarget.from_block(other2)));
+}
+}
+}
+Term.return_ => {
+(self.give_back(false).get() catch e2 => return Result.err(e2));
+}
+Term.fail_ => {
+(self.give_back(true).get() catch e3 => return Result.err(e3));
+}
+Term.unreachable => {
+self.b.end(End.unreachable);
+}
+Term.trap_(t3) => {
+var what: FunctionVal;
+match t3 {
+Trap.message(o2) => {
+let (a, b2): (LirValue, LirValue) = (self.two(o2).get() catch e4 => return Result.err(e4));
+what = FunctionVal.two(a, b2);
+}
+t4 => {
+what = self.text(t4.text().as_bytes());
+}
+}
+(self.report(what, pos).get() catch e5 => return Result.err(e5));
+}
+Term.drop(p, next) => {
+let (a2, extra): (LirValue, Option[LirValue]) = (self.address(p).get() catch e6 => return Result.err(e6));
+let next2: Block = self.blocks[usize.from(*next)];
+var callee: Callee;
+match extra {
+Option.some(table2) => {
+let f: LirValue = self.b.load(PTR, Address.from_lir_value(table2), FIXED);
+let some2: Block = self.b.block();
+let is_: LirValue = self.b.compare_with(Compare.not_equal, f, 0);
+self.b.branch(is_, LirTarget.from_block(some2), LirTarget.from_block(next2), Option.none);
+self.b.switch_to(some2);
+let field: Vec[Param] = Vec[Param].from([Param.new(PTR)]);
+let rest: Signature = Signature.own();
+callee = Callee.pointer(f, Box[Signature].new(Signature(c: rest.c, params: field, named: rest.named, results: rest.results, may: rest.may)));
+}
+Option.none => {
+callee = Callee.known((self.unit.function(&Instance.drop(p.ty(&*self.mir))).get() catch e7 => return Result.err(e7)));
+}
+}
+let _ = self.b.call(callee, Vec[LirValue].from([a2]), [].span());
+self.b.jump(LirTarget.from_block(next2));
+}
+Term.call(c2) => {
+(self.call(&**c2).get() catch e8 => return Result.err(e8));
+}
+}
+return Result.ok(());
+}
+
+pub fn give_back(&mut self, failed: bool) effects [alloc, trap] -> UnitAnswer[()] {
+let ret: Ty = self.mir.locals[0].ty;
+match &self.plan {
+Option.some(CPlan(result: CWay.pieces(pieces2), ..)) => {
+let pieces3: Vec[(Type, u64)] = pieces2.clone();
+var a: Address;
+var n: u64;
+match (self.spot(&MirPlace.of(0)).get() catch e => return Result.err(e)) {
+FunctionSpot.memory(a2, n2, _) => {
+a = a2;
+n = n2;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a result that is nowhere")));
+}
+}
+let out: Vec[LirValue] = self.pieces(a, n.max(8), pieces3.span());
+self.b.end(End.return_(out));
+return Result.ok(());
+}
+_ => {
+}
+}
+let class2: Class = (self.unit.class(ret).get() catch e2 => return Result.err(e2));
+var out2: Vec[LirValue] = Vec[LirValue].new();
+if self.mir.error.is_some() {
+out2.push(self.b.int(Type.i8, (failed ? 1 : 0)));
+}
+if failed {
+match (self.mir.error, self.error) {
+(Option.some(e3), Option.some(at2)) => {
+let ty2: Ty = self.mir.locals[usize.from(e3)].ty;
+let v: FunctionVal = (self.read(&MirPlace.of(e3)).get() catch e4 => return Result.err(e4));
+(self.store(Address.from_lir_value(at2), (self.unit.layout(ty2).get() catch e5 => return Result.err(e5)).align, v, ty2).get() catch e6 => return Result.err(e6));
+}
+_ => {
+}
+}
+if self.result.is_none() {
+out2.extend(class2.leaves().map(fn [&mut self] (l: Leaf) -> LirValue {
+return self.zero(l.ty);
+}).collect[Vec[LirValue]]());
+}
+} else {
+match ((self.read(&MirPlace.of(0)).get() catch e7 => return Result.err(e7)), self.result) {
+(FunctionVal.memory(_, _) | FunctionVal.nothing, _) => {
+
+}
+(v2, Option.some(at3)) => {
+(self.store(Address.from_lir_value(at3), (self.unit.layout(ret).get() catch e8 => return Result.err(e8)).align, v2, ret).get() catch e9 => return Result.err(e9));
+}
+(FunctionVal.one(v3), Option.none) => {
+out2.push(v3);
+}
+(FunctionVal.two(v4, w), Option.none) => {
+out2.extend([v4, w]);
+}
+}
+}
+self.b.end(End.return_(out2));
+return Result.ok(());
+}
+
+pub fn lend(&mut self, o: &Operand, dest: &MirPlace) effects [alloc, trap] -> UnitAnswer[LirValue] {
+let ty2: Ty = self.operand_ty(o);
+let l: Rc[LayoutLayout] = (self.unit.layout(ty2).get() catch e => return Result.err(e));
+match o {
+Operand.move(p) => {
+if p.local != dest.local {
+if p.steps.iter().all(fn (s: &(Proj, Ty)) -> bool {
+return s.0 is Proj.field(_) | Proj.variant(_);
+}) {
+match (self.spot(p).get() catch e2 => return Result.err(e2)) {
+FunctionSpot.memory(a, n, _) => {
+if n >= l.align {
+return Result.ok(self.b.address(a));
+}
+}
+_ => {
+}
+}
+}
+}
+}
+_ => {
+}
+}
+let v: FunctionVal = (self.value(o).get() catch e3 => return Result.err(e3));
+let s2: Slot = self.b.slot(l.size, l.align);
+(self.store(Address.from_slot(s2), l.align, v, ty2).get() catch e4 => return Result.err(e4));
+return Result.ok(self.b.address(Address.from_slot(s2)));
+}
+
+pub fn pieces(&mut self, a: Address, align: u64, pieces2: Span[(Type, u64)]) effects [alloc, trap] -> Vec[LirValue] {
+var list2: Vec[LirValue] = Vec.new();
+for x in pieces2.iter() {
+let (ty2, at2) = x;
+list2.push(self.b.load(*ty2, a.plus(i32.truncate(*at2)), function_access(*ty2, after(align, *at2))));
+}
+return list2;
+}
+
+pub fn bytes_of(&mut self, o: &Operand, bytes2: u64, align: u64) effects [alloc, trap] -> UnitAnswer[(Address, u64)] {
+let ty2: Ty = self.operand_ty(o);
+let l: Rc[LayoutLayout] = (self.unit.layout(ty2).get() catch e => return Result.err(e));
+let v: FunctionVal = (self.value(o).get() catch e2 => return Result.err(e2));
+match v {
+FunctionVal.memory(a, n) => {
+if n >= align {
+if l.size >= bytes2 {
+return Result.ok((a, n));
+}
+}
+}
+_ => {
+}
+}
+let align2: u64 = align.max(l.align);
+let s: Slot = self.b.slot(bytes2.max(l.size), align2);
+(self.store(Address.from_slot(s), align2, v, ty2).get() catch e3 => return Result.err(e3));
+return Result.ok((Address.from_slot(s), align2));
+}
+
+pub fn call_c(&mut self, c: &Call, sig: &FnTy) effects [alloc, trap] -> UnitAnswer[()] {
+var sig2: FnTy = sig.clone();
+sig2.params.extend(c.args.iter().skip(sig2.params.len()).map(fn [&self] (a: &Operand) -> Ty {
+return self.operand_ty(a);
+}).collect[Vec[Ty]]());
+var plan2: CPlan = (self.unit.plan(&sig2).get() catch e => return Result.err(e));
+var callee: Callee;
+match &c.callee {
+MirCallee.direct(i) => {
+callee = Callee.known((self.unit.function(i).get() catch e2 => return Result.err(e2)));
+}
+MirCallee.foreign(d) => {
+let declared2: Signature = (self.unit.declaration(*d).get() catch e3 => return Result.err(e3));
+plan2.signature.named = declared2.named;
+let (f, fits2) = self.unit.foreign(self.unit.foreign_name(*d).as_str(), &declared2);
+callee = (fits2 and declared2.named.is_none()) ? Callee.known(f) : Callee.pointer(self.b.func(f), Box[Signature].new(plan2.signature.clone()));
+}
+MirCallee.pointer(p, _) => {
+callee = Callee.pointer((self.one(p).get() catch e4 => return Result.err(e4)), Box[Signature].new(plan2.signature.clone()));
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a call of C that is no call of a function")));
+}
+}
+var args: Vec[LirValue] = Vec[LirValue].new();
+if plan2.result == CWay.address {
+args.push((self.address(&c.dest).get() catch e5 => return Result.err(e5)).0);
+}
+label loop_ for (a2, (fill2, way)) in c.args.iter().zip(plan2.params.iter()) {
+for _ in 0_usize..(*fill2) {
+let p2 = &plan2.signature.params[args.len()];
+var nothing: LirValue;
+if p2.facts.passing == Passing.copy {
+let s: Slot = self.b.slot(8, 8);
+let zero2: LirValue = self.b.int(Type.i64, 0);
+self.b.store(zero2, Address.from_slot(s), Access.aligned(8));
+nothing = self.b.address(Address.from_slot(s));
+} else {
+nothing = self.zero(p2.ty);
+}
+args.push(nothing);
+}
+match way {
+CWay.nothing => {
+support.drop_it((self.value(a2).get() catch e6 => return Result.err(e6)));
+}
+CWay.scalar => {
+match (self.value(a2).get() catch e7 => return Result.err(e7)) {
+FunctionVal.one(v) => {
+args.push(v);
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a number for C that is none")));
+}
+}
+}
+CWay.pieces(pieces2) => {
+let ty2: Ty = self.operand_ty(a2);
+let leaves2: Vec[Leaf] = (self.unit.class(ty2).get() catch e8 => return Result.err(e8)).leaves().collect[Vec[Leaf]]();
+if (leaves2.len() == pieces2.len()) and leaves2.iter().zip(pieces2.iter()).all(fn (p0: (&Leaf, &(Type, u64))) -> bool {
+let (l, p3) = p0;
+return (l.ty, u64.from(l.at)) == (*p3);
+}) {
+match (self.value(a2).get() catch e9 => return Result.err(e9)) {
+FunctionVal.one(v2) => {
+args.push(v2);
+}
+FunctionVal.two(v3, w) => {
+args.extend([v3, w]);
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a small value for C that is in memory")));
+}
+}
+continue loop_;
+}
+let end2: u64 = pieces2.iter().map(fn (p4: &(Type, u64)) -> u64 {
+return p4.1 + u64.from(p4.0.size());
+}).max() orelse 0;
+let (at2, n): (Address, u64) = (self.bytes_of(a2, end2, 1).get() catch e10 => return Result.err(e10));
+args.extend(self.pieces(at2, n, pieces2.span()));
+}
+CWay.copy(size: size2, align) => {
+let (at3, _): (Address, u64) = (self.bytes_of(a2, *size2, *align).get() catch e11 => return Result.err(e11));
+args.push(self.b.address(at3));
+}
+CWay.address => {
+let v4: LirValue = (self.lend(a2, &c.dest).get() catch e12 => return Result.err(e12));
+args.push(v4);
+}
+}
+}
+let types: Vec[Type] = plan2.signature.results.iter().map(fn (r: &Param) -> Type {
+return r.ty;
+}).collect[Vec[Type]]();
+let results2: Vec[LirValue] = self.b.call(callee, args, types.span());
+let ty3: Ty = c.dest.ty(&*self.mir);
+match &plan2.result {
+CWay.scalar => {
+(self.write(&c.dest, FunctionVal.one(results2[0])).get() catch e13 => return Result.err(e13));
+}
+CWay.pieces(pieces3) => {
+let l2: Rc[LayoutLayout] = (self.unit.layout(ty3).get() catch e14 => return Result.err(e14));
+let align2: u64 = l2.align.max(8);
+let s2: Slot = self.b.slot(l2.size.next_multiple_of(8), align2);
+for (v5, (ty4, at4)) in results2.iter().zip(pieces3.iter()) {
+self.b.store(*v5, Address.from_slot(s2).plus(i32.truncate(*at4)), function_access(*ty4, after(align2, *at4)));
+}
+let v6: FunctionVal = (self.load(Address.from_slot(s2), align2, ty3).get() catch e15 => return Result.err(e15));
+(self.write(&c.dest, v6).get() catch e16 => return Result.err(e16));
+}
+_ => {
+
+}
+}
+return self.go_on(c);
+}
+
+pub fn call(&mut self, c: &Call) effects [alloc, trap] -> UnitAnswer[()] {
+let ty2: Ty = c.dest.ty(&*self.mir);
+let class2: Class = (self.unit.class(ty2).get() catch e => return Result.err(e));
+var foreign2: Option[FnTy];
+match &c.callee {
+MirCallee.foreign(d) => {
+foreign2 = Option.some(self.unit.layouts.cx.sig(*d).ty.clone());
+}
+MirCallee.pointer(_, s) if s.c => {
+foreign2 = Option.some((*(*s)).clone());
+}
+MirCallee.direct(i) => {
+foreign2 = match i {
+Instance.fn_(d2, _) if self.unit.is_c(i) => Option.some(self.unit.layouts.cx.sig(*d2).ty.clone()),
+_ => Option.none,
+};
+}
+_ => {
+foreign2 = Option.none;
+}
+}
+match foreign2 {
+Option.some(sig) => {
+return self.call_c(c, &sig);
+}
+_ => {
+}
+}
+match &c.callee {
+MirCallee.direct(i2) if i2 is Instance.value(_, _) => {
+let d3: DataId = (self.unit.constant(i2, ty2).get() catch e2 => return Result.err(e2));
+let v: FunctionVal = (self.stored(d3, ty2).get() catch e3 => return Result.err(e3));
+(self.write(&c.dest, v).get() catch e4 => return Result.err(e4));
+return self.go_on(c);
+}
+_ => {
+}
+}
+var args: Vec[LirValue] = Vec[LirValue].new();
+var own: Option[(Slot, u64)] = Option.none;
+if by_address(class2, c.fail_.is_some()) {
+var value: LirValue;
+match class2 {
+Class.memory(_, _) => {
+value = (self.address(&c.dest).get() catch e5 => return Result.err(e5)).0;
+}
+_ => {
+let l: Rc[LayoutLayout] = (self.unit.layout(ty2).get() catch e6 => return Result.err(e6));
+let s2: Slot = self.b.slot(l.size, l.align);
+own = Option.some((s2, l.align));
+value = self.b.address(Address.from_slot(s2));
+}
+}
+args.push(value);
+}
+match &c.fail_ {
+Option.some((p, _)) => {
+if (self.unit.class(p.ty(&*self.mir)).get() catch e7 => return Result.err(e7)) != Class.empty {
+args.push((self.address(p).get() catch e8 => return Result.err(e8)).0);
+}
+}
+_ => {
+}
+}
+let mir = &self.mir;
+let error2: Option[Ty] = c.fail_.as_ref().map(fn [mir] (f: &(MirPlace, u32)) -> Ty {
+return f.0.ty(&**mir);
+});
+var skip: usize = 0;
+let object = fn (unit: &Unit) -> Ty {
+return unit.layouts.cx.types.mk(TyKind.ptr_mut(unit.layouts.cx.types.unit()));
+};
+var callee: Callee;
+match &c.callee {
+MirCallee.direct(i3) => {
+callee = Callee.known((self.unit.function(i3).get() catch e9 => return Result.err(e9)));
+}
+MirCallee.virtual(slot2, sig2) => {
+let (data2, table2): (LirValue, LirValue) = (self.two(&c.args[0]).get() catch e10 => return Result.err(e10));
+args.push(data2);
+skip = 1;
+var params2: Vec[Ty] = sig2.params.clone();
+params2[0] = object(&*self.unit);
+let s3: Signature = (self.unit.signature(params2.span(), sig2.ret, error2).get() catch e11 => return Result.err(e11));
+let f2: LirValue = self.b.load(PTR, Address.from_lir_value(table2).plus(24 + (8 * i32.truncate(*slot2))), FIXED);
+callee = Callee.pointer(f2, Box[Signature].new(s3));
+}
+MirCallee.pointer(p2, sig3) => {
+let f3: LirValue = (self.one(p2).get() catch e12 => return Result.err(e12));
+let s4: Signature = (self.unit.signature(sig3.params.span(), sig3.ret, error2).get() catch e13 => return Result.err(e13));
+callee = Callee.pointer(f3, Box[Signature].new(s4));
+}
+MirCallee.callable(p3, sig4) => {
+let (data3, code): (LirValue, LirValue) = (self.two(p3).get() catch e14 => return Result.err(e14));
+args.push(data3);
+let params3: Vec[Ty] = core.iter.once(object(&*self.unit)).chain(sig4.params.iter().copied()).collect[Vec[Ty]]();
+let s5: Signature = (self.unit.signature(params3.span(), sig4.ret, error2).get() catch e15 => return Result.err(e15));
+callee = Callee.pointer(code, Box[Signature].new(s5));
+}
+MirCallee.foreign(_) | MirCallee.abstract(_, _) => {
+return Result.err(self.unit.failed(String.from("a call of something that is not known")));
+}
+}
+for a in c.args.span()[skip..c.args.len()] {
+match (self.unit.class(self.operand_ty(a)).get() catch e16 => return Result.err(e16)) {
+Class.memory(_, _) => {
+let v2: LirValue = (self.lend(a, &c.dest).get() catch e17 => return Result.err(e17));
+args.push(v2);
+}
+_ => {
+match (self.value(a).get() catch e18 => return Result.err(e18)) {
+FunctionVal.one(v3) => {
+args.push(v3);
+}
+FunctionVal.two(v4, w) => {
+args.extend([v4, w]);
+}
+_ => {
+
+}
+}
+}
+}
+}
+let signature2: &Signature = match &callee {
+Callee.known(f4) => &self.unit.module.functions[f4.index()].signature,
+Callee.pointer(_, s6) => &**s6,
+};
+let types: Vec[Type] = signature2.results.iter().map(fn (r: &Param) -> Type {
+return r.ty;
+}).collect[Vec[Type]]();
+var results2: Vec[LirValue] = self.b.call(callee, args, types.span());
+match &c.fail_ {
+Option.some((_, handler2)) => {
+let handler3: Block = self.blocks[usize.from(*handler2)];
+let failed: LirValue = results2.remove(0);
+match c.next {
+Option.some(next) if (own.is_none() and results2.is_empty()) => {
+self.b.branch(failed, LirTarget.from_block(handler3), LirTarget.from_block(self.blocks[usize.from(next)]), Option.some(false));
+return Result.ok(());
+}
+_ => {
+let fine: Block = self.b.block();
+self.b.branch(failed, LirTarget.from_block(handler3), LirTarget.from_block(fine), Option.some(false));
+self.b.switch_to(fine);
+}
+}
+}
+_ => {
+}
+}
+var v5: FunctionVal;
+match (own, results2.span()) {
+(Option.some((s7, align)), _) => {
+v5 = (self.load(Address.from_slot(s7), align, ty2).get() catch e19 => return Result.err(e19));
+}
+(Option.none, list2) if list2.len() == 1 => {
+let v6 = &list2[0];
+v5 = FunctionVal.one(*v6);
+}
+(Option.none, list3) if list3.len() == 2 => {
+let v7 = &list3[0];
+let w2 = &list3[1];
+v5 = FunctionVal.two(*v7, *w2);
+}
+_ => {
+v5 = FunctionVal.nothing;
+}
+}
+(self.write(&c.dest, v5).get() catch e20 => return Result.err(e20));
+return self.go_on(c);
+}
+
+pub fn go_on(&mut self, c: &Call) effects [alloc, trap] -> UnitAnswer[()] {
+match c.next {
+Option.some(n) => {
+self.b.jump(LirTarget.from_block(self.blocks[usize.from(n)]));
+}
+Option.none => {
+self.b.end(End.unreachable);
+}
+}
+return Result.ok(());
+}
+
+pub fn resize(&mut self, v: LirValue, to: Type, signed2: bool) effects [alloc, trap] -> LirValue {
+let from: Type = self.b.ty(v);
+return match from.size().cmp(&to.size()) {
+Ordering.equal => v,
+Ordering.greater => self.b.convert(Convert.reduce, v, to),
+Ordering.less => self.b.convert(signed2 ? Convert.extend_signed : Convert.extend_unsigned, v, to),
+};
+}
+
+pub fn shift_left(&mut self, v: LirValue, by: u32) effects [alloc, trap] -> LirValue {
+return (by == 0) ? v : self.b.binary_with(Binary.shl, v, i128.from(by));
+}
+
+pub fn shift_right(&mut self, v: LirValue, by: u32, signed2: bool) effects [alloc, trap] -> LirValue {
+return (by == 0) ? v : self.b.binary_with(signed2 ? Binary.shr_signed : Binary.shr_unsigned, v, i128.from(by));
+}
+
+pub fn extend(&mut self, v: LirValue, bits: u32, signed2: bool) effects [alloc, trap] -> LirValue {
+let unused: u32 = self.b.ty(v).bits().saturating_sub(bits);
+if unused == 0 {
+return v;
+}
+if signed2 {
+let v2: LirValue = self.shift_left(v, unused);
+return self.shift_right(v2, unused, true);
+}
+return self.b.binary_with(Binary.and_, v, i128.truncate(low(bits)));
+}
+
+pub fn wrap(&mut self, v: LirValue, i: Int) effects [alloc, trap] -> LirValue {
+return self.extend(v, i.bits(), i.signed());
+}
+
+pub fn overflowing(&mut self, op2: BinOp, a: LirValue, b: LirValue, i: Int) effects [alloc, trap] -> UnitAnswer[(LirValue, LirValue)] {
+let signed2: bool = i.signed();
+let spare: bool = self.b.ty(a).bits() > i.bits();
+var value: (LirValue, Option[LirValue]);
+match op2 {
+BinOp.add if spare => {
+value = (self.b.binary(Binary.add, a, b), Option.none);
+}
+BinOp.sub if spare => {
+value = (self.b.binary(Binary.sub, a, b), Option.none);
+}
+_ => {
+let op3: Overflowing = match (op2, signed2) {
+(BinOp.add, true) => Overflowing.add_signed,
+(BinOp.add, false) => Overflowing.add_unsigned,
+(BinOp.sub, true) => Overflowing.sub_signed,
+(BinOp.sub, false) => Overflowing.sub_unsigned,
+(BinOp.mul, true) => Overflowing.mul_signed,
+(BinOp.mul, false) => Overflowing.mul_unsigned,
+_ => return Result.err(self.unit.failed(String.from("this operation does not overflow"))),
+};
+let (v, o) = self.b.overflowing(op3, a, b);
+value = (v, Option.some(o));
+}
+}
+let (v2, over) = value;
+if not spare {
+return Result.ok((v2, (over orelse trap("the operation says it"))));
+}
+let w: LirValue = self.wrap(v2, i);
+let lost: LirValue = self.b.compare(Compare.not_equal, v2, w);
+let value2: LirValue = match over {
+Option.some(o2) => self.b.binary(Binary.or_, o2, lost),
+Option.none => lost,
+};
+return Result.ok((w, value2));
+}
+
+pub fn binary(&mut self, op2: BinOp, a: &Operand, b: &Operand, checked: Option[Pos]) effects [alloc, trap] -> UnitAnswer[FunctionVal] {
+let ty2: Ty = self.operand_ty(a);
+var literal2: Option[u128];
+match b {
+Operand.const_(Constant.int(v), _) => {
+literal2 = Option.some(*v);
+}
+_ => {
+literal2 = Option.none;
+}
+}
+let (x, y): (LirValue, LirValue) = ((self.one(a).get() catch e => return Result.err(e)), (self.one(b).get() catch e2 => return Result.err(e2)));
+if self.b.ty(x).is_float() {
+return Result.ok(FunctionVal.one((self.float(op2, x, y).get() catch e3 => return Result.err(e3))));
+}
+var got: Result[Int, Failed];
+match self.int_of(ty2) {
+Option.some(x2) => {
+got = Result.ok(x2);
+}
+Option.none => {
+got = Result.err(self.unit.failed(String.from("arithmetic on something that is not a number")));
+}
+}
+let i: Int = (got.get() catch e5 => return Result.err(e5));
+let signed2: bool = i.signed();
+match comparison(op2, signed2) {
+Option.some(c) => {
+return Result.ok(FunctionVal.one(self.b.compare(c, x, y)));
+}
+_ => {
+}
+}
+let by_sign = fn [signed2] (yes: Binary, no: Binary) -> Binary {
+return signed2 ? yes : no;
+};
+var value: LirValue;
+match op2 {
+BinOp.and_ => {
+value = self.b.binary(Binary.and_, x, y);
+}
+BinOp.or_ => {
+value = self.b.binary(Binary.or_, x, y);
+}
+BinOp.xor => {
+value = self.b.binary(Binary.xor, x, y);
+}
+BinOp.add | BinOp.sub | BinOp.mul => {
+match checked {
+Option.some(pos) => {
+let (v2, over): (LirValue, LirValue) = (self.overflowing(op2, x, y, i).get() catch e6 => return Result.err(e6));
+self.refuse(over, Trap.overflow(op2).text(), pos);
+value = v2;
+}
+Option.none => {
+let op3: Binary = match op2 {
+BinOp.add => Binary.add,
+BinOp.sub => Binary.sub,
+_ => Binary.mul,
+};
+let v3: LirValue = self.b.binary(op3, x, y);
+value = self.wrap(v3, i);
+}
+}
+}
+BinOp.div | BinOp.rem => {
+match checked {
+Option.some(pos2) => {
+if literal2.is_none_or(fn (v4: u128) -> bool {
+return v4 == 0;
+}) {
+let some2: LirValue = self.b.compare_with(Compare.not_equal, y, 0);
+let of: Trap = Trap.divide_by_zero;
+self.assert_(some2, of.text(), pos2);
+}
+if signed2 and literal2.is_none_or(fn (v5: u128) -> bool {
+return v5 == u128.MAX;
+}) {
+let (p, q): (LirValue, LirValue) = (self.b.compare_with(Compare.equal, x, i.min()), self.b.compare_with(Compare.equal, y, -1));
+let wrong2: LirValue = self.b.binary(Binary.and_, p, q);
+self.refuse(wrong2, Trap.overflow(op2).text(), pos2);
+}
+}
+_ => {
+}
+}
+let v6: LirValue = self.b.binary((op2 == BinOp.div) ? by_sign(Binary.div_signed, Binary.div_unsigned) : by_sign(Binary.rem_signed, Binary.rem_unsigned), x, y);
+value = self.wrap(v6, i);
+}
+_ => {
+match (checked, literal2.is_none_or(fn [i] (v7: u128) -> bool {
+return v7 >= u128.from(i.bits());
+})) {
+(Option.some(pos3), true) => {
+if u128.from(i.bits()) <= i.unsigned().max() {
+let fine: LirValue = self.b.compare_with(Compare.less_unsigned, y, i128.from(i.bits()));
+let of2: Trap = Trap.shift_too_far;
+self.assert_(fine, of2.text(), pos3);
+}
+}
+_ => {
+}
+}
+let v8: LirValue = self.b.binary((op2 == BinOp.shl) ? Binary.shl : by_sign(Binary.shr_signed, Binary.shr_unsigned), x, y);
+value = self.wrap(v8, i);
+}
+}
+return Result.ok(FunctionVal.one(value));
+}
+
+pub fn float(&mut self, op2: BinOp, x: LirValue, y: LirValue) effects [alloc, trap] -> UnitAnswer[LirValue] {
+let c: FloatCompare = match op2 {
+BinOp.add => return Result.ok(self.b.binary(Binary.float_add, x, y)),
+BinOp.sub => return Result.ok(self.b.binary(Binary.float_sub, x, y)),
+BinOp.mul => return Result.ok(self.b.binary(Binary.float_mul, x, y)),
+BinOp.div => return Result.ok(self.b.binary(Binary.float_div, x, y)),
+BinOp.rem => return Result.ok(self.b.binary(Binary.float_rem, x, y)),
+BinOp.eq => FloatCompare.equal,
+BinOp.ne => FloatCompare.not_equal,
+BinOp.lt => FloatCompare.less,
+BinOp.le => FloatCompare.less_equal,
+BinOp.gt => FloatCompare.greater,
+BinOp.ge => FloatCompare.greater_equal,
+_ => return Result.err(self.unit.failed(String.from("this operation is not defined for floats"))),
+};
+return Result.ok(self.b.float_compare(c, x, y));
+}
+
+pub fn convert(&mut self, how: MirConvert, a: &Operand, to: Ty) effects [alloc, trap] -> UnitAnswer[FunctionVal] {
+let from: Ty = self.operand_ty(a);
+let v: FunctionVal = (self.value(a).get() catch e => return Result.err(e));
+let class2: Class = (self.unit.class(to).get() catch e2 => return Result.err(e2));
+var x: LirValue;
+var l: Leaf;
+match (v, class2) {
+(FunctionVal.one(x2), Class.one(l2)) => {
+x = x2;
+l = l2;
+}
+_ => {
+let value: FunctionVal = match (v, class2) {
+(FunctionVal.two(p, _), Class.one(_)) => FunctionVal.one(p),
+_ => v,
+};
+return Result.ok(value);
+}
+}
+let (s, was, t): (Option[Int], Type, Type) = (self.int_of(from), self.b.ty(x), l.ty);
+let signed2: bool = s.is_some_and(fn (x3: Int) -> bool {
+return x3.signed();
+});
+var value2: LirValue;
+match how {
+MirConvert.int => {
+let v2: LirValue = self.resize(x, t, signed2);
+value2 = match (&*self.kind(to), self.int_of(to)) {
+(TyKind.bool, _) => self.b.binary_with(Binary.and_, v2, 1),
+(_, Option.some(i2)) => self.wrap(v2, i2),
+_ => v2,
+};
+}
+MirConvert.bits => {
+value2 = self.same_bits(x, t);
+}
+MirConvert.float => {
+value2 = match (was, t) {
+(Type.f32, Type.f64) => self.b.convert(Convert.promote, x, t),
+(Type.f64, Type.f32) => self.b.convert(Convert.demote, x, t),
+_ => x,
+};
+}
+MirConvert.int_to_float => {
+value2 = self.b.convert(signed2 ? Convert.from_signed : Convert.from_unsigned, x, t);
+}
+MirConvert.float_to_int => {
+var got: Result[Int, Failed];
+match self.int_of(to) {
+Option.some(x4) => {
+got = Result.ok(x4);
+}
+Option.none => {
+got = Result.err(self.unit.failed(String.from("a conversion that does not exist")));
+}
+}
+let i3: Int = (got.get() catch e4 => return Result.err(e4));
+let v3: LirValue = self.b.convert(i3.signed() ? Convert.to_signed : Convert.to_unsigned, x, t);
+if i3.bits() == t.bits() {
+value2 = v3;
+} else if i3.signed() {
+let v4: LirValue = self.b.binary_with(Binary.min_signed, v3, i128.truncate(i3.max()));
+value2 = self.b.binary_with(Binary.max_signed, v4, i3.min());
+} else {
+value2 = self.b.binary_with(Binary.min_unsigned, v3, i128.truncate(i3.max()));
+}
+}
+}
+return Result.ok(FunctionVal.one(value2));
+}
+
+pub fn same_bits(&mut self, x: LirValue, to: Type) effects [alloc, trap] -> LirValue {
+let was: Type = self.b.ty(x);
+if was == to {
+return x;
+} else if was.is_ptr() {
+let n: LirValue = self.b.convert(Convert.ptr_to_int, x, Type.i64);
+return self.same_bits(n, to);
+} else if to.is_ptr() {
+let n2: LirValue = self.same_bits(x, Type.i64);
+return self.b.convert(Convert.int_to_ptr, n2, to);
+} else {
+return self.b.convert(Convert.bits, x, to);
+}
+}
+
+pub fn math(&mut self, op2: HirOp, a: &Operand, to: Ty) effects [alloc, trap] -> UnitAnswer[LirValue] {
+let ty2: Ty = self.operand_ty(a);
+let x: LirValue = (self.one(a).get() catch e => return Result.err(e));
+let t: Type = self.b.ty(x);
+if t.is_float() {
+var value: LirValue;
+match op2 {
+HirOp.abs => {
+value = self.b.unary(Unary.float_abs, x);
+}
+HirOp.sqrt => {
+value = self.b.unary(Unary.sqrt, x);
+}
+HirOp.floor => {
+value = self.b.unary(Unary.floor, x);
+}
+HirOp.ceil => {
+value = self.b.unary(Unary.ceil, x);
+}
+HirOp.trunc => {
+value = self.b.unary(Unary.truncate, x);
+}
+HirOp.round => {
+let whole: LirValue = self.b.unary(Unary.truncate, x);
+let rest: LirValue = self.b.binary(Binary.float_sub, x, whole);
+let rest2: LirValue = self.b.unary(Unary.float_abs, rest);
+let (half, one): (LirValue, LirValue) = (self.b.float(t, 0.5), self.b.float(t, 1.0));
+let up2: LirValue = self.b.float_compare(FloatCompare.greater_equal, rest2, half);
+let one2: LirValue = self.b.binary(Binary.copy_sign, one, x);
+let more: LirValue = self.b.binary(Binary.float_add, whole, one2);
+value = self.b.select(up2, more, whole);
+}
+_ => {
+return Result.err(self.unit.failed(String.from("this operation is not defined for floats")));
+}
+}
+return Result.ok(value);
+}
+var got: Result[Int, Failed];
+match self.int_of(ty2) {
+Option.some(x2) => {
+got = Result.ok(x2);
+}
+Option.none => {
+got = Result.err(self.unit.failed(String.from("this operation is only defined for numbers")));
+}
+}
+let i: Int = (got.get() catch e3 => return Result.err(e3));
+let bits: LirValue = self.extend(x, i.bits(), false);
+var v: LirValue;
+match op2 {
+HirOp.count_ones => {
+v = self.b.unary(Unary.count_ones, bits);
+}
+HirOp.leading_zeros => {
+let v2: LirValue = self.b.unary(Unary.leading_zeros, bits);
+let unused: u32 = t.bits() - i.bits();
+v = (unused == 0) ? v2 : self.b.binary_with(Binary.sub, v2, i128.from(unused));
+}
+HirOp.trailing_zeros => {
+let v3: LirValue = self.b.unary(Unary.trailing_zeros, bits);
+v = (t.bits() == i.bits()) ? v3 : self.b.binary_with(Binary.min_unsigned, v3, i128.from(i.bits()));
+}
+_ => {
+return Result.err(self.unit.failed(String.from("this operation is only defined for floats")));
+}
+}
+var out: Leaf;
+match (self.unit.class(to).get() catch e4 => return Result.err(e4)) {
+Class.one(out2) => {
+out = out2;
+}
+_ => {
+return Result.err(self.unit.failed(String.from("a number was expected")));
+}
+}
+return Result.ok(self.resize(v, out.ty, false));
+}
+
+}
+
+impl Class {
+pub fn leaves(&self) effects [alloc, trap] -> IntoIter[Leaf] {
+let value: (Option[Leaf], Option[Leaf]) = match self {
+Class.one(a) => (Option.some(*a), Option.none),
+Class.two(a2, b) => (Option.some(*a2), Option.some(*b)),
+_ => (Option.none, Option.none),
+};
+let (a3, b2) = value;
+return a3.into_iter().chain(b2.into_iter()).collect[Vec[Leaf]]().into_iter();
+}
+
+}
+
+impl Image {
+pub fn point(&mut self, at2: u64, to: Symbol) effects [alloc, trap] {
+self.bytes.span_mut()[usize.truncate(at2)..(usize.truncate(at2) + 8)].fill(0);
+self.addresses.push((u32.truncate(at2), to));
+}
+
+}
+

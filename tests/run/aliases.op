@@ -1,0 +1,124 @@
+//! What unsafe code may do with several ways to the same memory (UNS-6). The interpreter must not complain about any of it, and machine code
+//! must do the same.
+
+use core.cell.Cell;
+use core.cell.Interior;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+fn add(a: &mut i32, b: &mut i32) {
+    *a += *b;
+    *b += *a;
+}
+
+@test
+fn borrows_of_different_parts() {
+    var a: [i32; 4] = [1, 2, 3, 4];
+    let p: PtrMut[i32] = PtrMut.from(&mut a).cast[i32]();
+    unsafe("no two of these have a byte in common") {
+        add(p.to_mut(), p.add(1).to_mut());
+        let left: SpanMut[i32] = SpanMut.from_raw(p, 2);
+        let right: SpanMut[i32] = SpanMut.from_raw(p.add(2), 2);
+        left[0] += right[1];
+        right[0] += left[1];
+        left[1] = 0;
+    }
+    assert(a == [7, 0, 8, 4]);
+}
+
+@test
+fn pointers_take_turns() {
+    var x: i32 = 1;
+    let p: PtrMut[i32] = PtrMut.from(&mut x);
+    let q: PtrMut[i32] = p;
+    unsafe("pointers may lead to the same place, and each borrow ends before the next access") {
+        p.write(2);
+        q.write(q.read() + 1);
+        let r: &mut i32 = p.to_mut();
+        *r += 1;
+        assert(q.read() == 4);
+        // A pointer made of a borrow may be used after the borrow.
+        let s: &mut i32 = p.to_mut();
+        let of_borrow: PtrMut[i32] = PtrMut.from(s);
+        q.write(5);
+        *of_borrow.to_mut() += 1;
+        assert(p.read() == 6);
+    }
+    x += 1;
+    assert(x == 7);
+}
+
+@test
+fn many_may_read() {
+    var x: i32 = 1;
+    let p: PtrMut[i32] = PtrMut.from(&mut x);
+    unsafe("nobody writes as long as somebody looks") {
+        let (a, b): (&i32, &i32) = (p.to_ref(), p.to_ref());
+        assert(*a + *b + p.read() == 3);
+        p.write(2);
+        assert(*p.to_ref() == 2);
+    }
+}
+
+unsafe fn part(list: &mut [i32; 4], i: usize) effects [] -> &mut i32 in list
+    safety "i is less than 4"
+{
+    let p: PtrMut[i32] = PtrMut.from(list).cast[i32]();
+    unsafe("the caller promises it") {
+        return p.add(i).to_mut();
+    }
+}
+
+/// What a function returns goes on being good when the function has returned, and ends when the owner is used.
+@test
+fn a_borrow_leaves_its_function() {
+    var a: [i32; 4] = [0; 4];
+    for i in 0..4_usize {
+        unsafe("`i` is less than 4") {
+            let x: &mut i32 = part(&mut a, i);
+            *x += 1;
+            *x += a_number(x);
+        }
+        a[i] += 1;
+    }
+    assert(a == [3; 4]);
+}
+
+fn a_number(x: &mut i32) effects [] -> i32 {
+    return *x;
+}
+
+struct Counter {
+    name: u32,
+    count: Cell[i32],
+}
+
+fn count_twice(a: &Counter, b: &Counter) -> i32 {
+    let before: i32 = a.count.get();
+    b.count.set(before + 1);
+    a.count.set(a.count.get() + 1);
+    return b.count.get();
+}
+
+/// What can change behind a shared borrow says so by its type.
+@test
+fn shared_things_that_change() {
+    let c: Counter = Counter(name: 1, count: Cell.new(0));
+    assert(count_twice(&c, &c) == 2);
+    let i: Interior[i32] = Interior.new(1);
+    unsafe("nobody else uses it") {
+        i.get().write(2);
+        assert(i.get().read() == 2);
+    }
+}
+
+/// An address that has been a number leads to the same place.
+@test
+fn an_address_comes_back() {
+    var x: i32 = 1;
+    let address: usize = PtrMut.from(&mut x).addr();
+    unsafe("`x` is there") {
+        PtrMut[i32].from_address(address).write(2);
+    }
+    assert(x == 2);
+}

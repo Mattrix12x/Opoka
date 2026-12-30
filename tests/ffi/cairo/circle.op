@@ -1,0 +1,46 @@
+//! Draws a circle with cairo and keeps the picture as a PNG in memory. It is run with `-l cairo`.
+
+use cairo;
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.io;
+
+extern "c" fn keep(
+    to: PtrMut[c.Void],
+    data: Ptr[u8],
+    length: c.UInt,
+) effects [alloc, block, io, trap] -> cairo.CairoStatusT {
+    unsafe("`to` is the vector in `main`, and the bytes are there for the time of the call") {
+        to.cast[Vec[u8]]().to_mut().extend(Span.from_raw(data, usize.from(length)));
+    }
+    return cairo.CAIRO_STATUS_SUCCESS;
+}
+
+fn main() effects [alloc, block, io, trap] {
+    var png: Vec[u8] = Vec.new();
+    unsafe("both objects are destroyed once, and `png` is there for the time of the call") {
+        let surface: PtrMut[cairo.CairoSurfaceT] = cairo.cairo_image_surface_create(
+            cairo.CAIRO_FORMAT_ARGB32,
+            64,
+            48,
+        );
+        let context: PtrMut[cairo.CairoT] = cairo.cairo_create(surface);
+        cairo.cairo_arc(context, 32.0, 24.0, 20.0, 0.0, 6.283185307179586);
+        cairo.cairo_set_source_rgb(context, 0.1, 0.4, 0.8);
+        cairo.cairo_fill(context);
+        cairo.cairo_surface_flush(surface);
+        let pixels: Ptr[u32] = cairo.cairo_image_surface_get_data(surface).as_ptr().cast[u32]();
+        io.println(f"{pixels.add(24 * 64 + 32).read():x} {pixels.read():x}");
+        let done: cairo.CairoStatusT = cairo.cairo_surface_write_to_png_stream(
+            surface,
+            Option.some(keep),
+            PtrMut.from(&mut png).cast[c.Void](),
+        );
+        assert(done == cairo.CAIRO_STATUS_SUCCESS);
+        cairo.cairo_destroy(context);
+        cairo.cairo_surface_destroy(surface);
+    }
+    assert(png[1] == b'P' and png[2] == b'N' and png[3] == b'G' and png.len() > 200);
+    io.println(f"{png[19]} x {png[23]}");
+}

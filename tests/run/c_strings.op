@@ -1,0 +1,83 @@
+//! Strings that end with a zero, as C has them, without C.
+
+use alloc.c.CString;
+use alloc.c.ZeroInside;
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+
+const NAME: static CStr = c"opoka";
+
+static WORDS: [static CStr; 3] = [c"one", c"", c"zwölf \u{1F600} \"x\"\n"];
+
+struct Entry {
+    name: static CStr,
+    size: c.ULong,
+}
+
+static TABLE: [Entry; 2] = [Entry(name: c"small", size: 1), Entry(name: NAME, size: 5)];
+
+fn longest(names: Span[static CStr]) -> static CStr {
+    var best: static CStr = c"";
+    for n in names {
+        if n.len() > best.len() {
+            best = *n;
+        }
+    }
+    return best;
+}
+
+@test
+fn literals_have_a_zero_at_the_end() {
+    assert(NAME.len() == 5 and not NAME.is_empty() and WORDS[1].is_empty());
+    unsafe("the zero belongs to the string") {
+        assert(NAME.ptr().add(5).read() == 0 and WORDS[1].ptr().read() == 0);
+    }
+    assert(
+        NAME.as_bytes() == b"opoka" and (WORDS[2].to_str() orelse "") == "zwölf \u{1F600} \"x\"\n",
+    );
+    assert(TABLE[1].name == NAME and TABLE[0].name != NAME and TABLE[1].size == 5);
+    assert(longest(WORDS.span()).len() == 16);
+}
+
+@test
+fn strings_from_pointers() {
+    let bytes: [u8; 6] = [b'a', b'b', 0xff, 0, b'c', 0];
+    unsafe("there are zeros in the array") {
+        let text: CStr = CStr.from_ptr(Ptr.from(&bytes).cast[u8]());
+        assert(text.len() == 3 and text.to_str().is_none() and text.as_bytes()[2] == 0xff);
+        let rest: CStr = CStr.from_ptr(Ptr.from(&bytes[4]));
+        assert(rest == c"c");
+    }
+    assert(CStr.from_bytes(bytes.span()).is_none());
+    let end: CStr = CStr.from_bytes(bytes.span()[4..6]) orelse c"";
+    assert(end == c"c" and CStr.from_bytes(b"").is_none());
+}
+
+fn made_of(text: str) effects [alloc, trap] -> CString {
+    return CString.new(text) catch _ => trap("the text has a zero inside");
+}
+
+@test
+fn owned_strings() effects [alloc, trap] {
+    var made: CString = made_of("first");
+    let copy: CString = made.clone();
+    made = made_of("");
+    assert(
+        made.is_empty() and made.as_c_str() == c"" and copy.as_c_str() == c"first" and copy != made,
+    );
+    assert(copy.as_str() == "first" and copy.len() == 5);
+    let failed: Result[CString, ZeroInside] = Result.catching(
+        fn () fails ZeroInside effects [alloc, trap] -> CString {
+            return try CString.new("ab\0cd\0");
+        },
+    );
+    match failed {
+        Result.ok(_) => {
+            assert(false);
+        }
+        Result.err(e) => {
+            assert(e.at == 2);
+        }
+    }
+}

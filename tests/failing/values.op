@@ -1,0 +1,97 @@
+//! Comparisons that do not hold: what the interpreter shows of values of each kind. `values.txt` has the answer.
+
+use core.ptr.Ptr;
+
+@derive(PartialEq, Clone, Copy)
+enum Shape {
+    dot,
+    line(u8, bool),
+    box(a: i32, b: char),
+}
+
+@derive(PartialEq)
+struct Inner {
+    t: (u8, f32),
+    e: Option[Box[i64]],
+}
+
+@derive(PartialEq)
+struct Outer {
+    name: String,
+    v: Vec[Inner],
+    shape: Shape,
+    a: [u16; 3],
+}
+
+@derive(PartialEq)
+struct Unit {
+}
+
+fn outer(n: i64) effects [alloc, trap] -> Outer {
+    let v: Vec[Inner] = Vec.from(
+        [Inner(t: (1, 0.5), e: Option.some(Box.new(n))), Inner(t: (2, 1.0), e: Option.none)],
+    );
+    return Outer(name: String.from("a\"b"), v: v, shape: Shape.box(a: -1, b: 'x'), a: [1, 2, 3]);
+}
+
+@test
+fn structs() effects [alloc, trap] {
+    assert(outer(1) == outer(-1));
+}
+
+@test
+fn enums() {
+    let a: Option[Shape] = Option.some(Shape.line(3, true));
+    assert(a == Option.some(Shape.dot));
+}
+
+@test
+fn lists() effects [alloc, trap] {
+    let long: Vec[u64] = Vec.from([0xffff_ffff_ffff; 40]);
+    assert(long == Vec.from([1_u64]));
+}
+
+@test
+fn views() {
+    assert(["x", "y"].span() == ["x"].span());
+}
+
+@test
+fn tuples() {
+    let x: f64 = 0.1;
+    assert((1_u8, (x, false), "é\n") == (1_u8, (0.2, true), ""));
+}
+
+@test
+fn singles() {
+    assert((1_u8,) == (2_u8,));
+}
+
+@test
+fn results() {
+    let r: Result[u8, bool] = Result.err(false);
+    assert(r == Result.ok(8));
+}
+
+@test
+fn pointers() {
+    let p: Ptr[u8] = Ptr.null();
+    assert(p == Ptr.from_address(0x40));
+}
+
+@test
+fn characters() {
+    assert('a' == '\'');
+}
+
+@test
+fn borrows() {
+    let x: i128 = -5;
+    let y: i128 = 6;
+    assert(&x == &y);
+}
+
+@test
+fn nothing() {
+    assert(() != () or Unit() != Unit());
+}

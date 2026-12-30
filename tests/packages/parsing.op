@@ -1,0 +1,188 @@
+//! The package `parse`: a scanner, command lines and tables.
+
+use parse.Scanner;
+use parse.SyntaxError;
+use parse.args;
+use parse.args.Options;
+use parse.csv;
+
+fn sum(s: &mut Scanner) fails SyntaxError effects [alloc, trap] -> i64 {
+    var total: i64 = try product(s);
+    loop {
+        if s.eat("+") {
+            total += try product(s);
+        } else if s.eat("-") {
+            total -= try product(s);
+        } else {
+            return total;
+        }
+    }
+}
+
+fn product(s: &mut Scanner) fails SyntaxError effects [alloc, trap] -> i64 {
+    var total: i64 = try atom(s);
+    while s.eat("*") {
+        total *= try atom(s);
+    }
+    return total;
+}
+
+fn atom(s: &mut Scanner) fails SyntaxError effects [alloc, trap] -> i64 {
+    if s.eat("(") {
+        let inside: i64 = try sum(s);
+        try s.expect(")");
+        return inside;
+    }
+    return try s.number();
+}
+
+fn value(text: str) fails SyntaxError effects [alloc, trap] -> i64 {
+    var s: Scanner = Scanner.new(text);
+    s.comment = "#";
+    let v: i64 = try sum(&mut s);
+    try s.end();
+    return v;
+}
+
+fn message(text: str) effects [alloc, trap] -> String {
+    let v: i64 = value(text) catch e => return String.format(f"{e}");
+    return String.format(f"{v}");
+}
+
+@test
+fn a_scanner_reads_a_grammar() effects [alloc, trap] {
+    assert(message("1 + 2*3").as_str() == "7");
+    assert(message(" (1 - -2) * # a comment\n 4 # and\n#more").as_str() == "12");
+    assert(message("1 + ").as_str() == "1:5: expected a number, found the end");
+    assert(message("(1 +\n  2 żółw").as_str() == "2:5: expected \")\", found \"żółw\"");
+    assert(message("(1\n2)").as_str() == "2:1: expected \")\", found \"2\"");
+    assert(message("1.5").as_str() == "1:1: expected a whole number, found \"1\"");
+    assert(message("99999999999999999999").as_str() == "1:1: 99999999999999999999 is too large");
+}
+
+@test
+fn an_error_shows_its_line() effects [alloc, trap] {
+    let text: str = "a\n\tb * ]\nc";
+    let _ = value("1 *\n\t2 ]") catch e {
+        assert(e.line == 2 and e.column == 4);
+        assert(
+            e.with_line(
+                "1 *\n\t2 ]",
+            ).as_str() == "2:4: expected the end, found \"]\"\n\t2 ]\n\t  ^",
+        );
+        return;
+    };
+    trap(text.is_empty() ? "" : "it has an error");
+}
+
+@test
+fn a_scanner_knows_words_and_numbers() fails SyntaxError effects [alloc, trap] {
+    var s: Scanner = Scanner.new("iffy if _x1 1..5 -2.5e3 7.max 3e 'it\\'s \\u{17c}' \"\"");
+    assert(not s.eat("if") and try s.name() == "iffy" and s.eat("if") and try s.name() == "_x1");
+    assert(try s.number[u8]() == 1 and s.eat("..") and try s.number[u8]() == 5);
+    assert(try s.number[f64]() == -2500.0);
+    assert(try s.number[f64]() == 7.0 and s.eat(".") and s.eat("max"));
+    assert(try s.number[f32]() == 3.0 and s.eat("e"));
+    assert(
+        (try s.string()).as_str() == "it's ż" and (try s.string()).as_str() == "" and s.is_done(),
+    );
+    let start: usize = s.position();
+    s.go_to(0);
+    assert(s.take_until("if ") == "iffy " and s.take_until("nowhere").len() == start - 5);
+}
+
+@test
+fn wrong_texts_in_quotes_are_found() effects [alloc, trap] {
+    for (text, wrong) in [
+        ("'abc", "1:1: this text has no end"),
+        ("\"\\q\"", "1:2: there is no such escape"),
+        ("\"a\\u{d800}\"", "1:3: there is no such escape"),
+        ("x", "1:1: expected a text in quotes, found \"x\""),
+        ("'\\", "1:2: there is no such escape"),
+    ] {
+        var s: Scanner = Scanner.new(text);
+        let _ = s.string() catch e {
+            assert(String.format(f"{e}").as_str() == wrong);
+            continue;
+        };
+        trap("it is wrong");
+    }
+}
+
+fn options(line: str) effects [alloc, trap] -> Options {
+    return Options.new(line.split(" ").map(String.from).collect());
+}
+
+@test
+fn command_lines() fails args.Error effects [alloc, trap] {
+    var a: Options = options("prog -vx one -n5 --count=6 -o out.txt --name= -5 - -- -v --count 1");
+    assert(a.flag("-v, --verbose") and a.flag("-x") and not a.flag("-y"));
+    assert(try a.value[u32]("-n, --count") == Option.some(6));
+    assert(try a.text("-o") == Option.some(String.from("out.txt")));
+    assert(try a.text("--name") == Option.some(String.new()) and (try a.text("--name")).is_none());
+    assert((try a.next("a file")).as_str() == "one");
+    let rest: Vec[String] = try a.rest();
+    assert(rest.join("|").as_str() == "-5|-|-v|--count|1");
+    var b: Options = options("prog -vvv -I a -Ib");
+    assert(b.count("-v") == 3 and (try b.texts("-I")).join(",").as_str() == "a,b");
+    try b.end();
+}
+
+fn complaint[T, F: FnOnce() fails args.Error effects [alloc, trap] -> T](
+    f: F,
+) effects [alloc, trap] -> String {
+    let _ = f() catch e => return String.format(f"{e}");
+    return String.new();
+}
+
+@test
+fn wrong_command_lines() effects [alloc, trap] {
+    var a: Options = options("prog -n x --out");
+    assert(
+        complaint(fn [&mut a] () fails args.Error effects [alloc, trap] -> Option[u8] {
+            return try a.value("-n, --count");
+        }).as_str() == "-n, --count cannot be \"x\"",
+    );
+    assert(
+        complaint(fn [&mut a] () fails args.Error effects [alloc, trap] -> Option[String] {
+            return try a.text("--out");
+        }).as_str() == "--out needs a value",
+    );
+    assert(
+        complaint(fn () fails args.Error effects [alloc, trap] -> Vec[String] {
+            return try options("prog a --nothing").rest();
+        }).as_str() == "unknown option --nothing",
+    );
+    assert(
+        complaint(fn () fails args.Error effects [alloc, trap] -> String {
+            var none: Options = options("prog");
+            return try none.next("the name of a file");
+        }).as_str() == "missing: the name of a file",
+    );
+    assert(
+        complaint(fn () fails args.Error effects [alloc, trap] {
+            try options("prog a").end();
+        }).as_str() == "unexpected \"a\"",
+    );
+}
+
+@test
+fn tables() fails SyntaxError effects [alloc, trap] {
+    let rows: Vec[Vec[String]] = try csv.read("a,b,\r\n\"x,\"\"y\"\"\n\",2,\"\"\n\n,", ',');
+    assert(
+        rows.len() == 4 and rows[0].join("|").as_str() == "a|b|" and rows[1].join(
+            "|",
+        ).as_str() == "x,\"y\"\n|2|",
+    );
+    assert(rows[2].join("|").as_str() == "" and rows[3].len() == 2);
+    var out: String = String.new();
+    csv.write_row(&mut out, ["a;b", "", "c\"d", "e,f"].span(), ';');
+    csv.write_row(&mut out, [""].span(), ';');
+    assert(out.as_str() == "\"a;b\";;\"c\"\"d\";e,f\n\"\"\n");
+    assert((try csv.read("", ',')).is_empty());
+    let _ = csv.read("a\nb,\"c", ',') catch e {
+        assert(e.line == 2 and e.column == 3);
+        return;
+    };
+    trap("it has no closing quote");
+}

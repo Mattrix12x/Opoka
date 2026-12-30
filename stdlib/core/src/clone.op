@@ -1,0 +1,6 @@
+//! Explicit duplicates.
+
+/// `x.clone()` makes a value equal to `x` that owns its parts.
+pub trait Clone {
+    fn clone(&self) effects [alloc, trap] -> Self in *self;
+}

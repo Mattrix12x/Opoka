@@ -1,0 +1,283 @@
+//! What Unicode 17 says about characters: letters, digits, upper and lower case in all scripts, and where people see one
+//! character that is made of several. `unicode.normal` has the normal forms.
+//!
+//!     let loud: String = unicode.to_uppercase("straße");       // STRASSE
+//!     for g in unicode.graphemes(text) { .. }                  // each a `str`
+
+use unicode.tables;
+
+/// Whether a character is in a set, which is a list of places where it begins and ends.
+fn within(set: Span[u32], c: char) -> bool {
+    let x: u32 = u32.from(c);
+    return set.partition_point(fn [x] (edge: &u32) -> bool {
+        return *edge <= x;
+    }) % 2 == 1;
+}
+
+/// Letters, and marks that belong to them.
+pub fn is_alphabetic(c: char) -> bool {
+    return c.is_ascii() ? c.is_ascii_alphabetic() : within(tables.ALPHABETIC.span(), c);
+}
+
+/// Digits and other numbers of any script, such as `½` and `Ⅷ`.
+pub fn is_numeric(c: char) -> bool {
+    return c.is_ascii() ? c.is_ascii_digit() : within(tables.NUMERIC.span(), c);
+}
+
+pub fn is_alphanumeric(c: char) -> bool {
+    return is_alphabetic(c) or is_numeric(c);
+}
+
+pub fn is_uppercase(c: char) -> bool {
+    return within(tables.UPPERCASE.span(), c);
+}
+
+pub fn is_lowercase(c: char) -> bool {
+    return within(tables.LOWERCASE.span(), c);
+}
+
+/// The character that a run of pairs has for one.
+fn mapped(runs: Span[(u32, u32, u32, i32)], c: char) -> char {
+    let x: u32 = u32.from(c);
+    let i: usize = runs.partition_point(fn [x] (r: &(u32, u32, u32, i32)) -> bool {
+        return r.1 < x;
+    });
+    let (first, _, step, add) = *(runs.get(i) orelse return c);
+    if x < first or (x - first) % step != 0 {
+        return c;
+    }
+    return char.try_from(u32.truncate(i32.truncate(x).wrapping_add(add))) orelse c;
+}
+
+/// What a table has for a character that becomes several, with zeros at the end.
+fn several(table: Span[(u32, u32, u32, u32)], c: char) -> Option[[u32; 3]] {
+    let x: u32 = u32.from(c);
+    let i: usize = table.partition_point(fn [x] (r: &(u32, u32, u32, u32)) -> bool {
+        return r.0 < x;
+    });
+    let (from, a, b, d) = *(table.get(i) orelse return Option.none);
+    return from == x ? Option.some([a, b, d]) : Option.none;
+}
+
+fn push_all(out: &mut String, chars: [u32; 3]) effects [alloc, trap] {
+    for x in chars {
+        if x != 0 {
+            out.push(char.try_from(x) orelse '?');
+        }
+    }
+}
+
+/// A text in upper case. It can become longer: `ß` becomes `SS`.
+pub fn to_uppercase(text: str) effects [alloc, trap] -> String {
+    var out: String = String.with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c.to_ascii_uppercase());
+            continue;
+        }
+        match several(tables.TO_UPPER_LONG.span(), c) {
+            Option.some(all) => push_all(&mut out, all),
+            Option.none => out.push(mapped(tables.TO_UPPER.span(), c)),
+        }
+    }
+    return out;
+}
+
+/// A text in lower case. A Greek sigma at the end of a word becomes `ς`.
+pub fn to_lowercase(text: str) effects [alloc, trap] -> String {
+    var out: String = String.with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if c.is_ascii() {
+            out.push(c.to_ascii_lowercase());
+        } else if c == '\u{130}' {
+            out.push('i');
+            out.push('\u{307}');
+        } else if c == '\u{3a3}' {
+            out.push(ends_a_word(text, i) ? '\u{3c2}' : '\u{3c3}');
+        } else {
+            out.push(mapped(tables.TO_LOWER.span(), c));
+        }
+    }
+    return out;
+}
+
+/// Whether there is a letter before the sigma at a place, and none after it. Marks and such do not count.
+fn ends_a_word(text: str, i: usize) -> bool {
+    let before: Option[char] = text[0..i].chars().rev().find(fn (c: &char) -> bool {
+        return not within(tables.CASE_IGNORABLE.span(), *c);
+    });
+    let after: Option[char] = text[i + 2..text.len()].chars().find(fn (c: &char) -> bool {
+        return not within(tables.CASE_IGNORABLE.span(), *c);
+    });
+    return within(tables.CASED.span(), before orelse ' ') and not within(
+        tables.CASED.span(),
+        after orelse ' ',
+    );
+}
+
+/// A text for comparing without case: two texts are the same but for their case if this is equal for both.
+pub fn fold(text: str) effects [alloc, trap] -> String {
+    var out: String = String.with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c.to_ascii_lowercase());
+            continue;
+        }
+        match several(tables.FOLD.span(), c) {
+            Option.some(all) => push_all(&mut out, all),
+            Option.none => {
+                if c == '\u{130}' {
+                    out.push_str("i\u{307}");
+                } else {
+                    out.push(mapped(tables.TO_LOWER.span(), c));
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// The kinds of characters in the table, for finding the ends of graphemes (UAX #29)
+const OTHER: u8 = 0;
+
+const CR: u8 = 1;
+
+const LF: u8 = 2;
+
+const CONTROL: u8 = 3;
+
+const EXTEND: u8 = 4;
+
+const ZWJ: u8 = 5;
+
+const FLAG: u8 = 6;
+
+const PREPEND: u8 = 7;
+
+const SPACING: u8 = 8;
+
+const HANGUL_L: u8 = 9;
+
+const HANGUL_V: u8 = 10;
+
+const HANGUL_T: u8 = 11;
+
+const HANGUL_LV: u8 = 12;
+
+const HANGUL_LVT: u8 = 13;
+
+const PICTURE: u8 = 14;
+
+const CONSONANT: u8 = 15;
+
+/// Joins two consonants of an Indic script.
+const LINKER: u8 = 16;
+
+/// An `EXTEND` that can stand between a consonant and a linker.
+const JOINED: u8 = 17;
+
+fn kind(c: char) -> u8 {
+    let x: u32 = u32.from(c);
+    if x < 0x300 and x >= 0x20 and x != 0x7f and (x < 0x80 or x > 0xad) and x != 0xae {
+        return OTHER;
+    }
+    if x >= 0xac00 and x < 0xd7a4 {
+        return (x - 0xac00) % 28 == 0 ? HANGUL_LV : HANGUL_LVT;
+    }
+    let i: usize = tables.GRAPHEME_STARTS.span().partition_point(fn [x] (start: &u32) -> bool {
+        return *start <= x;
+    });
+    return tables.GRAPHEME_KINDS[i - 1];
+}
+
+/// The parts of a text that people see as one character: `é` may be a letter and an accent, and a flag is two characters.
+pub fn graphemes(text: str) effects [] -> Graphemes in text {
+    return Graphemes(rest: text);
+}
+
+pub ref struct Graphemes {
+    rest: str,
+}
+
+impl Iterator for Graphemes {
+    type Item = str;
+
+    fn next(&mut self) -> Option[str] in *self {
+        let text: str = self.rest;
+        if text.is_empty() {
+            return Option.none;
+        }
+        let n: usize = grapheme_len(text);
+        self.rest = text[n..text.len()];
+        return Option.some(text[0..n]);
+    }
+}
+
+/// How many bytes the first grapheme of a text has.
+fn grapheme_len(text: str) -> usize {
+    var last: u8 = 255;
+    // An odd number of flag letters is open.
+    var flag: bool = false;
+    // A picture, and then only what extends it
+    var picture: bool = false;
+    // The same, and then a joiner
+    var joined: bool = false;
+    // A consonant, and then only what may stand before a linker; and whether there was a linker
+    var consonant: bool = false;
+    var linked: bool = false;
+    for (i, c) in text.char_indices() {
+        let k: u8 = kind(c);
+        let extends: bool = k == EXTEND or k == LINKER or k == JOINED;
+        if last != 255 {
+            var together: bool = false;
+            if last == CR {
+                together = k == LF;
+            } else if last == LF or last == CONTROL or k == CR or k == LF or k == CONTROL {
+                together = false;
+            } else if extends or k == ZWJ or k == SPACING or last == PREPEND {
+                together = true;
+            } else if last == HANGUL_L {
+                together = k == HANGUL_L or k == HANGUL_V or k == HANGUL_LV or k == HANGUL_LVT;
+            } else if last == HANGUL_LV or last == HANGUL_V {
+                together = k == HANGUL_V or k == HANGUL_T;
+            } else if last == HANGUL_LVT or last == HANGUL_T {
+                together = k == HANGUL_T;
+            } else {
+                together = (k == PICTURE and joined) or (k == CONSONANT and consonant and linked) or (k == FLAG and flag);
+            }
+            if not together {
+                return i;
+            }
+        }
+        flag = k == FLAG and not flag;
+        joined = k == ZWJ and picture;
+        picture = k == PICTURE or (picture and extends);
+        linked = consonant and (k == LINKER or (linked and (k == JOINED or k == ZWJ)));
+        consonant = k == CONSONANT or (consonant and (k == LINKER or k == JOINED or k == ZWJ));
+        last = k;
+    }
+    return text.len();
+}
+
+/// How many columns a text takes in a terminal: most characters one, those of Chinese, Japanese and Korean and most pictures
+/// two, and marks none.
+pub fn width(text: str) -> usize {
+    var sum: usize = 0;
+    for g in graphemes(text) {
+        var chars: core.str.Chars = g.chars();
+        let first: char = chars.next() orelse continue;
+        let k: u8 = kind(first);
+        if k == CR or k == LF or k == CONTROL or k == EXTEND or k == ZWJ or k == JOINED or k == LINKER {
+            continue;
+        }
+        // With U+FE0F after it, a sign is shown as a picture.
+        let wide: bool = within(
+            tables.WIDE.span(),
+            first,
+        ) or (k == FLAG and g.len() > 4) or (k == PICTURE and chars.next() == Option.some(
+            '\u{fe0f}',
+        ));
+        sum += wide ? 2 : 1;
+    }
+    return sum;
+}

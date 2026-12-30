@@ -1,0 +1,30 @@
+//! How long points of the plane stay near zero: floats in a loop whose end depends on them.
+
+use std.io;
+
+fn rounds(x: f64, y: f64, most: u32) -> u32 {
+    var a: f64 = 0.0;
+    var b: f64 = 0.0;
+    for i in 0..most {
+        let (p, q): (f64, f64) = (a * a, b * b);
+        if p + q > 4.0 {
+            return i;
+        }
+        b = 2.0 * a * b + y;
+        a = p - q + x;
+    }
+    return most;
+}
+
+fn main() effects [io, trap] {
+    let n: u32 = 1000;
+    var sum: u64 = 0;
+    for i in 0..n {
+        for j in 0..n {
+            let x: f64 = f64.from(j) * 3.0 / f64.from(n) - 2.0;
+            let y: f64 = f64.from(i) * 2.0 / f64.from(n) - 1.0;
+            sum += u64.from(rounds(x, y, 500));
+        }
+    }
+    io.println(f"{sum}");
+}

@@ -1,0 +1,94 @@
+//! Functions that C calls, and C functions and data that they use (FFI-1 to FFI-5).
+
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "c" {
+    fn c_scale(value: i32, factor: f64) effects [] -> f64;
+    fn c_small(a: i8, b: u8, c: i16, d: bool) effects [] -> i8;
+    /// Defined with a wider result, whose upper bits are not those of a small number.
+    fn c_dirty(a: u8) effects [] -> i8;
+    @link_name("c_apply_twice")
+    fn apply_twice(f: extern "c" fn(i32) -> i32, value: i32) -> i32;
+    @link_name("c_limit")
+    static LIMIT: i64;
+    @link_name("c_counter")
+    static var COUNTER: u32;
+}
+
+extern "c" fn double(x: i32) -> i32 {
+    return x * 2;
+}
+
+@export("opoka_sum")
+pub extern "c" fn sum(values: Ptr[i32], count: usize) -> i64 {
+    var total: i64 = 0;
+    unsafe("C callers pass a pointer to `count` numbers that stay for the call") {
+        for v in Span.from_raw(values, count) {
+            total += i64.from(*v);
+        }
+    }
+    return total;
+}
+
+@export("opoka_mixed")
+pub extern "c" fn mixed(
+    a: i8,
+    b: u16,
+    c: f32,
+    d: f64,
+    e: bool,
+    f: u64,
+    g: i64,
+    h: i32,
+    i: u8,
+) effects [] -> f64 {
+    let whole: i64 = i64.from(a).wrapping_add(i64.from(b)).wrapping_add(g).wrapping_add(
+        i64.from(h),
+    ).wrapping_add(i64.from(i));
+    let rest: f64 = f64.from(c) + d + f64.round_from(f);
+    return f64.round_from(whole) + (e ? rest : 0.0);
+}
+
+/// More parameters than there are registers, so that some small ones travel on the stack.
+@export("opoka_many")
+pub extern "c" fn many(
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+    f: u64,
+    g: u64,
+    h: u64,
+    i: i8,
+    j: u16,
+    k: bool,
+    l: i32,
+) effects [] -> i64 {
+    let large: u64 = a.wrapping_add(b).wrapping_add(c).wrapping_add(d).wrapping_add(e).wrapping_add(
+        f,
+    ).wrapping_add(g).wrapping_add(h);
+    let small: i64 = i64.from(i).wrapping_mul(1000).wrapping_add(i64.from(j)).wrapping_add(
+        i64.from(l),
+    );
+    return i64.truncate(large).wrapping_add(k ? small : 0);
+}
+
+/// Numbers that do not fill a register. What the rest of it holds is up to the caller.
+@export("opoka_narrow")
+pub extern "c" fn narrow(a: i8, b: u16, c: bool, d: u32) effects [] -> i64 {
+    let sum: i64 = i64.from(a).wrapping_add(i64.from(b)).wrapping_add(i64.from(d));
+    return c ? sum : sum.wrapping_neg();
+}
+
+@export("opoka_uses_c")
+pub extern "c" fn uses_c(out: PtrMut[i32]) -> i64 {
+    unsafe("the C side defines these as they are declared here, and calls from one thread") {
+        out.write(apply_twice(double, 5));
+        COUNTER = COUNTER + 1;
+        let small: i8 = c_small(-3, 200, -300, true);
+        let dirty: i8 = c_dirty(3);
+        return i64.saturate(c_scale(-7, 1.5) * 10.0) + LIMIT + i64.from(small) + i64.from(dirty);
+    }
+}

@@ -1,0 +1,243 @@
+// Maps and sets against lists that do the same in the simplest way, on numbers from a generator.
+use alloc.map.HashMap;
+use alloc.map.HashSet;
+
+struct Random {
+    state: u64,
+}
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.state = self.state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(
+            0x1405_7b7e_f767_814f,
+        );
+        return self.state.wrapping_shr(33) % n;
+    }
+}
+
+/// Entries in the order in which their keys were added.
+struct Model {
+    entries: Vec[(u64, u64)],
+}
+
+impl Model {
+    fn find(&self, key: u64) -> Option[usize] {
+        return self.entries.iter().position(fn [key] (e: &(u64, u64)) -> bool {
+            return e.0 == key;
+        });
+    }
+
+    fn insert(&mut self, key: u64, value: u64) effects [alloc, trap] -> Option[u64] {
+        let i: usize = self.find(key) orelse self.entries.len();
+        if i == self.entries.len() {
+            self.entries.push((key, value));
+            return Option.none;
+        }
+        let old: u64 = self.entries[i].1;
+        self.entries[i].1 = value;
+        return Option.some(old);
+    }
+
+    fn remove(&mut self, key: u64) -> Option[u64] {
+        let i: usize = self.find(key) orelse return Option.none;
+        return Option.some(self.entries.remove(i).1);
+    }
+}
+
+fn same(m: &HashMap[u64, u64], model: &Model) -> bool {
+    if m.len() != model.entries.len() {
+        return false;
+    }
+    for ((k, v), e) in m.iter().zip(&model.entries) {
+        if *k != e.0 or *v != e.1 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn play(seed: u64, keys: u64, steps: u32) effects [alloc, trap] {
+    var r: Random = Random(state: seed);
+    var m: HashMap[u64, u64] = HashMap.new();
+    var model: Model = Model(entries: Vec.new());
+    // Sometimes more is added and sometimes more is taken out.
+    var adding: u64 = 6;
+    for step in 0..steps {
+        let key: u64 = r.below(keys);
+        let what: u64 = r.below(10);
+        if what < adding {
+            let value: u64 = r.below(1000);
+            assert(m.insert(key, value) == model.insert(key, value));
+        } else if what < 9 {
+            assert(m.remove(key) == model.remove(key));
+        } else {
+            *m.entry(key).or_insert(5) += 1;
+            let old: u64 = model.insert(key, 0) orelse 5;
+            let _ = model.insert(key, old + 1);
+        }
+        let probe: u64 = r.below(keys);
+        let i: Option[usize] = model.find(probe);
+        assert(m.contains_key(probe) == i.is_some());
+        if step % 97 == 0 {
+            adding = 2 + r.below(6);
+            assert(same(&m, &model));
+        }
+        if step % 401 == 400 {
+            m.retain(fn (k: &u64, v: &mut u64) -> bool {
+                *v += 1;
+                return *k % 3 != 0;
+            });
+            model.entries.retain(fn (e: &(u64, u64)) -> bool {
+                return e.0 % 3 != 0;
+            });
+            for e in &mut model.entries {
+                e.1 += 1;
+            }
+        }
+    }
+    assert(same(&m, &model) and m.clone() == m);
+    let back: Vec[u64] = m.iter().rev().map(fn (e: (&u64, &u64)) -> u64 {
+        return *e.0;
+    }).collect();
+    for (k, e) in back.iter().zip(model.entries.iter().rev()) {
+        assert(*k == e.0);
+    }
+    for ((k, v), e) in m.into_iter().zip(&model.entries) {
+        assert(k == e.0 and v == e.1);
+    }
+}
+
+@test
+fn maps_do_what_lists_do() effects [alloc, trap] {
+    play(1, 8, 900);
+    play(2, 60, 1200);
+    play(3, 300, 1500);
+}
+
+@test
+fn values_are_destroyed_once() effects [alloc, trap] {
+    var m: HashMap[String, Box[u32]] = HashMap.new();
+    for i in 0_u32..40 {
+        m.insert(String.format(f"k{i}"), Box.new(i));
+        m.insert(String.format(f"k{i % 7}"), Box.new(i));
+    }
+    for i in 0_u32..20 {
+        m.remove(String.format(f"k{i * 2}").as_str());
+    }
+    var sum: u32 = 0;
+    for (_, v) in m {
+        sum += *v;
+        if sum > 60 {
+            break;
+        }
+    }
+    assert(sum > 60);
+}
+
+@test
+fn words_are_counted() effects [alloc, trap] {
+    var m: HashMap[String, u32] = HashMap.new();
+    for w in "the cat and the dog and the bird".split(' ') {
+        *m.entry(String.from(w)).or_insert(0) += 1;
+    }
+    assert(String.format(f"{m}").as_str() == "{the: 3, cat: 1, and: 2, dog: 1, bird: 1}");
+    assert(m.get("the") == Option.some(&3) and not m.contains_key("cow"));
+    var words: Vec[(&String, &u32)] = m.iter().collect();
+    words.sort_by_key(fn (w: &(&String, &u32)) -> i64 {
+        return -i64.from(*w.1);
+    });
+    assert(
+        words[0].0.as_str() == "the" and words[1].0.as_str() == "and" and words[
+            2,
+        ].0.as_str() == "cat",
+    );
+    let letters: usize = m.keys().map(fn (k: &String) -> usize {
+        return k.len();
+    }).sum();
+    let total: u32 = m.values().sum();
+    assert(letters == 3 + 3 + 3 + 3 + 4);
+    assert(total == 8);
+    for v in m.values_mut() {
+        *v *= 2;
+    }
+    *(m.get_mut("dog") orelse trap("no dog")) = 1;
+    assert(m.get("the") == Option.some(&6) and m.remove("dog") == Option.some(1) and m.len() == 4);
+}
+
+@test
+fn keys_of_many_kinds() effects [alloc, trap] {
+    var lists: HashMap[str, Vec[u32]] = HashMap.new();
+    lists.entry("a").or_default().push(1);
+    lists.entry("a").or_default().push(2);
+    lists.entry("b").or_insert_with(fn () effects [alloc, trap] -> Vec[u32] {
+        return Vec.from([7]);
+    }).push(3);
+    let owned: String = String.from("a");
+    assert(lists.get("a") == Option.some(&Vec.from([1_u32, 2])) and lists.contains_key(&owned));
+    let squares: HashMap[u32, u32] = (0_u32..100).map(fn (x: u32) -> (u32, u32) {
+        return (x, x * x);
+    }).collect();
+    assert(
+        squares.len() == 100 and squares.get(7) == Option.some(&49) and squares.get(100).is_none(),
+    );
+    let at: HashMap[(i32, i32), char] = HashMap.from([((0, 1), 'x'), ((1, 0), 'y')]);
+    assert(at.get(&(1, 0)) == Option.some(&'y') and at.get((0, 1)) == Option.some(&'x'));
+}
+
+@test
+fn sets() effects [alloc, trap] {
+    let a: HashSet[u32] = HashSet.from([1, 2, 3, 2]);
+    let b: HashSet[u32] = [3_u32, 4].iter().copied().collect();
+    let all: Vec[u32] = a.union(&b).copied().collect();
+    assert(
+        all == Vec.from([1_u32, 2, 3, 4]) and a.len() == 3 and a.contains(3) and not a.contains(&4),
+    );
+    let one: Vec[u32] = a.symmetric_difference(&b).copied().collect();
+    assert(
+        one == Vec.from([1_u32, 2, 4]) and a.intersection(&b).count() == 1 and not a.is_disjoint(
+            &b,
+        ),
+    );
+    assert(
+        a.difference(&b).count() == 2 and not a.is_subset(&b) and a.is_superset(
+            &HashSet.from([2, 1]),
+        ),
+    );
+    var s: HashSet[String] = HashSet.new();
+    s.insert(String.from("x"));
+    assert(not s.insert(String.from("x")) and s.remove("x") and s.is_empty() and not s.remove("x"));
+}
+
+/// The words of a text by their first letter, without a copy of any.
+fn by_letter(text: str) effects [alloc, trap] -> HashMap[str, Vec[str]] in text {
+    var out: HashMap[str, Vec[str]] = HashMap.new();
+    for word in text.split(' ') {
+        out.entry(word[0..1]).or_default().push(word);
+    }
+    return out;
+}
+
+@test
+fn borrowed_texts_are_keys_and_values() effects [alloc, trap] {
+    let groups: HashMap[str, Vec[str]] = by_letter("ab cd ac ad ce");
+    let a: &Vec[str] = groups.get("a") orelse trap("it is there");
+    assert(a.join("+").as_str() == "ab+ac+ad" and groups.len() == 2);
+    var owned: HashMap[String, u32] = HashMap.new();
+    owned.insert(String.from("x"), 7);
+    let word_x: str = "x";
+    let key: &str = &word_x;
+    assert(owned.get(key) == Option.some(&7) and owned.contains_key("x"));
+    let names: Vec[&String] = owned.keys().collect();
+    assert(names.join(",").as_str() == "x");
+    var list: Vec[str] = Vec.new();
+    for words in groups.values() {
+        list.extend(words.iter().copied());
+    }
+    list.sort();
+    let taken: Vec[str] = core.mem.take(&mut list);
+    assert(list.is_empty() and taken.len() == 5 and taken[4] == "ce");
+    let none: Option[Vec[str]] = Option.none;
+    assert(none.unwrap_or_default().is_empty() and Option.some(3).unwrap_or_default() == 3);
+    let word: String = ['a', 'b'].iter().collect();
+    assert(word.as_str() == "ab");
+}

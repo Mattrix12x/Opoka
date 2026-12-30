@@ -1,0 +1,196 @@
+The output has to be exactly as it is described, and each line of it ends with a line break. Where nothing is said about wrong
+input, the input is right. "Alphabetical" is the order of the bytes.
+
+1 bills
+Friends share what they pay. Each line is `NAME AMOUNT: WHO WHO ..`: NAME has paid AMOUNT for the people after the colon. There is at
+least one, none is there twice, and NAME only counts as one of them if it is there too. Names consist of small letters. An amount
+is below 10^12 and is written as `7` or as `12.50`: digits, and maybe a point and exactly two digits after it. Skip empty lines.
+Each of the people bears the same part of the amount; the cents that are left over are borne by the first of them in the line, one cent each.
+Print for every name in the input, in alphabetical order, `NAME BALANCE`: what this one has paid minus what this one bears, as `+3.50`, `-0.05`
+or `0.00`. Then print how they can settle this: as long as there are debts, the one with the largest debt pays the one who still gets
+the most, as much as possible; of several with the same, it is the first in alphabetical order. Each payment is a line `NAME pays NAME AMOUNT`.
+If an amount is not written like that, print only `error in line N: AMOUNT`, for the first such line. Lines count from 1, and empty ones count too.
+Input:
+ann 10: ann bob cat
+bob 4.50: cat ann
+
+cat 0.05: bob
+Output:
+ann +4.41
+bob +1.12
+cat -5.53
+cat pays ann 4.41
+cat pays bob 1.12
+
+2 groups
+Write a generic type `Groups` for things of any type that can be compared, sorted and copied or cloned. It knows which things belong together. At
+first, each thing is alone in a group of its own. No operation but `list` may go through all things. The first line of the input is `texts` or
+`numbers`: the things are words, or whole numbers (i64), which are sorted by their value. The other lines are commands:
+- `join A B` makes one group of the group of A and the group of B, and prints how many things are in it, or `already` if they were in the same
+  group.
+- `same A B` prints `yes` or `no`, and `size A` prints how many things are in the group of A.
+- `undo` takes back the last `join` that made one group of two and has not been taken back, and prints `undone`, or `nothing to undo`.
+- `list` prints every group of at least two things on a line of its own: the things in their order, with spaces between them, and
+  the groups in the order of their first things. If there is none, it prints `none`.
+Input:
+numbers
+join 10 9
+join 10 -3
+join 9 -3
+join 5 5
+same 9 -3
+join 7 8
+list
+undo
+undo
+size 9
+same 10 -3
+list
+Output:
+2
+3
+already
+already
+yes
+2
+-3 9 10
+7 8
+undone
+undone
+2
+no
+9 10
+
+3 patterns
+Each line is `PATTERN TEXT`, with one space between them, or only `PATTERN`; then the text is empty. Neither of them has spaces in it, and the text
+can have any other characters, such as `ż`. Skip empty lines. A pattern is built like this:
+- A small letter or a digit stands for itself, and `.` for any one character.
+- `[acx-z]` stands for one of the characters in the brackets, here `a`, `c`, `x`, `y` or `z`, and `[^acx-z]` for one character that is none of
+  them. In the brackets there is at least one small letter, digit or range. A range has a small letter or a digit on both sides,
+  and the first of them does not come after the second in the order of the characters.
+- `(P)` is the pattern P. After a letter, a digit, `.`, brackets or `(P)`, there can be one of `*` (any number of times, also none), `+` (at least once)
+  and `?` (once or not at all).
+- `PQ` is P and then Q, and `P|Q` is P or Q. `|` binds less than everything else. The parts P and Q are never left out: `()`, `a|` and `|a` are
+  mistakes.
+Print for each line how many characters the longest beginning of the text has that the pattern describes as a whole. This can be `0`. If it describes
+none, not even the empty one, print `none`. If the pattern is not built like this, print `error: pattern`. A line may not take long, whatever the pattern is.
+Input:
+a*b aaabc
+(ab|a)(c|bcd)? abcde
+[^0-9]+ żó5
+x|yz yy
+(a|b
+a? b
+(a*)*c aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Output:
+4
+4
+2
+none
+error: pattern
+0
+none
+
+4 sheet
+Each line is `CELL = FORMULA`. A cell is a capital letter and a number from 1 to 99, such as `B12`. If a cell comes again, the later formula replaces
+the earlier one. Skip empty lines. A formula consists of these parts, with any number of spaces between them:
+- whole numbers without a sign, not larger than 9223372036854775807, and cells. A cell without a formula is 0.
+- `+ - * /` between two values, with the usual meaning: `*` and `/` before `+` and `-`, and otherwise from left to right. A division drops what is
+  behind the point: `(0 - 7) / 2` is -3. There is no sign in front of a value.
+- parentheses
+- `sum(A1:B3)`, the sum of all cells in this rectangle. The first cell has neither a later letter nor a larger number than the second.
+All values are i64. Print each cell that has a formula, sorted by the letter and then by the number, as `B12 = 5`, or with the first of these mistakes
+that it has:
+- `B12 error: syntax`, if the formula is not built like this
+- `B12 error: circle`, if the formula has the cell itself in it, or cells whose formulas lead back to it. All cells of a rectangle count, and
+  it does not matter whether a value is needed in the end. Formulas with a mistake of syntax lead nowhere.
+- Otherwise the value is calculated: first the left side, then the right side, then what is done with them. A sum begins with 0 and adds the cells
+  letter by letter, and for each letter from the smallest number to the largest. The first thing that goes wrong is printed:
+  `error: overflow`, `error: division by zero`, or `error: needs A1`, if the cell A1, whose value would come next, has a mistake of any kind.
+Input:
+A1 = 2 + 3 * (B1 - 1)
+B1 = 10 / 3
+A2 = sum(A1:B1) - C9
+C1 = D1
+D1 = C1 + 1
+E1 = 5 / (B1 - 3) + C1
+F1 = B1 + C1
+B1 = 11 / 3
+G10 = -5
+G9 = A1 A2
+Output:
+A1 = 8
+A2 = 11
+B1 = 3
+C1 error: circle
+D1 error: circle
+E1 error: division by zero
+F1 error: needs C1
+G9 error: syntax
+G10 error: syntax
+
+5 pipes
+The first line of the input has steps, with ` | ` between them. All other lines, empty ones too, are a text. The first step gets the lines of the
+text, each other step gets the lines that the one before gives, and the program prints the lines that the last one gives. Words of a line are what is
+between its spaces. The steps are:
+- `upper`: the letters a to z become capitals. `backwards`: the characters of each line in the opposite order; lines can have characters such as `ż`.
+- `sort`: the lines in alphabetical order. `sort N`: the lines sorted by their word number N, counted from 1; lines that do not have it come
+  first, and lines with the same word stay in their order.
+- `unique`: without lines that were there before, anywhere.
+- `with WORD`, `without WORD`: only the lines that have, or do not have, WORD anywhere in them, also inside of a word.
+- `replace OLD NEW`: each OLD in a line becomes NEW, from left to right.
+- `first N`, `last N`: at most N lines from the beginning or the end.
+- `number`: each line gets its number, counted from 1, and `: ` in front of it. `count`: one line with the number of lines.
+- `save NAME`: gives the lines as they are, and remembers them under this name. `add NAME`: the lines, and after them those that an
+  earlier step has remembered last under this name.
+N consists of digits only and is from 1 to 999999. If a step is not like that, or if no step before an `add` saves its name, print only
+`error: step K`, for the first such step, counted from 1.
+Input:
+save all | with an | sort 2 | number | add all | last 6 | upper
+one banana 7
+pear 12
+
+two mango 3
+an apple 9
+Output:
+3: TWO MANGO 3
+ONE BANANA 7
+PEAR 12
+
+TWO MANGO 3
+AN APPLE 9
+
+6 changes
+The input has two texts, with the line `====` between them. No other line is like that. Each text has any number of lines, also none. Print how the
+first one becomes the second one, so that as many lines as possible are kept. There can be several ways. Choose like this, from the beginning: if the
+next lines of both texts are the same, they are kept. Otherwise the next line of the first text is removed, if after that still as many lines as
+possible can be kept, and if not, the next line of the second text is added.
+Print a line that is removed as `- LINE`, and one that is added as `+ LINE`. A kept line is only printed, as `= LINE`, if the line directly before it
+or directly after it is removed or added. For all other kept lines that follow each other, print one line `(N the same)`. At
+the end print `kept=N removed=N added=N`.
+Input:
+a
+b
+c
+d
+e
+f
+====
+a
+b
+c
+x
+e
+d
+f
+g
+Output:
+(2 the same)
+= c
+- d
++ x
+= e
++ d
+= f
++ g
+kept=5 removed=1 added=3

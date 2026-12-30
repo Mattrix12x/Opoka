@@ -1,0 +1,30 @@
+(pub struct Point
+  (x i32)
+  (y i32))
+
+(pub enum Shape
+  (circle (center Point) (radius u32))
+  (rect (min Point) (max Point)))
+
+(pub enum SumError
+  (overflow))
+
+(pub fn sum ((values (in (slice i64)))) i64
+  :fails SumError
+  (var total i64 0)
+  (for (v values)
+    (set total (orelse (checked-add total v) (fail SumError.overflow))))
+  (return total))
+
+(pub fn area ((shape (in Shape))) u64
+  (match shape
+    ((Shape.circle :radius radius ..)
+      (let r u64 (u64.from radius))
+      (return (* 3 r r)))
+    ((Shape.rect :min min :max max)
+      (let w u64 (u64.from (abs (- max.x min.x))))
+      (let h u64 (u64.from (abs (- max.y min.y))))
+      (return (* w h)))))
+
+(pub fn max ((T Ord)) ((a T) (b T)) T
+  (return (if (>= a b) a b)))

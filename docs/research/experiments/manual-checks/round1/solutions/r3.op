@@ -1,0 +1,9 @@
+fn sum_between(values: Span[i32], low: i32, high: i32) -> i32 {
+    var sum: i32 = 0;
+    for v in values {
+        if *v > low and *v < high {
+            sum += *v;
+        }
+    }
+    return sum;
+}

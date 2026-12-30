@@ -1,0 +1,77 @@
+//! Uses zlib through the declarations that `opc bind zlib.h` makes. It is run with `-l z`.
+
+use core.c;
+use core.c.CStr;
+use core.mem;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.io;
+use zlib;
+use zlib.ZStream;
+
+/// Compresses with one call.
+fn squeezed(data: Span[u8]) effects [alloc, trap] -> Vec[u8] {
+    unsafe("`out` has as many bytes as zlib may need") {
+        var length: zlib.ULongf = zlib.compress_bound(u64.from(data.len()));
+        var out: Vec[u8] = Vec.new();
+        for _ in 0..usize.truncate(length) {
+            out.push(0);
+        }
+        let done: c.Int = zlib.compress2(
+            out.span_mut().ptr(),
+            PtrMut.from(&mut length),
+            data.ptr(),
+            u64.from(data.len()),
+            zlib.Z_BEST_COMPRESSION,
+        );
+        assert(done == zlib.Z_OK);
+        out.truncate(usize.truncate(length));
+        return out;
+    }
+}
+
+/// Restores with a stream, 100 bytes at a time.
+fn restored(data: Span[u8]) effects [alloc, trap] -> Vec[u8] {
+    var out: Vec[u8] = Vec.new();
+    var part: [u8; 100] = [0; 100];
+    unsafe("the stream has the size that zlib is told, and its pointers lead to what is there") {
+        var s: ZStream = ZStream.default();
+        s.next_in = data.ptr().as_mut_ptr();
+        s.avail_in = u32.truncate(data.len());
+        let started: c.Int = zlib.inflate_init(
+            PtrMut.from(&mut s),
+            zlib.ZLIB_VERSION.ptr(),
+            i32.truncate(mem.size_of[ZStream]()),
+        );
+        assert(started == zlib.Z_OK);
+        loop {
+            s.next_out = PtrMut.from(&mut part).cast[u8]();
+            s.avail_out = 100;
+            let done: c.Int = zlib.inflate(PtrMut.from(&mut s), zlib.Z_NO_FLUSH);
+            assert(done == zlib.Z_OK or done == zlib.Z_STREAM_END);
+            out.extend(part.span()[0..100 - usize.from(s.avail_out)]);
+            if done == zlib.Z_STREAM_END {
+                break;
+            }
+        }
+        let _ = zlib.inflate_end(PtrMut.from(&mut s));
+    }
+    return out;
+}
+
+fn main() effects [alloc, io, trap] {
+    var text: String = String.new();
+    for i in 0_u32..200 {
+        text.write(f"line {i} of the text\n");
+    }
+    let small: Vec[u8] = squeezed(text.as_str().as_bytes());
+    let again: Vec[u8] = restored(small.span());
+    assert(small.len() < text.len() / 4 and again.span() == text.as_str().as_bytes());
+    var sum: c.ULong = 0;
+    unsafe("the version is a string that is always there, and the sums are of bytes that are there") {
+        assert(CStr.from_ptr(zlib.zlib_version()).as_bytes()[0] == b'1');
+        sum = zlib.crc32(0, again.span().ptr(), u32.truncate(again.len()));
+        assert(sum == zlib.crc32(0, text.as_str().as_bytes().ptr(), u32.truncate(text.len())));
+    }
+    io.println(f"{text.len()} bytes and the sum {sum:x}");
+}

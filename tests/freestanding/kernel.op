@@ -1,0 +1,204 @@
+//! Code for a kernel, whose registers for floats and vectors belong to the programs that it runs. This fills them
+//! with numbers, works, takes exceptions, and looks whether they are still there.
+
+use board;
+use core.arch.InterruptFrame;
+use core.ptr.PtrMut;
+use core.trap.TrapReport;
+
+struct Record {
+    key: u32,
+    rest: [u64; 40],
+}
+
+/// Fills all registers for vectors with one number, or stores the first 8 bytes of each. The assembler takes such
+/// instructions in code for a kernel only if it is told to.
+@cfg(arch("aarch64"))
+fn vectors(fill: bool, out: &mut [u64; 32]) effects [io] {
+    unsafe("nothing else uses these registers") {
+        if fill {
+            asm(
+                ".arch_extension simd",
+                "mov x9, #(3 << 20)",
+                "msr cpacr_el1, x9",
+                "isb",
+                "mov x9, #0x5a5a",
+                ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
+                "dup v\\n\\().2d, x9",
+                ".endr",
+                out("x9"),
+            );
+        } else {
+            asm(
+                ".arch_extension fp",
+                ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
+                "str d\\n, [{0}, #(8 * \\n)]",
+                ".endr",
+                in(reg) PtrMut.from(out),
+            );
+        }
+    }
+}
+
+@cfg(arch("x86_64"))
+fn vectors(fill: bool, out: &mut [u64; 32]) effects [io] {
+    unsafe("nothing else uses these registers") {
+        if fill {
+            asm(
+                "mov rax, cr0",
+                "and eax, 0xfffffffb",
+                "or eax, 2",
+                "mov cr0, rax",
+                "mov rax, cr4",
+                "or eax, 0x600",
+                "mov cr4, rax",
+                "mov eax, 0x5a5a",
+                ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+                "movq xmm\\n, rax",
+                ".endr",
+                out("rax"),
+            );
+        } else {
+            asm(
+                ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+                "movq [{0} + 8 * \\n], xmm\\n",
+                "movq [{0} + 8 * \\n + 128], xmm\\n",
+                ".endr",
+                in(reg) PtrMut.from(out),
+            );
+        }
+    }
+}
+
+/// Work of every kind that needs no floats: large values that are copied, texts, memory, and numbers of all sizes.
+@inline(never)
+fn work(seed: u64) effects [alloc, io, trap] -> u64 {
+    var list: Vec[Record] = Vec.new();
+    var keys: Vec[u32] = Vec.new();
+    var x: u64 = seed;
+    for i in 0..20_u32 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        list.push(Record(key: u32.truncate(x >> 40), rest: [x ^ u64.from(i); 40]));
+        keys.push(list[list.len() - 1].key);
+    }
+    keys.span_mut().sort();
+    list.span_mut().swap(3, 4);
+    var sum: u128 = 1;
+    for r in list.span() {
+        sum = sum.wrapping_mul(u128.from(r.rest[39])).wrapping_add(u128.from(r.key));
+        sum = sum ^ (sum.checked_rem(u128.from(r.rest[0] | 1)) orelse 0);
+    }
+    let text: String = String.format(f"{sum:>45} {keys[3]:x} {sum.count_ones()}");
+    var bits: u64 = 0;
+    for b in text.as_str().as_bytes() {
+        bits = bits.rotate_left(5) ^ u64.from(*b) ^ u64.from(b.count_ones());
+    }
+    return bits;
+}
+
+/// Handles the instruction for breakpoints: it does some work, and changes a register.
+@cfg(arch("aarch64"))
+@interrupt
+fn on_breakpoint(frame: &mut InterruptFrame) effects [io] {
+    frame.x[0] = frame.x[0] ^ busy(frame.elr);
+    frame.elr = frame.elr.wrapping_add(4);
+}
+
+@cfg(arch("x86_64"))
+@interrupt
+fn on_breakpoint(frame: &mut InterruptFrame) effects [io] {
+    frame.rax = frame.rax ^ busy(frame.rip);
+}
+
+/// Something for a handler to do. It gives 1.
+@inline(never)
+fn busy(seed: u64) effects [] -> u64 {
+    var x: u64 = seed;
+    var all: [u64; 32] = [1; 32];
+    for y in all.span_mut() {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *y = x ^ u64.from(x.count_ones());
+    }
+    return (all[31] | 1) & 1;
+}
+
+@cfg(arch("aarch64"))
+@naked
+@section(".text.vectors")
+@align(2048)
+extern "c" fn table() effects [io] {
+    unsafe("only the processor comes here") {
+        asm(
+            ".rept 4",
+            "b .",
+            ".balign 128",
+            ".endr",
+            "b {0}",
+            in(sym) on_breakpoint,
+            options(noreturn),
+        );
+    }
+}
+
+/// Lets the handler change 1000 to 1001.
+@cfg(arch("aarch64"))
+fn breakpoint() effects [io] -> u64 {
+    var x: u64 = 1000;
+    unsafe("the table has a place for this exception, and the handler goes on behind the instruction") {
+        asm(
+            "adrp x9, {0}",
+            "add x9, x9, :lo12:{0}",
+            "msr vbar_el1, x9",
+            "isb",
+            in(sym) table,
+            out("x9"),
+        );
+        asm("brk #1", inout("x0") x);
+    }
+    return x;
+}
+
+@cfg(arch("x86_64"))
+@align(16)
+static var TABLE: [[u64; 2]; 4] = [[0; 2]; 4];
+
+@cfg(arch("x86_64"))
+fn breakpoint() effects [io] -> u64 {
+    var x: u64 = 1000;
+    var at: u64 = 0;
+    unsafe("the table has a place for this exception, and the handler goes on behind the instruction") {
+        asm("lea {0}, [rip + {1}]", out(reg) at, in(sym) on_breakpoint);
+        TABLE[3] = [(at & 0xffff) | 0x8e00_0008_0000 | ((at & 0xffff_0000) << 32), at >> 32];
+        var place: [u64; 2] = [63 << 48, u64.from(PtrMut.from(&mut TABLE).addr())];
+        asm("lidt [{0} + 6]", in(reg) PtrMut.from(&mut place));
+        asm("int3", inout("rax") x);
+    }
+    return x;
+}
+
+@entry
+fn start() effects [alloc, io, trap] -> never {
+    var before: [u64; 32] = [0; 32];
+    vectors(true, &mut before);
+    let first: u64 = work(7);
+    let changed: u64 = breakpoint();
+    let again: u64 = work(7);
+    let other: u64 = work(8);
+    var after: [u64; 32] = [0; 32];
+    vectors(false, &mut after);
+    var same: bool = true;
+    for x in after.span() {
+        same = same and *x == 0x5a5a;
+    }
+    board.write(first == again and first != other ? "work: right\n" : "work: WRONG\n");
+    board.write(changed == 1001 ? "handler: right\n" : "handler: WRONG\n");
+    board.write(same ? "vectors: untouched\n" : "vectors: CHANGED\n");
+    board.leave(0);
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    board.write(report.what);
+    board.write(report.place);
+    board.leave(3);
+}

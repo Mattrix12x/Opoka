@@ -1,0 +1,186 @@
+//! What the specification says about threads, tasks and pointers, one rule after another: chapters 08 and 11.
+//! run: opc test --native rules_threads.op
+
+use alloc.arc.Arc;
+use alloc.deque.VecDeque;
+use alloc.rc.Rc;
+use core.cell.Cell;
+use core.mem.align_of;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use std.sync.Mutex;
+use std.sync.OnceLock;
+use std.sync.RwLock;
+use std.sync.Sender;
+use std.sync.channel;
+use std.thread;
+
+fn moves[ref T: Send]() effects [] -> u32 {
+    return 1;
+}
+
+fn shares[ref T: Sync]() effects [] -> u32 {
+    return 1;
+}
+
+struct Parts {
+    a: Vec[u32],
+    b: fn(u32) -> u32,
+}
+
+type Shared = &Parts;
+
+type Exclusive = &mut Cell[u32];
+
+type Marked = Box[dyn Calls + Send];
+
+type Together = &dyn Calls + Sync;
+
+trait Calls {
+    fn call(&self) -> u32;
+}
+
+/// CON-2, CON-3, CON-4: who may go to another thread, and who may be used by several. What may not is in `codes.txt`.
+@test
+fn con_4_what_may_cross() {
+    let own: u32 = moves[u32]() + moves[Parts]() + moves[Shared]() + moves[Exclusive]() + moves[
+        Marked,
+    ]() + moves[Together]();
+    assert(own == 6);
+    let views: u32 = moves[Span[u32]]() + moves[SpanMut[Cell[u32]]]() + moves[
+        (u8, String),
+    ]() + moves[[Cell[u8]; 3]]();
+    assert(views == 4);
+    let library: u32 = moves[VecDeque[u32]]() + moves[Mutex[Cell[u32]]]() + moves[
+        Arc[String],
+    ]() + moves[Sender[Cell[u8]]]() + moves[Cell[u32]]();
+    assert(library == 5);
+    let all: u32 = shares[Parts]() + shares[Mutex[Cell[u32]]]() + shares[RwLock[String]]() + shares[
+        OnceLock[u32],
+    ]() + shares[Atomic[u32]]();
+    assert(all == 5 and shares[Arc[u32]]() + shares[Sender[Cell[u8]]]() == 2);
+}
+
+/// CON-6: a scope ends when its threads have, and lends them what is around it.
+@test
+fn con_6_scopes() effects [alloc, block, trap] {
+    var parts: [u32; 4] = [0; 4];
+    var s: thread.Scope = thread.Scope.new();
+    for p in &mut parts {
+        s.spawn(fn [p] () {
+            thread.yield_now();
+            *p = 7;
+        });
+    }
+    s.wait();
+    assert(parts == [7; 4]);
+}
+
+struct Bad {
+    n: u32,
+}
+
+/// CON-7, CON-8: threads of their own, whose failures are values.
+@test
+fn con_8_failures_in_threads() effects [alloc, block, trap] {
+    let h: thread.JoinHandle[Result[u32, Bad]] = thread.spawn(fn () -> Result[u32, Bad] {
+        return Result.err(Bad(n: 4));
+    });
+    match h.join() {
+        Result.ok(_) => trap("this failed"),
+        Result.err(e) => assert(e.n == 4),
+    }
+}
+
+/// CON-14: a task or a thread that should stop looks at a flag.
+@test
+fn con_14_stopping() effects [alloc, block, trap] {
+    let stop: Atomic[bool] = Atomic.new(false);
+    let rounds: Atomic[u32] = Atomic.new(0);
+    var s: thread.Scope = thread.Scope.new();
+    s.spawn(fn [&stop, &rounds] () {
+        while not stop.load(Ordering.acquire) {
+            rounds.store(1, Ordering.release);
+            thread.yield_now();
+        }
+    });
+    while rounds.load(Ordering.acquire) == 0 {
+        thread.yield_now();
+    }
+    stop.store(true, Ordering.release);
+    s.wait();
+}
+
+/// CON-21: a channel without room hands each value over.
+@test
+fn con_21_channels() effects [alloc, block, trap] {
+    let (tx, rx) = channel[String](0);
+    let tx2: Sender[String] = tx.clone();
+    var s: thread.Scope = thread.Scope.new();
+    s.spawn(fn [tx] () {
+        assert(tx.send(String.from("a")));
+    });
+    s.spawn(fn [tx2] () {
+        assert(tx2.send(String.from("a")));
+    });
+    assert(
+        (rx.receive() orelse trap("one")).as_str() == "a" and (rx.receive() orelse trap(
+            "two",
+        )).as_str() == "a",
+    );
+    assert(rx.receive().is_none() and rx.try_receive().is_none());
+    s.wait();
+}
+
+static TABLE: Mutex[u32] = Mutex.new(1);
+
+static HITS: Atomic[u64] = Atomic.new(0);
+
+/// CON-22, CON-24: the guard gives the value, and its end gives the lock back. A lock can be a static.
+@test
+fn con_24_shared_state() effects [alloc, block, trap] {
+    var s: thread.Scope = thread.Scope.new();
+    for _ in 0..3 {
+        s.spawn(fn () {
+            for _ in 0..10 {
+                *TABLE.lock() += 1;
+                let _ = HITS.fetch_add_wrapping(1, Ordering.relaxed);
+            }
+        });
+    }
+    s.wait();
+    assert(*TABLE.lock() == 31 and HITS.load(Ordering.relaxed) == 30);
+}
+
+/// CON-23
+@test
+fn con_23_shared_owners() effects [alloc, block, trap] {
+    let a: Arc[Vec[u32]] = Arc.new(Vec.from([1, 2, 3]));
+    let b: Arc[Vec[u32]] = a.clone();
+    let h: thread.JoinHandle[u32] = thread.spawn(fn [b] () -> u32 {
+        return b.iter().copied().sum();
+    });
+    assert(h.join() == 6 and a.len() == 3);
+    let r: Rc[u32] = Rc.new(5);
+    let q: Rc[u32] = r.clone();
+    assert(*r + *q == 10);
+}
+
+/// UNS-11: where pointers come from, and what is safe to ask.
+@test
+fn uns_11_pointers() {
+    var v: [u16; 4] = [1, 2, 3, 4];
+    let p: PtrMut[u16] = PtrMut.from(&mut v).cast[u16]();
+    let q: PtrMut[u16] = PtrMut.from_address(p.addr());
+    assert(p == q and p.addr() % align_of[u16]() == 0 and not Ptr.from(&v).is_null());
+    unsafe("everything stays inside of v, which nothing else uses until the end of the block") {
+        p.add(3).write(9);
+        assert(p.add(3).read() == 9 and p.add(4).sub(4) == p and *p.add(1).as_ref() == 2);
+        let whole: SpanMut[u16] = SpanMut.from_raw(p, 4);
+        whole[0] = 8;
+        assert(Span.from_raw(p.as_ptr(), 2)[0] == 8);
+    }
+    assert(v == [8, 2, 3, 9]);
+}

@@ -1,0 +1,277 @@
+diff --git a/compiler/crates/opoka-asm/src/lib.rs b/compiler/crates/opoka-asm/src/lib.rs
+index 9b52415..da88e59 100644
+--- a/compiler/crates/opoka-asm/src/lib.rs
++++ b/compiler/crates/opoka-asm/src/lib.rs
+@@ -7,6 +7,7 @@
+ //! assembler, for x86-64 in Intel syntax.
+ 
+ mod aarch64;
++mod riscv64;
+ mod machine;
+ mod x86_64;
+ 
+@@ -44,6 +45,7 @@ fn named(arch: Arch, name: &str) -> Option<Reg> {
+     match arch {
+         Arch::X86_64 => x86_64::named(name),
+         Arch::Aarch64 => aarch64::named(name),
++        Arch::Riscv64 => riscv64::named(name),
+     }
+ }
+ /// The name of a register for so many bytes.
+@@ -51,6 +53,7 @@ fn name(arch: Arch, r: Reg, bytes: u32) -> String {
+     match arch {
+         Arch::X86_64 => x86_64::name(r, bytes),
+         Arch::Aarch64 => aarch64::name(r, bytes),
++        Arch::Riscv64 => riscv64::name(r, bytes),
+     }
+ }
+ /// The name of a register for a letter in the template, as in `{0:e}`.
+@@ -58,6 +61,7 @@ fn view(arch: Arch, r: Reg, letter: &str) -> Option<String> {
+     match arch {
+         Arch::X86_64 => x86_64::view(r, letter),
+         Arch::Aarch64 => aarch64::view(r, letter),
++        Arch::Riscv64 => riscv64::view(r, letter),
+     }
+ }
+ /// The registers of a class, in the order in which operands get them.
+@@ -65,6 +69,7 @@ fn class(arch: Arch, name: &str) -> Option<Vec<Reg>> {
+     match arch {
+         Arch::X86_64 => x86_64::class(name),
+         Arch::Aarch64 => aarch64::class(name),
++        Arch::Riscv64 => riscv64::class(name),
+     }
+ }
+ /// Why a register cannot be an operand, if it cannot.
+@@ -72,12 +77,14 @@ fn reserved(arch: Arch, r: Reg) -> Option<&'static str> {
+     match arch {
+         Arch::X86_64 => x86_64::reserved(r),
+         Arch::Aarch64 => aarch64::reserved(r),
++        Arch::Riscv64 => riscv64::reserved(r),
+     }
+ }
+ /// The registers and the classes that there are, in words, and the class for floats.
+ fn known(arch: Arch) -> (&'static str, &'static str, &'static str) {
+     match arch {
+         Arch::X86_64 => ("rax to r15, their parts such as eax and al, and xmm0 to xmm15", "reg, reg_abcd and xmm_reg, and `sym` for the name of a function or a static", "xmm_reg"),
++        Arch::Riscv64 => ("x5 to x31 and f0 to f31, also by their other names", "reg and freg, and `sym` for the name of a function or a static", "freg"),
+         Arch::Aarch64 => ("x0 to x30, their halves w0 to w30, and v0 to v31 with their parts q0, d0, s0, h0 and b0", "reg and vreg, and `sym` for the name of a function or a static", "vreg"),
+     }
+ }
+@@ -259,6 +266,7 @@ pub fn function(symbol: &str, asm: &Asm, plan: &Plan, types: &[Option<Type>]) ->
+     let (before, after) = match plan.arch {
+         Arch::X86_64 => x86_64::around(asm, plan, types),
+         Arch::Aarch64 => aarch64::around(asm, plan, types),
++        Arch::Riscv64 => riscv64::around(asm, plan, types),
+     };
+     wrapped(&Frame { symbol, ..Frame::default() }, &format!("    .cfi_startproc\n{before}"), &plan.text, &format!("{after}    .cfi_endproc\n"))
+ }
+diff --git a/compiler/crates/opoka-asm/src/machine.rs b/compiler/crates/opoka-asm/src/machine.rs
+index a633677..387ab2d 100644
+--- a/compiler/crates/opoka-asm/src/machine.rs
++++ b/compiler/crates/opoka-asm/src/machine.rs
+@@ -13,6 +13,7 @@ pub fn start(target: &Target, features: &Features) -> String {
+         // Code for a kernel does not need floats, and what is off stays off.
+         Arch::Aarch64 if target.kernel => AARCH64_START.replace(AARCH64_FLOATS, ""),
+         Arch::Aarch64 => AARCH64_START.into(),
++        Arch::Riscv64 => unreachable!("only Linux is tried"),
+     }
+ }
+ 
+@@ -103,6 +104,7 @@ pub fn handler(target: &Target, features: &Features, params: usize) -> String {
+     match target.arch {
+         Arch::X86_64 => x86_64_handler(target, features, params),
+         Arch::Aarch64 => aarch64_handler(target, params),
++        Arch::Riscv64 => unreachable!("only Linux is tried"),
+     }
+ }
+ 
+diff --git a/compiler/crates/opoka-codegen-cranelift/Cargo.toml b/compiler/crates/opoka-codegen-cranelift/Cargo.toml
+index 5eebe94..b05c0e9 100644
+--- a/compiler/crates/opoka-codegen-cranelift/Cargo.toml
++++ b/compiler/crates/opoka-codegen-cranelift/Cargo.toml
+@@ -11,7 +11,7 @@ publish.workspace = true
+ opoka-asm.workspace = true
+ opoka-lir.workspace = true
+ opoka-target.workspace = true
+-cranelift-codegen = { version = "0.138", default-features = false, features = ["std", "unwind", "x86", "arm64", "incremental-cache"] }
++cranelift-codegen = { version = "0.138", default-features = false, features = ["std", "unwind", "x86", "arm64", "riscv64", "incremental-cache"] }
+ cranelift-frontend = "0.138"
+ cranelift-module = "0.138"
+ cranelift-object = "0.138"
+diff --git a/compiler/crates/opoka-codegen-cranelift/src/numbers.rs b/compiler/crates/opoka-codegen-cranelift/src/numbers.rs
+index a462ca2..e9970ed 100644
+--- a/compiler/crates/opoka-codegen-cranelift/src/numbers.rs
++++ b/compiler/crates/opoka-codegen-cranelift/src/numbers.rs
+@@ -147,6 +147,9 @@ impl Body<'_, '_, '_> {
+ 
+     pub fn overflowing(&mut self, k: Overflowing, x: Value, y: Value) -> Answer<(Value, Value)> {
+         let wide = self.type_of(x) == types::I128;
++        if self.unit.lir.target.arch == opoka_target::Arch::Riscv64 && !(wide && matches!(k, Overflowing::MulSigned | Overflowing::MulUnsigned)) {
++            return Ok(self.overflowing_by_hand(k, x, y));
++        }
+         Ok(match k {
+             Overflowing::AddSigned => self.b.ins().sadd_overflow(x, y),
+             Overflowing::AddUnsigned => self.b.ins().uadd_overflow(x, y),
+@@ -160,6 +163,40 @@ impl Body<'_, '_, '_> {
+             Overflowing::MulUnsigned => self.b.ins().umul_overflow(x, y),
+         })
+     }
++    /// For a processor without flags.
++    fn overflowing_by_hand(&mut self, k: Overflowing, x: Value, y: Value) -> (Value, Value) {
++        let t = self.type_of(x);
++        let zero = if t == types::I128 { let z = self.b.ins().iconst(types::I64, 0); self.b.ins().uextend(t, z) } else { self.b.ins().iconst(t, 0) };
++        match k {
++            Overflowing::AddUnsigned => {
++                let v = self.b.ins().iadd(x, y);
++                (v, self.b.ins().icmp(IntCC::UnsignedLessThan, v, x))
++            }
++            Overflowing::SubUnsigned => {
++                let v = self.b.ins().isub(x, y);
++                (v, self.b.ins().icmp(IntCC::UnsignedLessThan, x, y))
++            }
++            Overflowing::AddSigned | Overflowing::SubSigned => {
++                // The sign of the result is wrong where both operands agree about it, or where they do not.
++                let add = k == Overflowing::AddSigned;
++                let v = if add { self.b.ins().iadd(x, y) } else { self.b.ins().isub(x, y) };
++                let a = self.b.ins().bxor(x, v);
++                let b = if add { self.b.ins().bxor(y, v) } else { self.b.ins().bxor(x, y) };
++                let c = self.b.ins().band(a, b);
++                (v, self.b.ins().icmp(IntCC::SignedLessThan, c, zero))
++            }
++            _ => {
++                let v = self.b.ins().imul(x, y);
++                let (high, expected) = if k == Overflowing::MulSigned {
++                    let sign = self.b.ins().sshr_imm_u(v, t.bits() as i64 - 1);
++                    (self.b.ins().smulhi(x, y), sign)
++                } else {
++                    (self.b.ins().umulhi(x, y), zero)
++                };
++                (v, self.b.ins().icmp(IntCC::NotEqual, high, expected))
++            }
++        }
++    }
+     /// Whether a product of 128 bits is not the exact one: dividing it does not lead back.
+     fn wide_overflow(&mut self, a: Value, b: Value, v: Value, signed: bool) -> Answer<Value> {
+         let (check, done) = (self.b.create_block(), self.b.create_block());
+diff --git a/compiler/crates/opoka-codegen-llvm/src/function.rs b/compiler/crates/opoka-codegen-llvm/src/function.rs
+index d7b3840..f676e4a 100644
+--- a/compiler/crates/opoka-codegen-llvm/src/function.rs
++++ b/compiler/crates/opoka-codegen-llvm/src/function.rs
+@@ -351,6 +351,7 @@ impl Writer<'_, '_> {
+             Op::Pause => match self.u.arch {
+                 Arch::X86_64 => self.put_call("call void asm sideeffect \"pause\", \"~{memory}\"()"),
+                 Arch::Aarch64 => self.put_call("call void asm sideeffect \"yield\", \"~{memory}\"()"),
++                Arch::Riscv64 => {}
+             },
+             Op::Call(c, args) => {
+                 let (to, s) = match c {
+@@ -537,6 +538,7 @@ impl Writer<'_, '_> {
+             constraints.extend(match self.u.arch {
+                 Arch::X86_64 => ["~{dirflag}", "~{fpsr}", "~{flags}"].map(String::from).to_vec(),
+                 Arch::Aarch64 => vec!["~{cc}".into()],
++                Arch::Riscv64 => Vec::new(),
+             });
+         }
+         let result = match &gives[..] {
+diff --git a/compiler/crates/opoka-codegen-llvm/src/lib.rs b/compiler/crates/opoka-codegen-llvm/src/lib.rs
+index 391d916..dde5264 100644
+--- a/compiler/crates/opoka-codegen-llvm/src/lib.rs
++++ b/compiler/crates/opoka-codegen-llvm/src/lib.rs
+@@ -105,7 +105,7 @@ pub fn text(m: &Module, name: &str, cpu: Option<&Cpu>) -> Answer<String> {
+     }
+     let mut unit = Unit { m, needed: BTreeSet::new(), places: Places::new(m, name), arch: m.target.arch, named: BTreeSet::new(), told: cpu.map_or("", |c| &c.told) };
+     // Without this, the name of a file that is only there for a moment would be part of the result.
+-    let mut out = format!("source_filename = {}\ntarget triple = \"{}\"\n", self::name(name), m.target.triple);
++    let mut out = format!("source_filename = {}\ntarget triple = \"{}\"\n", self::name(name), clang_triple(m.target));
+     for d in &m.data {
+         data(&mut out, m, d);
+     }
+@@ -200,6 +200,7 @@ fn features(m: &Module, told: &str, own: &Features) -> String {
+         _ if !m.target.kernel => &[],
+         Arch::X86_64 => &["-x87", "-mmx", "-sse", "-sse2", "+soft-float"],
+         Arch::Aarch64 => &["-fp-armv8", "-neon"],
++        Arch::Riscv64 => &[],
+     };
+     let strict = m.target.aligns().then_some("+strict-align");
+     let told = Some(told).filter(|t| !t.is_empty());
+@@ -240,6 +241,10 @@ pub struct Cpu {
+     told: String,
+ }
+ 
++fn clang_triple(t: &Target) -> &'static str {
++    if t.arch == Arch::Riscv64 { "riscv64-unknown-linux-gnu" } else { t.triple }
++}
++
+ /// How Clang is told about a processor.
+ fn option(target: &Target, name: &str) -> String {
+     format!("{}={name}", if target.arch == Arch::X86_64 { "-march" } else { "-mcpu" })
+@@ -250,7 +255,7 @@ pub fn cpu(target: &Target, name: &str) -> Answer<Cpu> {
+     let clang = compiler();
+     let ask = |more: &[&str]| -> Answer<String> {
+         let mut c = Command::new(&clang);
+-        c.arg(format!("--target={}", target.triple)).arg(option(target, name)).args(more).args(["-x", "c", "-"]).stdin(std::process::Stdio::null());
++        c.arg(format!("--target={}", clang_triple(target))).arg(option(target, name)).args(more).args(["-x", "c", "-"]).stdin(std::process::Stdio::null());
+         let done = c.output().map_err(|e| format!("only Clang knows processors by their names, and `{clang}` cannot be run: {e}"))?;
+         let said = String::from_utf8_lossy(&done.stderr);
+         if !done.status.success() {
+@@ -277,7 +282,7 @@ pub fn compile(text: &Path, out: &Path, target: &Target, cpu: Option<&Cpu>) -> A
+     let clang = compiler();
+     let run = |more: &[&str]| {
+         let mut c = Command::new(&clang);
+-        c.arg(format!("--target={}", target.triple));
++        c.arg(format!("--target={}", clang_triple(target)));
+         // Code without a system can stand anywhere too, but it finds everything without a table of addresses,
+         // and no C library takes over what looks like one of its functions.
+         c.args(if target.hosted() { &["-fPIC"][..] } else { &["-fPIE", "-ffreestanding"] });
+diff --git a/compiler/crates/opoka-link/src/image.rs b/compiler/crates/opoka-link/src/image.rs
+index c44d72e..2c4d7b6 100644
+--- a/compiler/crates/opoka-link/src/image.rs
++++ b/compiler/crates/opoka-link/src/image.rs
+@@ -30,6 +30,7 @@ impl Image {
+             Arch::X86_64 => 0x10_0000,
+             // On the machine `virt` of QEMU, above what it leaves at the start of the memory.
+             Arch::Aarch64 => 0x4008_0000,
++            Arch::Riscv64 => 0x8000_0000,
+         });
+         let stack = self.stack.unwrap_or(0x1_0000).next_multiple_of(16);
+         if !at.is_multiple_of(4096) {
+diff --git a/compiler/crates/opoka-link/src/lib.rs b/compiler/crates/opoka-link/src/lib.rs
+index ae100bf..99b47b9 100644
+--- a/compiler/crates/opoka-link/src/lib.rs
++++ b/compiler/crates/opoka-link/src/lib.rs
+@@ -174,6 +174,7 @@ pub fn runner(target: &Target, program: &Path) -> Result<Command, String> {
+         let library = match target.arch {
+             Arch::X86_64 => "/usr/x86_64-linux-gnu",
+             Arch::Aarch64 => "/usr/aarch64-linux-gnu",
++            Arch::Riscv64 => "/usr/riscv64-linux-gnu",
+         };
+         let there = std::env::var_os("QEMU_LD_PREFIX").is_none() && Path::new(library).exists();
+         let words = if there { vec![emulator, "-L".into(), library.into()] } else { vec![emulator] };
+diff --git a/compiler/crates/opoka-target/src/lib.rs b/compiler/crates/opoka-target/src/lib.rs
+index a27fa17..ec7dd06 100644
+--- a/compiler/crates/opoka-target/src/lib.rs
++++ b/compiler/crates/opoka-target/src/lib.rs
+@@ -13,6 +13,7 @@ use std::fmt;
+ pub enum Arch {
+     X86_64,
+     Aarch64,
++    Riscv64,
+ }
+ 
+ impl Arch {
+@@ -21,6 +22,7 @@ impl Arch {
+         match self {
+             Arch::X86_64 => "x86_64",
+             Arch::Aarch64 => "aarch64",
++            Arch::Riscv64 => "riscv64",
+         }
+     }
+ }
+@@ -77,6 +79,7 @@ const fn kernel(name: &'static str, arch: Arch, triple: &'static str) -> Target
+ pub static TARGETS: &[Target] = &[
+     target("x86_64-linux", Arch::X86_64, System::Linux, "x86_64-unknown-linux-gnu"),
+     target("aarch64-linux", Arch::Aarch64, System::Linux, "aarch64-unknown-linux-gnu"),
++    target("riscv64-linux", Arch::Riscv64, System::Linux, "riscv64gc-unknown-linux-gnu"),
+     target("x86_64-none", Arch::X86_64, System::None, "x86_64-unknown-none-elf"),
+     target("aarch64-none", Arch::Aarch64, System::None, "aarch64-unknown-none-elf"),
+     kernel("x86_64-kernel", Arch::X86_64, "x86_64-unknown-none-elf"),

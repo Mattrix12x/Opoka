@@ -1,0 +1,803 @@
+{
+  "experiment": "E1 notation token cost",
+  "node": "v22.23.5",
+  "packages": {
+    "gpt-tokenizer": "4.1.2",
+    "llama3-tokenizer-js": "1.2.0",
+    "@anthropic-ai/tokenizer": "0.0.4"
+  },
+  "tokenizers": [
+    {
+      "id": "o200k",
+      "label": "o200k_base (OpenAI, GPT-4o family)",
+      "pkg": "gpt-tokenizer"
+    },
+    {
+      "id": "cl100k",
+      "label": "cl100k_base (OpenAI, GPT-4)",
+      "pkg": "gpt-tokenizer"
+    },
+    {
+      "id": "llama3",
+      "label": "Llama 3 (Meta)",
+      "pkg": "llama3-tokenizer-js"
+    },
+    {
+      "id": "claude_legacy",
+      "label": "Anthropic legacy (pre-Claude 3, applies NFKC)",
+      "pkg": "@anthropic-ai/tokenizer"
+    }
+  ],
+  "notations": [
+    {
+      "file": "01-rust.rs",
+      "name": "Rust",
+      "kind": "real",
+      "layoutIsSyntax": false,
+      "bytes": 818,
+      "chars": 818,
+      "lines": 39,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 251,
+        "cl100k": 251,
+        "llama3": 251,
+        "claude_legacy": 279
+      },
+      "tokensLayoutStripped": {
+        "o200k": 228,
+        "cl100k": 228,
+        "llama3": 228,
+        "claude_legacy": 274
+      },
+      "delimiters": 54,
+      "closerRuns": {
+        "maxAdjacent": 2,
+        "maxSpaced": 3
+      },
+      "ratioVsRust": {
+        "o200k": 1,
+        "cl100k": 1,
+        "llama3": 1,
+        "claude_legacy": 1
+      },
+      "meanRatioVsRust": 1,
+      "strippedRatioVsRust": 1
+    },
+    {
+      "file": "02-c.c",
+      "name": "C23",
+      "kind": "real",
+      "layoutIsSyntax": false,
+      "bytes": 1194,
+      "chars": 1194,
+      "lines": 55,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 353,
+        "cl100k": 351,
+        "llama3": 351,
+        "claude_legacy": 419
+      },
+      "tokensLayoutStripped": {
+        "o200k": 319,
+        "cl100k": 317,
+        "llama3": 317,
+        "claude_legacy": 412
+      },
+      "delimiters": 66,
+      "closerRuns": {
+        "maxAdjacent": 3,
+        "maxSpaced": 3
+      },
+      "ratioVsRust": {
+        "o200k": 1.406,
+        "cl100k": 1.398,
+        "llama3": 1.398,
+        "claude_legacy": 1.502
+      },
+      "meanRatioVsRust": 1.426,
+      "strippedRatioVsRust": 1.399
+    },
+    {
+      "file": "03-zig.zig",
+      "name": "Zig",
+      "kind": "real",
+      "layoutIsSyntax": false,
+      "bytes": 871,
+      "chars": 871,
+      "lines": 39,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 266,
+        "cl100k": 265,
+        "llama3": 265,
+        "claude_legacy": 299
+      },
+      "tokensLayoutStripped": {
+        "o200k": 243,
+        "cl100k": 242,
+        "llama3": 242,
+        "claude_legacy": 293
+      },
+      "delimiters": 48,
+      "closerRuns": {
+        "maxAdjacent": 1,
+        "maxSpaced": 2
+      },
+      "ratioVsRust": {
+        "o200k": 1.06,
+        "cl100k": 1.056,
+        "llama3": 1.056,
+        "claude_legacy": 1.072
+      },
+      "meanRatioVsRust": 1.061,
+      "strippedRatioVsRust": 1.066
+    },
+    {
+      "file": "10-op-brace.op",
+      "name": "AX keyword+braces",
+      "kind": "candidate",
+      "layoutIsSyntax": false,
+      "bytes": 828,
+      "chars": 828,
+      "lines": 39,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 247,
+        "cl100k": 247,
+        "llama3": 247,
+        "claude_legacy": 281
+      },
+      "tokensLayoutStripped": {
+        "o200k": 225,
+        "cl100k": 225,
+        "llama3": 225,
+        "claude_legacy": 276
+      },
+      "delimiters": 54,
+      "closerRuns": {
+        "maxAdjacent": 2,
+        "maxSpaced": 3
+      },
+      "ratioVsRust": {
+        "o200k": 0.984,
+        "cl100k": 0.984,
+        "llama3": 0.984,
+        "claude_legacy": 1.007
+      },
+      "meanRatioVsRust": 0.99,
+      "strippedRatioVsRust": 0.987
+    },
+    {
+      "file": "11-op-brace-effects.op",
+      "name": "AX keyword+braces+effects",
+      "kind": "candidate",
+      "layoutIsSyntax": false,
+      "bytes": 865,
+      "chars": 865,
+      "lines": 39,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 255,
+        "cl100k": 255,
+        "llama3": 255,
+        "claude_legacy": 289
+      },
+      "tokensLayoutStripped": {
+        "o200k": 233,
+        "cl100k": 233,
+        "llama3": 233,
+        "claude_legacy": 284
+      },
+      "delimiters": 60,
+      "closerRuns": {
+        "maxAdjacent": 2,
+        "maxSpaced": 3
+      },
+      "ratioVsRust": {
+        "o200k": 1.016,
+        "cl100k": 1.016,
+        "llama3": 1.016,
+        "claude_legacy": 1.036
+      },
+      "meanRatioVsRust": 1.021,
+      "strippedRatioVsRust": 1.022
+    },
+    {
+      "file": "12-op-indent.op",
+      "name": "AX indentation",
+      "kind": "candidate",
+      "layoutIsSyntax": true,
+      "bytes": 746,
+      "chars": 746,
+      "lines": 29,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 227,
+        "cl100k": 227,
+        "llama3": 227,
+        "claude_legacy": 247
+      },
+      "tokensLayoutStripped": {
+        "o200k": 209,
+        "cl100k": 209,
+        "llama3": 209,
+        "claude_legacy": 242
+      },
+      "delimiters": 30,
+      "closerRuns": {
+        "maxAdjacent": 2,
+        "maxSpaced": 2
+      },
+      "ratioVsRust": {
+        "o200k": 0.904,
+        "cl100k": 0.904,
+        "llama3": 0.904,
+        "claude_legacy": 0.885
+      },
+      "meanRatioVsRust": 0.9,
+      "strippedRatioVsRust": 0.917
+    },
+    {
+      "file": "13-op-lisp.op",
+      "name": "AX Lisp-style",
+      "kind": "candidate",
+      "layoutIsSyntax": false,
+      "bytes": 741,
+      "chars": 741,
+      "lines": 30,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 246,
+        "cl100k": 245,
+        "llama3": 245,
+        "claude_legacy": 262
+      },
+      "tokensLayoutStripped": {
+        "o200k": 211,
+        "cl100k": 210,
+        "llama3": 210,
+        "claude_legacy": 257
+      },
+      "delimiters": 114,
+      "closerRuns": {
+        "maxAdjacent": 5,
+        "maxSpaced": 5
+      },
+      "ratioVsRust": {
+        "o200k": 0.98,
+        "cl100k": 0.976,
+        "llama3": 0.976,
+        "claude_legacy": 0.939
+      },
+      "meanRatioVsRust": 0.968,
+      "strippedRatioVsRust": 0.925
+    },
+    {
+      "file": "14-op-terse.op",
+      "name": "AX terse ASCII sigils",
+      "kind": "candidate",
+      "layoutIsSyntax": false,
+      "bytes": 443,
+      "chars": 443,
+      "lines": 12,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 173,
+        "cl100k": 171,
+        "llama3": 171,
+        "claude_legacy": 226
+      },
+      "tokensLayoutStripped": {
+        "o200k": 173,
+        "cl100k": 171,
+        "llama3": 171,
+        "claude_legacy": 226
+      },
+      "delimiters": 50,
+      "closerRuns": {
+        "maxAdjacent": 3,
+        "maxSpaced": 3
+      },
+      "ratioVsRust": {
+        "o200k": 0.689,
+        "cl100k": 0.681,
+        "llama3": 0.681,
+        "claude_legacy": 0.81
+      },
+      "meanRatioVsRust": 0.715,
+      "strippedRatioVsRust": 0.759
+    },
+    {
+      "file": "15-op-symbolic.op",
+      "name": "AX Unicode symbolic",
+      "kind": "candidate",
+      "layoutIsSyntax": true,
+      "bytes": 707,
+      "chars": 582,
+      "lines": 17,
+      "nonAsciiChars": 64,
+      "tokens": {
+        "o200k": 277,
+        "cl100k": 253,
+        "llama3": 247,
+        "claude_legacy": 288
+      },
+      "tokensLayoutStripped": {
+        "o200k": 264,
+        "cl100k": 243,
+        "llama3": 237,
+        "claude_legacy": 285
+      },
+      "delimiters": 28,
+      "closerRuns": {
+        "maxAdjacent": 2,
+        "maxSpaced": 2
+      },
+      "ratioVsRust": {
+        "o200k": 1.104,
+        "cl100k": 1.008,
+        "llama3": 0.984,
+        "claude_legacy": 1.032
+      },
+      "meanRatioVsRust": 1.032,
+      "strippedRatioVsRust": 1.158
+    },
+    {
+      "file": "20-op-ast.sexpr",
+      "name": "Explicit AST, S-expression",
+      "kind": "structured",
+      "layoutIsSyntax": false,
+      "bytes": 1711,
+      "chars": 1711,
+      "lines": 53,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 513,
+        "cl100k": 513,
+        "llama3": 513,
+        "claude_legacy": 514
+      },
+      "tokensLayoutStripped": {
+        "o200k": 431,
+        "cl100k": 431,
+        "llama3": 431,
+        "claude_legacy": 514
+      },
+      "delimiters": 264,
+      "closerRuns": {
+        "maxAdjacent": 8,
+        "maxSpaced": 8
+      },
+      "ratioVsRust": {
+        "o200k": 2.044,
+        "cl100k": 2.044,
+        "llama3": 2.044,
+        "claude_legacy": 1.842
+      },
+      "meanRatioVsRust": 1.993,
+      "strippedRatioVsRust": 1.89
+    },
+    {
+      "file": "21-op-ast.array.min.json",
+      "name": "Explicit AST, JSON arrays (minified)",
+      "kind": "structured",
+      "layoutIsSyntax": false,
+      "bytes": 1909,
+      "chars": 1909,
+      "lines": 1,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 672,
+        "cl100k": 636,
+        "llama3": 636,
+        "claude_legacy": 647
+      },
+      "tokensLayoutStripped": {
+        "o200k": 672,
+        "cl100k": 636,
+        "llama3": 636,
+        "claude_legacy": 647
+      },
+      "delimiters": 266,
+      "closerRuns": {
+        "maxAdjacent": 8,
+        "maxSpaced": 8
+      },
+      "ratioVsRust": {
+        "o200k": 2.677,
+        "cl100k": 2.534,
+        "llama3": 2.534,
+        "claude_legacy": 2.319
+      },
+      "meanRatioVsRust": 2.516,
+      "strippedRatioVsRust": 2.947
+    },
+    {
+      "file": "22-op-ast.array.pretty.json",
+      "name": "Explicit AST, JSON arrays (pretty)",
+      "kind": "structured",
+      "layoutIsSyntax": false,
+      "bytes": 7857,
+      "chars": 7857,
+      "lines": 501,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 1492,
+        "cl100k": 1492,
+        "llama3": 1492,
+        "claude_legacy": 1491
+      },
+      "tokensLayoutStripped": {
+        "o200k": 928,
+        "cl100k": 926,
+        "llama3": 926,
+        "claude_legacy": 1491
+      },
+      "delimiters": 266,
+      "closerRuns": {
+        "maxAdjacent": 1,
+        "maxSpaced": 8
+      },
+      "ratioVsRust": {
+        "o200k": 5.944,
+        "cl100k": 5.944,
+        "llama3": 5.944,
+        "claude_legacy": 5.344
+      },
+      "meanRatioVsRust": 5.794,
+      "strippedRatioVsRust": 4.07
+    },
+    {
+      "file": "23-op-ast.object.min.json",
+      "name": "Explicit AST, JSON objects (minified)",
+      "kind": "structured",
+      "layoutIsSyntax": false,
+      "bytes": 4012,
+      "chars": 4012,
+      "lines": 1,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 1233,
+        "cl100k": 1182,
+        "llama3": 1182,
+        "claude_legacy": 1151
+      },
+      "tokensLayoutStripped": {
+        "o200k": 1233,
+        "cl100k": 1182,
+        "llama3": 1182,
+        "claude_legacy": 1151
+      },
+      "delimiters": 528,
+      "closerRuns": {
+        "maxAdjacent": 16,
+        "maxSpaced": 16
+      },
+      "ratioVsRust": {
+        "o200k": 4.912,
+        "cl100k": 4.709,
+        "llama3": 4.709,
+        "claude_legacy": 4.125
+      },
+      "meanRatioVsRust": 4.614,
+      "strippedRatioVsRust": 5.408
+    },
+    {
+      "file": "24-op-ast.object.pretty.json",
+      "name": "Explicit AST, JSON objects (pretty)",
+      "kind": "structured",
+      "layoutIsSyntax": false,
+      "bytes": 19831,
+      "chars": 19831,
+      "lines": 763,
+      "nonAsciiChars": 0,
+      "tokens": {
+        "o200k": 2805,
+        "cl100k": 2805,
+        "llama3": 2805,
+        "claude_legacy": 2804
+      },
+      "tokensLayoutStripped": {
+        "o200k": 2028,
+        "cl100k": 2026,
+        "llama3": 2026,
+        "claude_legacy": 2804
+      },
+      "delimiters": 528,
+      "closerRuns": {
+        "maxAdjacent": 1,
+        "maxSpaced": 16
+      },
+      "ratioVsRust": {
+        "o200k": 11.175,
+        "cl100k": 11.175,
+        "llama3": 11.175,
+        "claude_legacy": 10.05
+      },
+      "meanRatioVsRust": 10.894,
+      "strippedRatioVsRust": 8.895
+    }
+  ],
+  "symbols": [
+    {
+      "ascii": "f(a) -> b",
+      "unicode": "f(a) → b",
+      "asciiTokens": {
+        "o200k": 5,
+        "cl100k": 5,
+        "llama3": 5,
+        "claude_legacy": 6
+      },
+      "unicodeTokens": {
+        "o200k": 5,
+        "cl100k": 5,
+        "llama3": 5,
+        "claude_legacy": 6
+      }
+    },
+    {
+      "ascii": "p => q",
+      "unicode": "p ⇒ q",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 5
+      }
+    },
+    {
+      "ascii": "a <= b",
+      "unicode": "a ≤ b",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      }
+    },
+    {
+      "ascii": "a >= b",
+      "unicode": "a ≥ b",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      }
+    },
+    {
+      "ascii": "a != b",
+      "unicode": "a ≠ b",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 4,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 4
+      }
+    },
+    {
+      "ascii": "a * b",
+      "unicode": "a × b",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      }
+    },
+    {
+      "ascii": "a - b",
+      "unicode": "a − b",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      }
+    },
+    {
+      "ascii": "p and q",
+      "unicode": "p ∧ q",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 4,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 4
+      }
+    },
+    {
+      "ascii": "p or q",
+      "unicode": "p ∨ q",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 4,
+        "cl100k": 4,
+        "llama3": 3,
+        "claude_legacy": 4
+      }
+    },
+    {
+      "ascii": "not p",
+      "unicode": "¬p",
+      "asciiTokens": {
+        "o200k": 2,
+        "cl100k": 2,
+        "llama3": 2,
+        "claude_legacy": 2
+      },
+      "unicodeTokens": {
+        "o200k": 2,
+        "cl100k": 2,
+        "llama3": 2,
+        "claude_legacy": 3
+      }
+    },
+    {
+      "ascii": "v in xs",
+      "unicode": "v ∈ xs",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 4,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 4
+      }
+    },
+    {
+      "ascii": "forall v",
+      "unicode": "∀ v",
+      "asciiTokens": {
+        "o200k": 2,
+        "cl100k": 2,
+        "llama3": 2,
+        "claude_legacy": 2
+      },
+      "unicodeTokens": {
+        "o200k": 2,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      }
+    },
+    {
+      "ascii": "fn x",
+      "unicode": "λ x",
+      "asciiTokens": {
+        "o200k": 2,
+        "cl100k": 2,
+        "llama3": 2,
+        "claude_legacy": 2
+      },
+      "unicodeTokens": {
+        "o200k": 2,
+        "cl100k": 2,
+        "llama3": 2,
+        "claude_legacy": 2
+      }
+    },
+    {
+      "ascii": "return x",
+      "unicode": "↩ x",
+      "asciiTokens": {
+        "o200k": 2,
+        "cl100k": 2,
+        "llama3": 2,
+        "claude_legacy": 2
+      },
+      "unicodeTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 3
+      }
+    },
+    {
+      "ascii": "x = 1",
+      "unicode": "x ≔ 1",
+      "asciiTokens": {
+        "o200k": 4,
+        "cl100k": 4,
+        "llama3": 4,
+        "claude_legacy": 3
+      },
+      "unicodeTokens": {
+        "o200k": 5,
+        "cl100k": 5,
+        "llama3": 5,
+        "claude_legacy": 4
+      }
+    },
+    {
+      "ascii": "x: i64",
+      "unicode": "x: ℤ64",
+      "asciiTokens": {
+        "o200k": 4,
+        "cl100k": 4,
+        "llama3": 4,
+        "claude_legacy": 4
+      },
+      "unicodeTokens": {
+        "o200k": 5,
+        "cl100k": 5,
+        "llama3": 5,
+        "claude_legacy": 4
+      }
+    },
+    {
+      "ascii": "Vec<T>",
+      "unicode": "Vec⟨T⟩",
+      "asciiTokens": {
+        "o200k": 3,
+        "cl100k": 3,
+        "llama3": 3,
+        "claude_legacy": 4
+      },
+      "unicodeTokens": {
+        "o200k": 8,
+        "cl100k": 5,
+        "llama3": 5,
+        "claude_legacy": 8
+      }
+    }
+  ],
+  "nfkcChanged": [
+    [
+      "x: ℤ64",
+      "x: Z64"
+    ]
+  ]
+}

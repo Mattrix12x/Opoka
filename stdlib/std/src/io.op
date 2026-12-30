@@ -1,0 +1,521 @@
+//! Input and output through the operating system.
+
+use alloc.vec.Vec;
+use core.fmt.Args;
+use core.fmt.Formatter;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use std.sys;
+
+extern "c" {
+    fn write(fd: i32, buffer: Ptr[u8], count: usize) effects [io] -> isize;
+}
+
+/// Why the system did not do something.
+@derive(Copy, Clone, PartialEq, Eq)
+pub enum ErrorKind {
+    not_found,
+    permission_denied,
+    already_exists,
+    is_a_directory,
+    not_a_directory,
+    not_empty,
+    no_space,
+    broken_pipe,
+    /// What was read is no text in UTF-8.
+    not_text,
+    /// The input has ended, and more is needed.
+    unexpected_end,
+    /// Something took longer than it may.
+    timed_out,
+    /// Nobody listens at that address.
+    connection_refused,
+    /// The other side has broken the connection off.
+    connection_reset,
+    /// Another program has this address already.
+    address_in_use,
+    not_connected,
+    unreachable,
+    /// No address belongs to a name.
+    unknown_host,
+    /// Any other number that the system gives.
+    other(code: i32),
+}
+
+impl Format for ErrorKind {
+    fn format(&self, out: &mut Formatter) {
+        match self {
+            ErrorKind.not_found => out.write_str("there is no such file or directory"),
+            ErrorKind.permission_denied => out.write_str("the permission is missing"),
+            ErrorKind.already_exists => out.write_str("it exists already"),
+            ErrorKind.is_a_directory => out.write_str("it is a directory"),
+            ErrorKind.not_a_directory => out.write_str("it is not a directory"),
+            ErrorKind.not_empty => out.write_str("the directory is not empty"),
+            ErrorKind.no_space => out.write_str("there is no space left"),
+            ErrorKind.broken_pipe => out.write_str("nobody reads this any more"),
+            ErrorKind.not_text => out.write_str("it is no text in UTF-8"),
+            ErrorKind.unexpected_end => out.write_str("it ends too early"),
+            ErrorKind.timed_out => out.write_str("it took too long"),
+            ErrorKind.connection_refused => out.write_str("nobody listens there"),
+            ErrorKind.connection_reset => out.write_str(
+                "the other side has broken the connection off",
+            ),
+            ErrorKind.address_in_use => out.write_str("another program has this address"),
+            ErrorKind.not_connected => out.write_str("there is no connection"),
+            ErrorKind.unreachable => out.write_str("there is no way there"),
+            ErrorKind.unknown_host => out.write_str("no address belongs to this name"),
+            ErrorKind.other(code) => out.write(f"the system reports error {code}"),
+        }
+    }
+}
+
+/// What went wrong with a file, a connection or a stream, and with which one.
+@derive(Clone, PartialEq, Eq)
+pub struct Error {
+    pub kind: ErrorKind,
+    /// The path or the address, or nothing if there is none.
+    pub path: String,
+}
+
+impl Error {
+    /// The error for a number of the system.
+    internal fn from_code(code: i32, path: str) effects [alloc, trap] -> Error {
+        var kind: ErrorKind = ErrorKind.other(code: code);
+        match code {
+            1 | 13 => {
+                kind = ErrorKind.permission_denied;
+            }
+            2 => {
+                kind = ErrorKind.not_found;
+            }
+            17 => {
+                kind = ErrorKind.already_exists;
+            }
+            20 => {
+                kind = ErrorKind.not_a_directory;
+            }
+            21 => {
+                kind = ErrorKind.is_a_directory;
+            }
+            28 => {
+                kind = ErrorKind.no_space;
+            }
+            32 => {
+                kind = ErrorKind.broken_pipe;
+            }
+            39 => {
+                kind = ErrorKind.not_empty;
+            }
+            11 | 110 => {
+                kind = ErrorKind.timed_out;
+            }
+            98 => {
+                kind = ErrorKind.address_in_use;
+            }
+            101 | 113 => {
+                kind = ErrorKind.unreachable;
+            }
+            104 => {
+                kind = ErrorKind.connection_reset;
+            }
+            107 => {
+                kind = ErrorKind.not_connected;
+            }
+            111 => {
+                kind = ErrorKind.connection_refused;
+            }
+            _ => {
+            }
+        }
+        return Error(kind: kind, path: String.from(path));
+    }
+}
+
+impl Format for Error {
+    fn format(&self, out: &mut Formatter) {
+        if not self.path.is_empty() {
+            out.write(f"{self.path}: ");
+        }
+        out.write(f"{self.kind}");
+    }
+}
+
+/// What bytes can be read from: a file, a socket, or bytes in memory.
+pub trait Read {
+    /// Reads at most as many bytes as there is space for, and says how many. 0 means that nothing more will come.
+    fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, io, trap, Self] -> usize;
+
+    /// Fills all of the space, or fails if the input ends before.
+    fn read_exact(&mut self, into: SpanMut[u8]) fails Error effects [alloc, io, trap, Self] {
+        var rest: SpanMut[u8] = into;
+        while not rest.is_empty() {
+            let n: usize = try self.read(rest);
+            if n == 0 {
+                fail Error(kind: ErrorKind.unexpected_end, path: String.new());
+            }
+            rest = rest.split_at_mut(n).1;
+        }
+    }
+
+    /// Reads all that is left.
+    fn read_to_end(&mut self) fails Error effects [alloc, io, trap, Self] -> Vec[u8] {
+        var out: Vec[u8] = Vec.new();
+        var buffer: Vec[u8] = Vec.filled(1 << 14, 0);
+        loop {
+            let n: usize = try self.read(buffer.span_mut());
+            if n == 0 {
+                return out;
+            }
+            out.extend_from_span(buffer[0..n]);
+        }
+    }
+
+    /// Reads all that is left, which has to be UTF-8.
+    fn read_to_string(&mut self) fails Error effects [alloc, io, trap, Self] -> String {
+        let bytes: Vec[u8] = try self.read_to_end();
+        return String.from_utf8(bytes) orelse fail Error(
+            kind: ErrorKind.not_text,
+            path: String.new(),
+        );
+    }
+}
+
+/// What bytes can be written to: a file, a socket, or a list.
+pub trait Write {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, io, trap, Self];
+
+    /// Passes on what has been kept back.
+    fn flush(&mut self) fails Error effects [alloc, io, trap, Self] {
+    }
+}
+
+impl Read for Span[u8] {
+    /// Goes on behind what has been read.
+    fn read(&mut self, into: SpanMut[u8]) fails Error -> usize {
+        let n: usize = into.len().min(self.len());
+        into.split_at_mut(n).0.copy_from((*self)[0..n]);
+        *self = (*self)[n..self.len()];
+        return n;
+    }
+}
+
+impl Write for Vec[u8] {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, trap] {
+        self.extend_from_span(bytes);
+    }
+}
+
+impl[ref R: Read] Read for &mut R {
+    fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, io, trap, R] -> usize {
+        return try (**self).read(into);
+    }
+}
+
+impl[ref W: Write] Write for &mut W {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, io, trap, W] {
+        try (**self).write_all(bytes);
+    }
+
+    fn flush(&mut self) fails Error effects [alloc, io, trap, W] {
+        try (**self).flush();
+    }
+}
+
+/// Reads larger pieces and gives them out in small ones, such as lines:
+///
+///     var lines: BufReader[File] = BufReader.new(try File.open(path));
+///     loop {
+///         let line: String = (try lines.read_line()) orelse break;
+///         ..
+///     }
+pub struct BufReader[ref R: Read] {
+    inner: R,
+    buffer: Vec[u8],
+    /// What of the buffer has not been given out
+    start: usize,
+    end: usize,
+}
+
+impl[ref R: Read] BufReader[R] {
+    pub fn new(inner: R) effects [alloc, trap] -> BufReader[R] in inner {
+        return BufReader(inner: inner, buffer: Vec.filled(1 << 14, 0), start: 0, end: 0);
+    }
+
+    /// Reads the next piece if nothing is left of the last one, and says whether there is something.
+    fn fill(&mut self) fails Error effects [alloc, io, trap, R] -> bool {
+        if self.start == self.end {
+            self.start = 0;
+            self.end = try self.inner.read(self.buffer.span_mut());
+        }
+        return self.start < self.end;
+    }
+
+    /// The bytes up to `last` and with it, or up to the end. Nothing means that the input has ended.
+    pub fn read_until(&mut self, last: u8) fails Error effects [alloc, io, trap, R] -> Vec[u8] {
+        var out: Vec[u8] = Vec.new();
+        while try self.fill() {
+            let there: Span[u8] = self.buffer[self.start..self.end];
+            var i: usize = 0;
+            unsafe("the view has so many bytes") {
+                i = core.mem.find_byte(there.ptr(), there.len(), last);
+            }
+            let found: bool = i < there.len();
+            let n: usize = found ? i + 1 : i;
+            out.extend_from_span(there[0..n]);
+            self.start += n;
+            if found {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /// The next line without its end, or `none` after the last one.
+    pub fn read_line(&mut self) fails Error effects [alloc, io, trap, R] -> Option[String] {
+        var line: Vec[u8] = try self.read_until(b'\n');
+        if line.is_empty() {
+            return Option.none;
+        }
+        if line.ends_with(b"\n") {
+            line.pop();
+            if line.ends_with(b"\r") {
+                line.pop();
+            }
+        }
+        return Option.some(
+            String.from_utf8(line) orelse fail Error(kind: ErrorKind.not_text, path: String.new()),
+        );
+    }
+}
+
+impl[ref R: Read] Read for BufReader[R] {
+    fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, io, trap, R] -> usize {
+        if not try self.fill() {
+            return 0;
+        }
+        let n: usize = into.len().min(self.end - self.start);
+        into.split_at_mut(n).0.copy_from(self.buffer[self.start..self.start + n]);
+        self.start += n;
+        return n;
+    }
+}
+
+/// Collects small pieces and passes them on together. Call `flush` at the end: what is left when the value ends is lost.
+pub struct BufWriter[ref W: Write] {
+    inner: W,
+    buffer: Vec[u8],
+}
+
+impl[ref W: Write] BufWriter[W] {
+    pub fn new(inner: W) effects [] -> BufWriter[W] in inner {
+        return BufWriter(inner: inner, buffer: Vec.new());
+    }
+
+    /// Writes an f-string.
+    pub fn write[effect E](&mut self, args: Args[E]) fails Error effects [alloc, io, trap, W, E] {
+        self.buffer.write(args);
+        try self.pass_on(1 << 14);
+    }
+
+    /// Passes the buffer on if it has at least so many bytes.
+    fn pass_on(&mut self, from: usize) fails Error effects [alloc, io, trap, W] {
+        if self.buffer.len() >= from {
+            try self.inner.write_all(self.buffer.span());
+            self.buffer.clear();
+        }
+    }
+}
+
+impl[ref W: Write] Write for BufWriter[W] {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, io, trap, W] {
+        self.buffer.extend_from_span(bytes);
+        try self.pass_on(1 << 14);
+    }
+
+    fn flush(&mut self) fails Error effects [alloc, io, trap, W] {
+        try self.inner.write_all(self.buffer.span());
+        self.buffer.clear();
+        try self.inner.flush();
+    }
+}
+
+/// Collects small pieces of text, so that a line is one request to the system.
+struct Output {
+    bytes: [u8; 512],
+    used: usize,
+    fd: i32,
+}
+
+impl Output {
+    fn new(fd: i32) effects [] -> Output {
+        return Output(bytes: [0; 512], used: 0, fd: fd);
+    }
+
+    fn put(sink: PtrMut[u8], bytes: Span[u8]) effects [io] {
+        unsafe("the functions below make the pointer from an `Output` that nothing uses meanwhile") {
+            let out: &mut Output = sink.cast[Output]().to_mut();
+            out.add(bytes);
+        }
+    }
+
+    fn add(&mut self, bytes: Span[u8]) effects [io] {
+        if bytes.len() > self.bytes.len().wrapping_sub(self.used) {
+            self.flush();
+        }
+        if bytes.len() > self.bytes.len() {
+            send(self.fd, bytes);
+            return;
+        }
+        unsafe("there is space for the bytes after those that are used") {
+            PtrMut.from(&mut self.bytes).cast[u8]().add(self.used).copy_from(
+                bytes.ptr(),
+                bytes.len(),
+            );
+        }
+        self.used = self.used.wrapping_add(bytes.len());
+    }
+
+    fn flush(&mut self) effects [io] {
+        unsafe("the first `used` bytes have been written") {
+            send(self.fd, Span.from_raw(Ptr.from(&self.bytes).cast[u8](), self.used));
+        }
+        self.used = 0;
+    }
+}
+
+/// Writes bytes to a file descriptor. What cannot be written is lost, as when a pipe is closed.
+fn send(fd: i32, bytes: Span[u8]) effects [io] {
+    var done: usize = 0;
+    while done < bytes.len() {
+        unsafe("the pointer and the count are of the part of the view that is left") {
+            let count: isize = write(fd, bytes.ptr().add(done), bytes.len().wrapping_sub(done));
+            if count <= 0 {
+                return;
+            }
+            done = done.wrapping_add(usize.truncate(count));
+        }
+    }
+}
+
+fn write_to[effect E](fd: i32, args: Args[E], end: str) effects [io, E] {
+    var out: Output = Output.new(fd);
+    unsafe("`put` is given the `Output` that it expects, and this function declares its effects") {
+        var formatter: Formatter = Formatter.new(PtrMut.from(&mut out).cast[u8](), Output.put);
+        args.write_to(&mut formatter);
+    }
+    out.add(end.as_bytes());
+    out.flush();
+}
+
+/// Writes an f-string to standard output.
+pub fn print[effect E](args: Args[E]) effects [io, E] {
+    write_to(1, args, "");
+}
+
+/// Writes an f-string and a line break to standard output.
+pub fn println[effect E](args: Args[E]) effects [io, E] {
+    write_to(1, args, "\n");
+}
+
+/// Standard output as something to write to. Much output is faster through a buffer:
+///
+///     var out: BufWriter[Stdout] = BufWriter.new(io.stdout());
+///     for x in values {
+///         try out.write(f"{x}\n");
+///     }
+///     try out.flush();
+@derive(Copy, Clone)
+pub struct Stdout {
+}
+
+pub fn stdout() effects [] -> Stdout {
+    return Stdout();
+}
+
+impl Write for Stdout {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, io, trap] {
+        try write_all(bytes);
+    }
+}
+
+/// Standard input as something to read from, such as with `BufReader.new(io.stdin())`.
+@derive(Copy, Clone)
+pub struct Stdin {
+}
+
+pub fn stdin() effects [] -> Stdin {
+    return Stdin();
+}
+
+impl Read for Stdin {
+    fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, io, trap] -> usize {
+        return sys.receive(0, into) catch e => fail Error.from_code(e, "");
+    }
+}
+
+/// Writes bytes, or a text, to standard output, and says whether that worked: `try io.write_all(text.as_bytes());`.
+pub fn write_all(bytes: Span[u8]) fails Error effects [alloc, io, trap] {
+    var rest: Span[u8] = bytes;
+    while not rest.is_empty() {
+        let count: usize = sys.send(1, rest) catch e => fail Error.from_code(e, "");
+        rest = rest[count..rest.len()];
+    }
+}
+
+/// Writes an f-string to standard error.
+pub fn eprint[effect E](args: Args[E]) effects [io, E] {
+    write_to(2, args, "");
+}
+
+/// Writes an f-string and a line break to standard error.
+pub fn eprintln[effect E](args: Args[E]) effects [io, E] {
+    write_to(2, args, "\n");
+}
+
+/// Reads standard input to its end, as text.
+pub fn read_text() fails Error effects [alloc, io, trap] -> String {
+    let bytes: Vec[u8] = try read_all();
+    return String.from_utf8(bytes) orelse fail Error(kind: ErrorKind.not_text, path: String.new());
+}
+
+/// Reads standard input to its end, as bytes.
+pub fn read_all() fails Error effects [alloc, io, trap] -> Vec[u8] {
+    return read_to_end(0, 0) catch e => fail Error.from_code(e, "");
+}
+
+/// Reads until there is nothing left. `expected` is how many bytes there may be.
+internal fn read_to_end(fd: i32, expected: usize) fails i32 effects [alloc, io, trap] -> Vec[u8] {
+    var all: Vec[u8] = Vec.new();
+    all.reserve(expected);
+    var buffer: Vec[u8] = Vec.filled(expected.min(1 << 20).max(4096), 0);
+    loop {
+        let count: usize = try sys.receive(fd, buffer.span_mut());
+        if count == 0 {
+            return all;
+        }
+        all.extend_from_span(buffer[0..count]);
+    }
+}
+
+/// Reads one line of standard input, without its end, or `none` after the last one.
+pub fn read_line() fails Error effects [alloc, io, trap] -> Option[String] {
+    var bytes: Vec[u8] = Vec.new();
+    loop {
+        // One byte at a time, so that nothing is taken that the next reader wants.
+        var one: [u8; 1] = [0];
+        let count: usize = sys.receive(0, one.span_mut()) catch e => fail Error.from_code(e, "");
+        if count == 0 and bytes.is_empty() {
+            return Option.none;
+        }
+        if count == 0 or one[0] == b'\n' {
+            break;
+        }
+        bytes.push(one[0]);
+    }
+    if bytes.last() == Option.some(&b'\r') {
+        bytes.pop();
+    }
+    return Option.some(
+        String.from_utf8(bytes) orelse fail Error(kind: ErrorKind.not_text, path: String.new()),
+    );
+}

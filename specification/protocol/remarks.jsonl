@@ -1,0 +1,12 @@
+{"note": "Remarks and explanations (PRO-23, PRO-24). A program can keep every rule and still say something that nobody means. `lint` reports that (PRO-23)."}
+{"send": {"jsonrpc": "2.0", "id": 1, "method": "open", "params": {"module": "sums", "text": "pub fn double(n: u32) effects [alloc, trap] -> u32 {\n    var twice: u32 = n + n;\n    return twice;\n}\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 1, "result": {"errors": 0}}}
+{"send": {"jsonrpc": "2.0", "id": 2, "method": "lint", "params": {}}}
+{"expect": {"jsonrpc": "2.0", "id": 2, "result": {"errors": 0, "warnings": 2, "diagnostics": [{"code": "LNT-5", "category": "lint", "severity": "warning", "decl": "sums.double", "fixes": [{"grade": "review", "title": "write `effects [trap]`"}]}, {"code": "LNT-3", "fixes": [{"grade": "auto", "title": "write `let`"}]}]}}}
+{"note": "With `explain`, a diagnostic has what is needed to understand it (PRO-24)."}
+{"send": {"jsonrpc": "2.0", "id": 3, "method": "open", "params": {"module": "wrong", "text": "struct Point {\n    x: u32,\n}\n\nfn left(p: Point) -> u32 {\n    return p.x;\n}\n\npub fn f() -> u32 {\n    return left(3);\n}\n"}}}
+{"expect": {"jsonrpc": "2.0", "id": 3, "result": {"errors": 1}}}
+{"send": {"jsonrpc": "2.0", "id": 4, "method": "check", "params": {"module": "wrong", "explain": true}}}
+{"expect": {"jsonrpc": "2.0", "id": 4, "result": {"errors": 1, "diagnostics": [{"code": "TYP-3", "category": "types", "context": {"declaration": "pub fn f() -> u32;", "uses": {"wrong.left": "fn left(p: Point) -> u32;"}, "lines": [{"line": 8, "text": ""}, {"line": 9, "text": "pub fn f() -> u32 {"}, {"line": 10, "text": "    return left(3);"}, {"line": 11, "text": "}"}, {"line": 12, "text": ""}]}}]}}}
+{"send": {"jsonrpc": "2.0", "id": 5, "method": "lint", "params": {}}}
+{"expect": {"jsonrpc": "2.0", "id": 5, "result": {"modules": ["wrong"], "errors": 1, "warnings": 0, "diagnostics": [{"code": "TYP-3"}]}}}

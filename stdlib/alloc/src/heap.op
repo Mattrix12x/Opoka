@@ -1,0 +1,182 @@
+//! `BinaryHeap`: a queue that gives its largest value first.
+
+use alloc.vec.Elements;
+use core.fmt.Formatter;
+use core.iter.FromIterator;
+use core.mem.replace;
+
+/// Values of which the largest is found at once, and taken out in a time that grows like the logarithm of their number.
+///
+///     var next: BinaryHeap[Reverse[(u64, usize)]] = BinaryHeap.new();
+///     next.push(Reverse(value: (0, start)));
+///     loop {
+///         let (distance, node) = (next.pop() orelse break).value;
+///         ..
+///     }
+///
+/// `core.cmp.Reverse` makes the smallest value the largest.
+pub struct BinaryHeap[ref T] {
+    /// None is larger than its parent; that of the value `i` is `(i - 1) / 2`.
+    values: Vec[T],
+}
+
+impl[ref T] BinaryHeap[T] {
+    /// An empty heap, which has no memory yet.
+    pub fn new() effects [] -> BinaryHeap[T] {
+        return BinaryHeap(values: Vec.new());
+    }
+
+    pub fn with_capacity(count: usize) effects [alloc, trap] -> BinaryHeap[T] {
+        return BinaryHeap(values: Vec.with_capacity(count));
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.values.len();
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.values.len() == 0;
+    }
+
+    pub fn clear(&mut self) effects [] {
+        self.values.clear();
+    }
+
+    /// The largest value.
+    pub fn peek(&self) effects [] -> Option[&T] in self {
+        return self.values.span().first();
+    }
+
+    /// Borrows of the values, in no useful order.
+    pub fn iter(&self) effects [] -> core.span.Items[T] in self {
+        return self.values.span().iter();
+    }
+
+    /// The values in no useful order.
+    pub fn into_vec(self) effects [] -> Vec[T] in self {
+        return self.values;
+    }
+}
+
+impl[ref T: Ord] BinaryHeap[T] {
+    /// A heap of the values of an array, a view, a vector or an iterator.
+    pub fn from[ref E: Elements[T]](values: E) effects [alloc, trap, E] -> BinaryHeap[T] in values {
+        var h: BinaryHeap[T] = BinaryHeap(values: Vec.from(values));
+        var i: usize = h.len() / 2;
+        while i > 0 {
+            i -= 1;
+            h.sink(i);
+        }
+        return h;
+    }
+
+    pub fn extend[ref E: Elements[T]](&mut self in values, values: E) effects [alloc, trap, E] {
+        var rest: E.Rest = values.elements();
+        loop {
+            self.push(E.next_of(&mut rest) orelse break);
+        }
+    }
+
+    pub fn push(&mut self in value, value: T) effects [alloc, trap] {
+        self.values.push(value);
+        var i: usize = self.values.len() - 1;
+        while i > 0 {
+            let parent: usize = (i - 1) / 2;
+            if self.values[i] <= self.values[parent] {
+                break;
+            }
+            self.values.swap(i, parent);
+            i = parent;
+        }
+    }
+
+    /// Takes the largest value out.
+    @discardable
+    pub fn pop(&mut self) -> Option[T] in *self {
+        let last: T = self.values.pop() orelse return Option.none;
+        if self.values.is_empty() {
+            return Option.some(last);
+        }
+        let largest: T = replace(&mut self.values[0], last);
+        self.sink(0);
+        return Option.some(largest);
+    }
+
+    /// Lets the value `i` change places with its largest child until none is larger.
+    fn sink(&mut self, i: usize) {
+        let count: usize = self.values.len();
+        var at: usize = i;
+        loop {
+            var child: usize = at * 2 + 1;
+            if child >= count {
+                return;
+            }
+            if child + 1 < count and self.values[child + 1] > self.values[child] {
+                child += 1;
+            }
+            if self.values[child] <= self.values[at] {
+                return;
+            }
+            self.values.swap(at, child);
+            at = child;
+        }
+    }
+
+    /// The values in rising order.
+    pub fn into_sorted_vec(self) effects [alloc, trap] -> Vec[T] in self {
+        var v: Vec[T] = self.values;
+        v.sort();
+        return v;
+    }
+}
+
+impl[ref T] IntoIterator for BinaryHeap[T] {
+    type Iter = alloc.vec.IntoIter[T];
+
+    /// The values in no useful order.
+    fn into_iter(self) effects [] -> alloc.vec.IntoIter[T] in self {
+        return self.values.into_iter();
+    }
+}
+
+impl[ref T] IntoIterator for &BinaryHeap[T] {
+    type Iter = core.span.Items[T];
+
+    fn into_iter(self) effects [] -> core.span.Items[T] in self {
+        return self.iter();
+    }
+}
+
+impl[ref T: Ord] FromIterator[T] for BinaryHeap[T] {
+    fn from_iter[ref I: Iterator, I.Item = T](
+        source: I,
+    ) effects [alloc, trap, I] -> BinaryHeap[T] in source {
+        return BinaryHeap.from(source.collect[Vec[T]]());
+    }
+}
+
+impl[ref T] Default for BinaryHeap[T] {
+    fn default() effects [] -> BinaryHeap[T] {
+        return BinaryHeap.new();
+    }
+}
+
+impl[ref T: Clone] Clone for BinaryHeap[T] {
+    fn clone(&self) effects [alloc, trap] -> BinaryHeap[T] in *self {
+        return BinaryHeap(values: self.values.clone());
+    }
+}
+
+impl[ref T: Format] Format for BinaryHeap[T] {
+    fn format(&self, out: &mut Formatter) {
+        self.values.format(out);
+    }
+}
+
+impl[ref T: Ord] core.iter.Extend[T] for BinaryHeap[T] {
+    fn with_one(self, value: T) effects [alloc, trap] -> BinaryHeap[T] in [self, value] {
+        var out: BinaryHeap[T] = self;
+        out.push(value);
+        return out;
+    }
+}

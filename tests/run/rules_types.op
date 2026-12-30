@@ -1,0 +1,532 @@
+//! What the specification says, one rule after another: chapters 02 to 05. The name of each test begins with its rule.
+//! run: opc test rules_types.op
+
+use alloc.arena.Arena;
+use core.cell.Cell;
+use core.cmp.Ordering;
+use core.mem.align_of;
+use core.mem.size_of;
+use core.num.Integer;
+use core.num.Number;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+/// Keeps the compiler from knowing the value.
+@inline(never)
+fn hidden[ref T](x: T) -> T in x {
+    return x;
+}
+
+/// LEX-6: after a point, digits are always a whole number.
+@test
+fn lex_6_the_longest_token() {
+    let t: ((i32, i32), i32) = ((1, 2), 3);
+    assert(t.0.1 == 2 and t.0.0 == 1 and t.1 == 3);
+    let (a, b) = (hidden(8), hidden(2));
+    assert((a >> b) == 2 and (a << b) == 32 and (a < b) == false and a >= b);
+}
+
+/// LEX-7: names tell upper and lower case apart, and may begin with `_`.
+@test
+fn lex_7_names() {
+    let _x: i32 = 1;
+    let x: i32 = 2;
+    let x1_y: i32 = 3;
+    assert(_x + x + x1_y == 6);
+}
+
+struct Pair {
+    a: u32,
+    b: u32,
+}
+
+/// SYN-2: every list may end with a comma.
+@test
+fn syn_2_commas_at_the_end() {
+    fn_with_many(1, 2);
+    let p: Pair = Pair(a: 1, b: 2);
+    let t: (u32, u32) = (p.a, p.b);
+    let v: [u32; 2] = [t.0, t.1];
+    assert(v[0] + v[1] == 3);
+}
+
+fn fn_with_many(a: u32, b: u32) {
+    assert(a < b);
+}
+
+/// SYN-38: any expression without braces.
+@test
+fn syn_38_expressions_in_texts() effects [alloc, trap] {
+    let (a, b): (i32, i32) = (hidden(2), hidden(3));
+    let r: &i32 = &a;
+    let found: bool = hidden(true);
+    let s: String = String.format(
+        f"{a + b} {*r} {found ? "yes" : "no"} {[a, b][1]} {hidden(a) * 2:3}|",
+    );
+    assert(s.as_str() == "5 2 yes 3   4|");
+}
+
+/// TYP-5: numbers of any width, the memory that they take, and two's complement.
+@test
+fn typ_5_integers() {
+    assert(
+        size_of[u9]() == 2 and size_of[i40]() == 8 and size_of[u1]() == 1 and size_of[u17]() == 4,
+    );
+    assert(
+        size_of[u65]() == 16 and size_of[i128]() == 16 and size_of[i8]() == 1 and size_of[
+            u64,
+        ]() == 8,
+    );
+    assert(size_of[usize]() == size_of[Ptr[u8]]() and size_of[isize]() == size_of[usize]());
+    assert(u9.MAX == 511 and i9.MIN == -256 and i9.MAX == 255 and u1.MAX == 1 and i1.MIN == -1);
+    assert(u8.truncate(hidden(-1_i8)) == 255 and i8.truncate(hidden(0x80_u8)) == -128);
+    assert(i5.truncate(hidden(0x1f_u32)) == -1 and u40.truncate(hidden(-1_i64)) == 0xffffffffff);
+}
+
+/// TYP-8: IEEE 754, ties to even, no traps, and the remainder of C.
+@test
+fn typ_8_floats() {
+    let (zero, one) = (hidden(0.0), hidden(1.0));
+    assert(one / zero == f64.INFINITY and -one / zero == -f64.INFINITY);
+    let nan: f64 = zero / zero;
+    assert(nan != nan and not (nan == nan) and not (nan < one) and not (nan >= one));
+    assert(hidden(9007199254740992.0) + 1.0 == 9007199254740992.0);
+    assert(hidden(9007199254740994.0) + 1.0 == 9007199254740996.0);
+    assert(hidden(-7.5) % 2.0 == -1.5 and hidden(7.5) % -2.0 == 1.5);
+    assert(-zero == zero and (-zero).total_cmp(&zero) == Ordering.less);
+    assert(
+        one.total_cmp(&nan.abs()) == Ordering.less and (-nan.abs()).total_cmp(
+            &-f64.INFINITY,
+        ) == Ordering.less,
+    );
+    assert(size_of[f32]() == 4 and size_of[f64]() == 8);
+}
+
+/// TYP-10: characters.
+@test
+fn typ_10_characters() {
+    assert(size_of[char]() == 4 and u32.from(hidden('\u{10ffff}')) == 0x10ffff);
+    assert(
+        char.try_from(hidden(0xd7ff_u32)).is_some() and char.try_from(hidden(0xd800_u32)).is_none(),
+    );
+    assert(
+        char.try_from(hidden(0xdfff_u32)).is_none() and char.try_from(hidden(0xe000_u32)).is_some(),
+    );
+    assert(char.try_from(hidden(0x110000_u32)).is_none());
+    assert(hidden('a') < 'b' and hidden('Z') < 'a' and hidden('\u{ffff}') < '\u{10000}');
+}
+
+fn stops(x: i32) -> never {
+    trap("never");
+}
+
+/// TYP-11: the unit type, and what gives no value fits everywhere.
+@test
+fn typ_11_unit_and_never() {
+    let u: () = ();
+    assert(u == () and size_of[()]() == 0);
+    var turns: i64 = 0;
+    for i in 0..10 {
+        let x: i64 = Option.some(i).filter(fn (n: &i64) -> bool {
+            return *n < 5;
+        }) orelse break;
+        let y: i64 = x.checked_div(1 - x % 2) orelse continue;
+        turns += y;
+    }
+    assert(turns == 6);
+    let z: i32 = hidden(true) ? 1 : stops(1);
+    assert(z == 1);
+}
+
+/// TYP-13: tuples are Copy if their parts are, and so are arrays.
+@test
+fn typ_13_tuples() {
+    let a: (i32, bool, char) = (1, true, 'x');
+    let b: (i32, bool, char) = a;
+    assert(a.0 == b.0 and a.1 == b.1 and a.2 == 'x');
+    let c: [(u8, u16); 2] = [(1, 2), (3, 4)];
+    let d: [(u8, u16); 2] = c;
+    assert(c == d and d[1].1 == 4);
+}
+
+/// TYP-19: `&T` is Copy.
+@test
+fn typ_19_borrows() {
+    var x: i32 = 5;
+    let a: &i32 = &x;
+    let b: &i32 = a;
+    assert(*a + *b == 10);
+    let m: &mut i32 = &mut x;
+    *m += 1;
+    assert(x == 6);
+}
+
+fn double(x: i32) -> i32 {
+    return x * 2;
+}
+
+fn half(x: i32) fails Pair -> i32 {
+    if x % 2 != 0 {
+        fail Pair(a: 1, b: 2);
+    }
+    return x / 2;
+}
+
+type Calculation = fn(i32) -> i32;
+
+struct Table {
+    first: fn(i32) -> i32,
+    second: fn(i32) fails Pair -> i32,
+}
+
+/// TYP-20: pointers to functions, and to closures that capture nothing.
+@test
+fn typ_20_functions_as_values() {
+    let t: Table = Table(first: double, second: half);
+    let copied: fn(i32) -> i32 = t.first;
+    assert(t.first(3) == 6 and copied(4) == 8);
+    assert((t.second(9) catch e => -i32.truncate(e.b)) == -2 and (t.second(8) catch _ => 0) == 4);
+    let c: fn(i32) -> i32 = fn (x: i32) -> i32 {
+        return x + 100;
+    };
+    assert(c(1) == 101);
+    assert(size_of[Calculation]() == size_of[usize]());
+}
+
+/// TYP-21: what holds a pointer needs no more room in an option.
+@test
+fn typ_21_options() {
+    assert(size_of[Option[&u8]]() == size_of[&u8]());
+    assert(size_of[Option[&mut u8]]() == size_of[&mut u8]());
+    assert(size_of[Option[Box[u64]]]() == size_of[Box[u64]]());
+    assert(
+        size_of[Option[str]]() == size_of[str]() and size_of[Option[Span[u32]]]() == size_of[
+            Span[u32],
+        ](),
+    );
+    assert(size_of[Option[SpanMut[u32]]]() == size_of[SpanMut[u32]]());
+    let empty: Option[str] = hidden(Option.some(""));
+    assert(empty.is_some() and hidden[Option[str]](Option.none).is_none());
+    assert((hidden[Option[i32]](Option.none) orelse 7) == 7);
+}
+
+/// TYP-22: outcomes as values.
+@test
+fn typ_22_results() {
+    let good: Result[i32, Pair] = Result.catching(fn () fails Pair -> i32 {
+        return try half(10);
+    });
+    let bad: Result[i32, Pair] = Result.catching(fn () fails Pair -> i32 {
+        return try half(11);
+    });
+    assert(good.is_ok() and bad.is_err());
+    match bad {
+        Result.ok(_) => trap("this failed"),
+        Result.err(e) => assert(e.a == 1 and e.b == 2),
+    }
+    assert((good.get() catch _ => 0) == 5);
+}
+
+/// TYP-26: raw pointers may be copied, compared and be nothing, all without `unsafe`.
+@test
+fn typ_26_pointers() {
+    var x: i32 = 5;
+    let p: PtrMut[i32] = PtrMut.from(&mut x);
+    let q: PtrMut[i32] = p;
+    assert(p == q and not p.is_null() and Ptr[i32].null().is_null());
+    assert(p.addr() % align_of[i32]() == 0);
+    unsafe("p points to x, which lives, and nothing else uses it now") {
+        q.write(p.read() + 1);
+    }
+    assert(x == 6);
+}
+
+fn power[T: Number](x: T, times: u32) -> T {
+    var all: T = T.ONE;
+    for _ in 0..times {
+        all = all * x;
+    }
+    return all + T.ZERO;
+}
+
+fn gcd[T: Integer](a: T, b: T) -> T {
+    return b == T.ZERO ? a : gcd(b, a % b);
+}
+
+fn middle[T: Number](a: T, b: T) -> T {
+    return (a - b) / (T.ONE + T.ONE) + b;
+}
+
+/// TYP-54: calculations with any kind of number.
+@test
+fn typ_54_numbers_of_any_kind() {
+    assert(power(3_u8, 4) == 81 and power(2.0, 10) == 1024.0 and power(-2_i64, 3) == -8);
+    assert(gcd(48_u32, 36) == 12 and gcd(17_i128, 5) == 1);
+    assert(middle(10_i16, 4) == 7 and middle(1.0_f32, 0.0) == 0.5);
+}
+
+trait Shape {
+    fn sides(&self) -> u32;
+}
+
+type AnyShape = &dyn Shape;
+
+struct Square {
+    size: u32,
+}
+
+struct Triangle {
+    size: u32,
+}
+
+impl Shape for Square {
+    fn sides(&self) -> u32 {
+        return 4;
+    }
+}
+
+impl Shape for Triangle {
+    fn sides(&self) -> u32 {
+        return 3;
+    }
+}
+
+/// TYP-42: `dyn` where it is written; it has the pointer to the methods.
+@test
+fn typ_42_dynamic_calls() {
+    let (s, t) = (Square(size: 1), Triangle(size: 1));
+    let all: [&dyn Shape; 2] = [&s, &t];
+    var n: u32 = 0;
+    for x in all {
+        n = n * 10 + x.sides();
+    }
+    assert(n == 43 and size_of[AnyShape]() == 2 * size_of[&Square]());
+}
+
+struct Countdown {
+    left: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+
+    fn next(&mut self) -> Option[u32] {
+        if self.left == 0 {
+            return Option.none;
+        }
+        self.left -= 1;
+        return Option.some(self.left);
+    }
+}
+
+/// TYP-52: an iterator needs `next` alone, and a range is one. Several elements can be held at once.
+@test
+fn typ_52_iterators() effects [alloc, trap] {
+    let one: u32 = Countdown(left: 5).sum();
+    let two: u32 = Countdown(left: 4).map(fn (x: u32) -> u32 {
+        return x * x;
+    }).sum();
+    assert(one == 10 and two == 14);
+    var r: core.range.Range[u32] = 3_u32..6;
+    assert(r.next() == Option.some(3) and r.next() == Option.some(4));
+    let words: Vec[String] = Vec.from([String.from("a"), String.from("b")]);
+    var it: core.span.Items[String] = words.iter();
+    let first: Option[&String] = it.next();
+    let second: Option[&String] = it.next();
+    assert((first orelse trap("one")).as_str() < (second orelse trap("two")).as_str());
+}
+
+ref struct Loud {
+    log: &Cell[u32],
+    name: u32,
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) effects [] {
+        self.log.set(self.log.get().wrapping_mul(10).wrapping_add(self.name));
+    }
+}
+
+fn loud(log: &Cell[u32], name: u32) -> Loud in log {
+    return Loud(log: log, name: name);
+}
+
+/// MEM-2, MEM-4: a Copy value stays, and one that is not has one owner and ends once.
+@test
+fn mem_2_one_owner() {
+    let log: Cell[u32] = Cell.new(0);
+    {
+        let a: Loud = loud(&log, 1);
+        let b: Loud = a;
+        let c: (Loud, u32) = (b, 7);
+        let n: u32 = c.1;
+        assert(n + c.1 == 14 and log.get() == 0);
+    }
+    assert(log.get() == 1);
+}
+
+fn make(log: &Cell[u32], name: u32) -> Loud in log {
+    log.set(log.get() * 10 + 9);
+    return Loud(log: log, name: name);
+}
+
+/// MEM-6: the new value is calculated, then the old one ends, then the new one is stored.
+@test
+fn mem_6_assignment() {
+    let log: Cell[u32] = Cell.new(0);
+    {
+        var a: Loud;
+        a = make(&log, 1);
+        assert(log.get() == 9);
+        a = make(&log, 2);
+        assert(log.get() == 991 and a.name == 2);
+    }
+    assert(log.get() == 9912);
+}
+
+struct Halves {
+    x: [u32; 3],
+    y: u32,
+}
+
+/// MEM-14: two fields at once, parts from the library, and the elements of a loop.
+@test
+fn mem_14_places_that_do_not_overlap() {
+    var h: Halves = Halves(x: [1, 2, 3], y: 4);
+    let a: &mut [u32; 3] = &mut h.x;
+    let b: &mut u32 = &mut h.y;
+    a[0] += *b;
+    *b += a[0];
+    assert(h.y == 9);
+    let (left, right) = h.x.span_mut().split_at_mut(1);
+    core.mem.swap(&mut left[0], &mut right[1]);
+    assert(h.x == [3, 2, 5]);
+}
+
+fn larger[ref T: Ord](a: T, b: T) -> T in [a, b] {
+    return a < b ? b : a;
+}
+
+fn fresh[T: Default]() effects [alloc, trap] -> T {
+    return T.default();
+}
+
+/// MEM-21: the clause of a generic result says nothing if nothing is borrowed.
+@test
+fn mem_21_generic_results() effects [alloc, trap] {
+    var n: u32 = 3;
+    let m: u32 = larger(n, 2);
+    n = 9;
+    let s: String = String.from("b");
+    assert(m == 3 and n == 9 and larger(s.as_str(), "a") == "b" and fresh[String]().is_empty());
+}
+
+ref struct Words {
+    rest: str,
+    last: usize,
+}
+
+impl Words {
+    fn take(&mut self) -> str in *self {
+        let at: usize = self.rest.find(' ') orelse self.rest.len();
+        let word: str = self.rest[0..at];
+        self.rest = self.rest[(at + 1).min(self.rest.len())..self.rest.len()];
+        self.last = at;
+        return word;
+    }
+
+    fn last_mut(&mut self) -> &mut usize in self {
+        return &mut self.last;
+    }
+}
+
+/// MEM-23: what a `ref struct` gives of its views can outlive it.
+@test
+fn mem_23_views_in_structs() {
+    let text: str = hidden("one two three");
+    var first: str;
+    var second: str;
+    {
+        var w: Words = Words(rest: text, last: 0);
+        first = w.take();
+        *w.last_mut() += 1;
+        second = w.take();
+        assert(w.last == 3);
+    }
+    assert(first == "one" and second == "two");
+}
+
+/// MEM-26, MEM-27, TYP-23: other allocators. What is in an arena is as good as on the heap.
+@test
+fn mem_27_containers_in_an_arena() effects [alloc, trap] {
+    let arena: Arena = Arena.new();
+    var v: Vec[u32, &Arena] = Vec.new_in(&arena);
+    for i in 0_u32..1000 {
+        v.push(i);
+    }
+    let b: Box[u32, &Arena] = Box.new_in(5, &arena);
+    let all: u32 = v.iter().copied().sum();
+    assert(all == 499500 and *b == 5);
+}
+
+static var COUNT: u32 = 0;
+
+fn counted() -> u32 {
+    unsafe("tests of one program run one after another, and nothing else uses COUNT") {
+        COUNT += 1;
+        return COUNT;
+    }
+}
+
+/// MEM-31
+@test
+fn mem_31_static_variables() {
+    let first: u32 = counted();
+    assert(counted() == first + 1);
+}
+
+struct Mixed {
+    a: u8,
+    b: u64,
+    c: u8,
+}
+
+@layout(c)
+struct MixedC {
+    a: u8,
+    b: u64,
+    c: u8,
+}
+
+@layout(c)
+union Bits {
+    whole: u32,
+    parts: [u8; 5],
+}
+
+@layout(c)
+enum Plain {
+    a,
+    b,
+}
+
+@layout(c)
+enum Loaded {
+    small(x: u8),
+    large(x: u64),
+}
+
+const SIZE: usize = size_of[MixedC]();
+
+/// MEM-32, MEM-33: sizes are constants, and `@layout(c)` is what C does.
+@test
+fn mem_33_layouts() {
+    assert(size_of[Mixed]() <= size_of[MixedC]() and align_of[Mixed]() == 8);
+    let room: [u8; SIZE] = [0; SIZE];
+    assert(room.len() == 24);
+    let m: MixedC = MixedC(a: 1, b: 2, c: 3);
+    let start: usize = Ptr.from(&m).addr();
+    assert(Ptr.from(&m.b).addr() - start == 8 and Ptr.from(&m.c).addr() - start == 16);
+    assert(size_of[Bits]() == 8 and align_of[Bits]() == 4 and size_of[Plain]() == 4);
+    assert(size_of[Loaded]() == 16 and align_of[Loaded]() == 8);
+}

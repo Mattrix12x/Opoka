@@ -1,0 +1,13 @@
+//! Properties of types that the compiler knows (TYP-37).
+
+/// Using a value copies it. Types get it with `@derive(Copy)`.
+pub trait Copy {
+}
+
+/// A value may move to another thread (CON-2).
+pub unsafe trait Send safety "using a value on another thread than the one that made it is sound" {
+}
+
+/// Borrows of a value may be used by several threads at once (CON-2).
+pub unsafe trait Sync safety "using a value through borrows on several threads at once is sound" {
+}

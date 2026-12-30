@@ -1,0 +1,8 @@
+name = "alloc"
+version = "0.1.0"
+language = "0.1"
+kind = "library"
+unsafe = true
+
+[dependencies]
+core = "0.1"

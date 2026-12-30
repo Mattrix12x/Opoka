@@ -1,0 +1,138 @@
+//! Each kind of operation in a function that can pause, with values that live over the pause: the results are those
+//! of a function without pauses.
+
+use std.task;
+
+trait Area {
+    fn area(&self) -> f64;
+}
+
+struct Square {
+    side: f64,
+}
+
+impl Area for Square {
+    fn area(&self) -> f64 {
+        return self.side * self.side;
+    }
+}
+
+union Bits {
+    whole: u32,
+    parts: [u8; 4],
+}
+
+struct Pair {
+    a: (u8, i32),
+    b: Option[u16],
+}
+
+fn half(x: u32) effects [] -> u32 {
+    return x / 2;
+}
+
+fn pause(n: &mut u32) effects [alloc, suspend, trap] {
+    *n += 1;
+    await task.yield_now();
+}
+
+fn numbers(a: i8, b: i8) effects [alloc, suspend, trap] -> u32 {
+    var pauses: u32 = 0;
+    let (sum, over) = a.overflowing_add(b);
+    await pause(&mut pauses);
+    let (product, wide) = sum.overflowing_mul(3);
+    let least = a.checked_neg();
+    let most = b.saturating_sub(100);
+    await pause(&mut pauses);
+    let negative = -(sum / 2);
+    let mixed = ~a ^ b;
+    var x: f64 = f64.from(a);
+    await pause(&mut pauses);
+    x = (x * x + 0.25).sqrt().floor() - -x;
+    let shifted = (i32.from(a) << 3) >> 1;
+    await pause(&mut pauses);
+    assert(sum == a.wrapping_add(b) and over == a.checked_add(b).is_none());
+    assert(product == sum.wrapping_mul(3) and wide == sum.checked_mul(3).is_none());
+    assert(least == (a == i8.MIN ? Option.none : Option.some(a.wrapping_neg())));
+    assert(most >= i8.MIN and negative == 0 - sum / 2 and mixed == ~(a ^ b));
+    assert(x == f64.from(a).abs() + f64.from(a) and shifted == i32.from(a) * 4);
+    return pauses;
+}
+
+fn values(n: u32) effects [alloc, suspend, trap] -> u32 {
+    var pauses: u32 = 0;
+    let s = Square(side: 1.5);
+    let d: &dyn Area = &s;
+    let f: fn(u32) effects [] -> u32 = half;
+    let g = fn [n] (x: u32) effects [] -> u32 {
+        return x ^ n;
+    };
+    let h: &fn(u32) effects [] -> u32 = &g;
+    var p = Pair(a: (1, -5), b: Option.none);
+    await pause(&mut pauses);
+    var u = Bits(whole: 0);
+    unsafe("all four bytes are written") {
+        u.parts = [1, 2, 3, 4];
+    }
+    p.a.1 -= 10;
+    p.b = Option.some(7);
+    var list: [u32; 5] = [n; 5];
+    let (left, right) = list.span_mut().split_at_mut(2);
+    await pause(&mut pauses);
+    left[1] += 1;
+    right[0] = left[1] * 2;
+    await pause(&mut pauses);
+    var whole: u32 = 0;
+    unsafe("all four bytes were written") {
+        whole = u.whole;
+    }
+    assert(whole == 0x0403_0201);
+    assert(d.area() == 2.25 and f(9) == 4 and h(n) == 0);
+    assert(p.a == (1, -15));
+    match &mut p.b {
+        Option.some(x) if *x > 6 => {
+            await pause(&mut pauses);
+            *x *= 2;
+        }
+        _ => {
+            trap("it was set");
+        }
+    }
+    assert(p.b == Option.some(14) and list == [n, n + 1, 2 * n + 2, n, n]);
+    let text: String = String.format(f"{n:04} {d.area():.1}");
+    await pause(&mut pauses);
+    assert(text.as_str().len() == 8 and "{n:}".len() == 4);
+    return pauses;
+}
+
+fn index(at: usize, n: u32) effects [alloc, suspend, trap] -> u32
+    requires at < 4
+    ensures result == n
+{
+    var pauses: u32 = 0;
+    var all: [u32; 4] = [0; 4];
+    all[at] = n;
+    await pause(&mut pauses);
+    let v = all.span();
+    await pause(&mut pauses);
+    return v[at];
+}
+
+@test
+fn numbers_over_pauses() effects [alloc, block, io, trap] {
+    task.run(fn () {
+        for a in [-128, -127, -1, 0, 1, 77, 127_i8] {
+            for b in [-128, -3, 0, 100, 127_i8] {
+                assert(await numbers(a, b) == 4);
+            }
+        }
+    });
+}
+
+@test
+fn values_over_pauses() effects [alloc, block, io, trap] {
+    task.run(fn () {
+        assert(await values(8) == 5);
+        assert(await index(3, 11) == 11);
+    });
+}

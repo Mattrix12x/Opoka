@@ -1,0 +1,203 @@
+//! What unsafe code must not do (UNS-5), once for each kind that the interpreter notices (UNS-10). The comment before a test is what
+//! it says.
+
+use alloc.global.Global;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+enum Three {
+    a,
+    b,
+    c,
+}
+
+/// The same four bytes, seen in several ways.
+union Room {
+    word: u32,
+    flag: bool,
+    letter: char,
+    byte: u8,
+}
+
+fn memory(size: usize) effects [alloc, trap] -> PtrMut[u8] {
+    return Global().allocate(Layout(size: size, align: 8)) catch _ => trap("there is no memory");
+}
+
+unsafe fn give_back(p: PtrMut[u8], size: usize) effects []
+    safety "p came from memory with this size"
+{
+    unsafe("the caller promises it") {
+        Global().deallocate(p, Layout(size: size, align: 8));
+    }
+}
+
+/// undefined behaviour: memory is read that nobody has written
+@test
+fn a_number_that_nobody_has_written() effects [alloc, trap] {
+    let p: PtrMut[u8] = memory(8);
+    unsafe("this is wrong: half of the number is not there") {
+        p.cast[u16]().write(1);
+        let n: u32 = p.cast[u32]().read();
+        assert(n == n);
+    }
+}
+
+/// undefined behaviour: a `bool` is 3, and not 0 or 1
+@test
+fn a_bool_that_is_neither() {
+    let r: Room = Room(byte: 3);
+    unsafe("this is wrong: 3 is no bool") {
+        assert(r.flag);
+    }
+}
+
+/// undefined behaviour: a `char` is 0xd800, which is no character
+@test
+fn a_char_that_is_none() {
+    let r: Room = Room(word: 0xd800);
+    unsafe("this is wrong: half of a pair is no character") {
+        assert(r.letter == 'a');
+    }
+}
+
+/// undefined behaviour: the tag 9 names no variant
+@test
+fn a_variant_that_is_none() {
+    var b: u8 = 9;
+    unsafe("this is wrong: there are three variants") {
+        let t: Three = PtrMut.from(&mut b).cast[Three]().read();
+        assert(t is Three.a);
+    }
+}
+
+/// undefined behaviour: a null pointer becomes a borrow
+@test
+fn a_borrow_of_nothing() {
+    let p: Ptr[u32] = Ptr.null();
+    unsafe("this is wrong: there is nothing") {
+        let _r: &u32 = p.as_ref();
+    }
+}
+
+/// undefined behaviour: an address is no multiple of 4, which the type needs, but 1 more
+@test
+fn a_number_at_an_odd_address() {
+    var a: [u32; 2] = [1, 2];
+    unsafe("this is wrong: the address is odd") {
+        assert(PtrMut.from(&mut a).cast[u8]().add(1).cast[u32]().read() == 0);
+    }
+}
+
+/// undefined behaviour: an access is outside of the variable that the pointer was made of
+@test
+fn an_element_behind_the_last() {
+    var a: [u32; 2] = [1, 2];
+    unsafe("this is wrong: there are two elements") {
+        assert(PtrMut.from(&mut a).cast[u32]().add(2).read() == 0);
+    }
+}
+
+/// undefined behaviour: a pointer leaves the variable that it was made of
+@test
+fn a_pointer_that_goes_too_far() {
+    var a: [u32; 2] = [1, 2];
+    unsafe("this is wrong: only the place behind the last element can be named") {
+        let _p: PtrMut[u32] = PtrMut.from(&mut a).cast[u32]().add(3);
+    }
+}
+
+/// undefined behaviour: a pointer goes to offset 9 of an allocation of 8 bytes
+@test
+fn a_pointer_that_leaves_its_memory() effects [alloc, trap] {
+    let p: PtrMut[u8] = memory(8);
+    unsafe("this is wrong: there are 8 bytes") {
+        let _q: PtrMut[u8] = p.add(9);
+    }
+}
+
+/// undefined behaviour: a pointer is followed to memory that has ended
+@test
+fn memory_that_has_been_given_back() effects [alloc, trap] {
+    let p: PtrMut[u8] = memory(8);
+    unsafe("this is wrong: it is used afterwards") {
+        p.write(1);
+        give_back(p, 8);
+        assert(p.read() == 1);
+    }
+}
+
+/// undefined behaviour: a pointer is followed to memory that has ended
+@test
+fn memory_that_is_given_back_twice() effects [alloc, trap] {
+    let p: PtrMut[u8] = memory(8);
+    unsafe("this is wrong: it is given back twice") {
+        give_back(p, 8);
+        give_back(p, 8);
+    }
+}
+
+/// undefined behaviour: memory is given back through a pointer into its middle
+@test
+fn half_of_the_memory_is_given_back() effects [alloc, trap] {
+    let p: PtrMut[u8] = memory(16);
+    unsafe("this is wrong: it is not the pointer that came from the allocator") {
+        give_back(p.add(8), 8);
+    }
+}
+
+/// undefined behaviour: an access is outside of the variable that the pointer was made of
+@test
+fn a_view_that_is_too_long() {
+    let a: [u8; 4] = [1; 4];
+    unsafe("this is wrong: there are four elements") {
+        let _s: Span[u8] = Span.from_raw(Ptr.from(&a).cast[u8](), 5);
+    }
+}
+
+fn plain(x: u32) -> u32 {
+    return x;
+}
+
+type Small = fn(u32) -> u32;
+
+union Call {
+    one: fn(u32) -> u32,
+    two: fn(u64, u64) -> u64,
+}
+
+/// undefined behaviour: `undefined.plain` is called with 2 arguments
+@test
+fn a_function_with_another_type() {
+    let c: Call = Call(one: plain);
+    unsafe("this is wrong: the function has one parameter") {
+        assert(c.two(1, 2) == 1);
+    }
+}
+
+/// undefined behaviour: something is called that is not a function
+@test
+fn a_function_that_is_a_number() {
+    let c: Call = Call(two: fn (a: u64, b: u64) -> u64 {
+        return a + b;
+    });
+    var n: usize = 12;
+    unsafe("this is wrong: there is no function at 12") {
+        let f: Small = PtrMut.from(&mut n).cast[Small]().read();
+        assert(f(1) == 1 and c.two(1, 2) == 3);
+    }
+}
+
+/// undefined behaviour: an address is no multiple of 4, which the type needs, but 2 more
+@test
+fn an_atomic_number_at_an_odd_address() {
+    let a: Atomic[u64] = Atomic.new(1);
+    unsafe("this is wrong: the address is odd") {
+        assert(
+            Ptr.from(&a).cast[u8]().add(2).cast[Atomic[u32]]().as_ref().load(Ordering.relaxed) == 0,
+        );
+    }
+}

@@ -1,0 +1,4 @@
+// expect: hint: a function fails with `fail e;`
+fn check(e: Problem) fails Problem {
+    throw e;
+}

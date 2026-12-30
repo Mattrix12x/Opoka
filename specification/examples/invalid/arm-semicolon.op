@@ -1,0 +1,7 @@
+// expect: hint: an arm that is an expression ends with `,`
+fn act(x: u8) {
+    match x {
+        0 => stop();
+        _ => go(),
+    }
+}

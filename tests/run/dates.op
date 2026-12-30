@@ -1,0 +1,123 @@
+//! Dates, and addresses of machines.
+
+use core.date;
+use core.date.Date;
+use core.date.DateTime;
+use core.date.Weekday;
+use core.net.IpAddr;
+use core.net.Ipv4Addr;
+use core.net.SocketAddr;
+use core.num.ParseError;
+use core.time.Duration;
+
+fn day(text: str) -> Date {
+    return text.parse() catch _ => trap("no date");
+}
+
+@test
+fn days_are_counted() {
+    assert(Date.from_unix_days(0) == day("1970-01-01") and day("1969-12-31").unix_days() == -1);
+    assert(
+        day("2026-12-25").weekday() == Weekday.friday and day(
+            "0000-03-01",
+        ).weekday() == Weekday.wednesday,
+    );
+    assert(day("2024-02-29").plus_days(366) == day("2025-03-01"));
+    assert(
+        day("2024-01-31").plus_months(1) == day("2024-02-29") and day("2024-01-31").plus_months(
+            -11,
+        ) == day("2023-02-28"),
+    );
+    assert(day("2100-12-31").day_of_year() == 365 and day("2000-12-31").day_of_year() == 366);
+    let (year, week) = day("2027-01-03").iso_week();
+    assert(year == 2026 and week == 53);
+    assert(
+        Date.new(2023, 2, 29).is_none() and Date.new(2023, 13, 1).is_none() and date.is_leap_year(
+            -4,
+        ),
+    );
+    for n in -800_000_i64..-799_000 {
+        assert(Date.from_unix_days(n).unix_days() == n);
+        assert(Date.from_unix_days(n) < Date.from_unix_days(n + 1));
+    }
+}
+
+@test
+fn moments_are_texts() effects [alloc, trap] {
+    let t: DateTime = "2026-12-25T00:10:05.250+01:30".parse() catch _ => trap("no moment");
+    assert(String.format(f"{t}").as_str() == "2026-12-24T22:40:05.25Z");
+    let since: Duration = Duration.from_secs(u64.truncate(t.unix_seconds())).plus(
+        Duration.from_nanos(250_000_000),
+    );
+    assert(DateTime.from_unix(since) == t and t.nanos() == 250_000_000);
+    let later: DateTime = t.plus(Duration.from_millis(4800));
+    assert(
+        String.format(f"{later}").as_str() == "2026-12-24T22:40:10.05Z" and later.since(
+            t,
+        ) == Duration.from_millis(4800),
+    );
+    assert(
+        t.since(later).is_zero() and String.format(
+            f"{DateTime.from_unix_seconds(-1, 0)}",
+        ).as_str() == "1969-12-31T23:59:59Z",
+    );
+    let early: Date = Date.new(-44, 3, 15) orelse trap("no day");
+    assert(String.format(f"{early}").as_str() == "-0044-03-15");
+}
+
+@test
+fn wrong_dates_are_found() {
+    for (text, at) in [
+        ("", 0_usize),
+        ("2026-12-25", 10),
+        ("2026-12-32T00:00:00Z", 8),
+        ("2026-13-01T00:00:00Z", 5),
+        ("2026-12-25T24:00:00Z", 11),
+        ("2026-12-25T23:59:60Z", 17),
+        ("2026-12-25T23:59:59", 19),
+        ("2026-12-25T23:59:59.Z", 20),
+        ("2026-12-25T23:59:59Z ", 20),
+        ("2026-12-25T23:59:59+1:00", 21),
+    ] {
+        let _ = text.parse[DateTime]() catch e {
+            assert(e == ParseError.bad_digit(position: at));
+            continue;
+        };
+        trap("it is wrong");
+    }
+}
+
+fn shown(text: str) effects [alloc, trap] -> String {
+    let a: SocketAddr = text.parse() catch _ => return String.from("wrong");
+    return String.format(f"{a}");
+}
+
+@test
+fn addresses_are_texts() effects [alloc, trap] {
+    assert(
+        shown("127.0.0.1:80").as_str() == "127.0.0.1:80" and shown(
+            "[::1]:443",
+        ).as_str() == "[::1]:443",
+    );
+    assert(shown("[2001:DB8:0:0:1:0:0:1]:1").as_str() == "[2001:db8::1:0:0:1]:1");
+    assert(
+        shown("[::ffff:1.2.3.4]:1").as_str() == "[::ffff:1.2.3.4]:1" and shown(
+            "[0::]:0",
+        ).as_str() == "[::]:0",
+    );
+    for wrong in [
+        "1.2.3:1",
+        "1.2.3.4",
+        "1.2.3.400:1",
+        "1.2.3.4:65536",
+        "::1:80",
+        "[::1]",
+        "[1::2::3]:1",
+        "[1.2.3.4::]:1",
+        "01.2.3.4:1",
+    ] {
+        assert(shown(wrong).as_str() == "wrong");
+    }
+    let a: IpAddr = "::ffff:127.0.0.2".parse() catch _ => trap("an address");
+    assert(a.is_loopback() and Ipv4Addr.new(10, 1, 1, 1).is_private());
+}

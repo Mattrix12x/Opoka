@@ -1,0 +1,71 @@
+use alloc.btree.BTreeMap;
+use std.io;
+
+fn is_digits(t: str) -> bool {
+    return not t.is_empty() and t.bytes().all(fn (c: u8) -> bool {
+        return c >= b'0' and c <= b'9';
+    });
+}
+
+fn cents(t: str) effects [alloc, trap] -> Option[i64] {
+    let (a, b) = t.split_once('.') orelse (t, "00");
+    if not is_digits(a) or not is_digits(b) or b.len() != 2 {
+        return Option.none;
+    }
+    let whole: i64 = a.parse() catch _ => return Option.none;
+    let part: i64 = b.parse() catch _ => return Option.none;
+    return Option.some(whole * 100 + part);
+}
+
+fn money(n: i64) effects [alloc, trap] -> String {
+    return String.format(f"{n / 100}.{n % 100:02}");
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no text");
+    var b: BTreeMap[str, i64] = BTreeMap.new();
+    for (i, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let (head, rest) = line.split_once(':') orelse trap("no colon");
+        let (name, amount) = head.split_once(' ') orelse trap("no amount");
+        let c: i64 = cents(amount) orelse {
+            io.println(f"error in line {i + 1}: {amount}");
+            return;
+        };
+        *b.entry(name).or_insert(0) += c;
+        let who: Vec[str] = rest.split_whitespace().collect();
+        let n: i64 = i64.truncate(who.len());
+        for (k, w) in who.iter().enumerate() {
+            *b.entry(*w).or_insert(0) -= c / n + (i64.truncate(k) < c % n ? 1 : 0);
+        }
+    }
+    for (n, v) in &b {
+        let sign: str = *v > 0 ? "+" : (*v < 0 ? "-" : "");
+        io.println(f"{n} {sign}{money(v.abs())}");
+    }
+    loop {
+        var d: str = "";
+        var c: str = "";
+        var least: i64 = 0;
+        var most: i64 = 0;
+        for (n, v) in &b {
+            if *v < least {
+                least = *v;
+                d = *n;
+            }
+            if *v > most {
+                most = *v;
+                c = *n;
+            }
+        }
+        if most == 0 {
+            break;
+        }
+        let x: i64 = most.min(-least);
+        *b.entry(d).or_insert(0) += x;
+        *b.entry(c).or_insert(0) -= x;
+        io.println(f"{d} pays {c} {money(x)}");
+    }
+}

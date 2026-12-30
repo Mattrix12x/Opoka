@@ -1,0 +1,20 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    var a: Matrix = Matrix.new(2, 3);
+    var b: Matrix = Matrix.new(3, 2);
+    for i in 0..6_usize {
+        a.set(i / 3, i % 3, i64.truncate(i) + 1);
+        b.set(i / 2, i % 2, 6 - i64.truncate(i));
+    }
+    assert(a.get(0, 0) == 1 and a.get(1, 2) == 6 and b.get(2, 1) == 1);
+    match a.times(&b) {
+        Option.some(c) => {
+            assert(c.get(0, 0) == 20 and c.get(0, 1) == 14);
+            assert(c.get(1, 0) == 56 and c.get(1, 1) == 41);
+        }
+        Option.none => {
+            assert(false);
+        }
+    }
+    assert(a.times(&a).is_none());
+}

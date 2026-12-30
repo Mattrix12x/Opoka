@@ -1,0 +1,4 @@
+// expect: hint: predicates are joined with `all(a, b)` and `any(a, b)`
+@cfg(os("linux") and test)
+fn f() {
+}

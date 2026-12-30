@@ -1,0 +1,88 @@
+//! Sources of memory (MEM-26).
+
+use core.mem.align_of;
+use core.mem.size_of;
+use core.ptr.PtrMut;
+
+/// A size and an alignment, in bytes. The alignment is a power of two.
+@derive(Copy, Clone, PartialEq, Eq, Format)
+pub struct Layout {
+    pub size: usize,
+    pub align: usize,
+}
+
+impl Layout {
+    pub fn of[ref T]() effects [] -> Layout {
+        return Layout(size: size_of[T](), align: align_of[T]());
+    }
+
+    /// The layout of `count` values next to each other, or `none` if it is larger than memory.
+    pub fn array[ref T](count: usize) effects [] -> Option[Layout] {
+        let size: usize = size_of[T]().checked_mul(count) orelse return Option.none;
+        if size > 0x7fff_ffff_ffff_ffff {
+            return Option.none;
+        }
+        return Option.some(Layout(size: size, align: align_of[T]()));
+    }
+}
+
+/// There is no memory left for a request.
+@derive(Copy, Clone, PartialEq, Eq, Format)
+pub struct AllocError {
+}
+
+/// A source of memory.
+pub unsafe trait Allocator
+    safety "allocate returns memory that stays valid for the layout until it is deallocated"
+{
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8];
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout";
+
+    /// Memory of another size with the same bytes, as far as they fit. If there is none, the old memory stays as it is. An
+    /// allocator that can make memory larger where it is does better than this, which copies.
+    unsafe fn reallocate(
+        &self,
+        ptr: PtrMut[u8],
+        layout: Layout,
+        size: usize,
+    ) fails AllocError effects [alloc] -> PtrMut[u8]
+        safety "ptr came from allocate on this allocator, with this layout, and is not used after this has given another"
+    {
+        let new: PtrMut[u8] = try self.allocate(Layout(size: size, align: layout.align));
+        unsafe("both have so many bytes, and the caller gives the old memory away") {
+            new.copy_from(ptr.as_ptr(), layout.size.min(size));
+            self.deallocate(ptr, layout);
+        }
+        return new;
+    }
+}
+
+unsafe("it passes every request on to the allocator that it borrows") impl[
+    ref A: Allocator,
+] Allocator for &A {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        return try (**self).allocate(layout);
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        unsafe("the caller's guarantee is about the allocator that this borrows") {
+            (**self).deallocate(ptr, layout);
+        }
+    }
+
+    unsafe fn reallocate(
+        &self,
+        ptr: PtrMut[u8],
+        layout: Layout,
+        size: usize,
+    ) fails AllocError effects [alloc] -> PtrMut[u8]
+        safety "ptr came from allocate on this allocator, with this layout, and is not used after this has given another"
+    {
+        unsafe("the caller's guarantee is about the allocator that this borrows") {
+            return try (**self).reallocate(ptr, layout, size);
+        }
+    }
+}

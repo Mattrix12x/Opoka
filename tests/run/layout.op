@@ -1,0 +1,251 @@
+//! Layouts, raw pointers, statics and values calculated while compiling.
+
+use core.mem;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+@layout(c)
+@derive(Copy, Clone, PartialEq, Default)
+struct Mixed {
+    a: u8,
+    b: u32,
+    c: u16,
+}
+
+@derive(Copy, Clone, PartialEq)
+struct Free {
+    a: u8,
+    b: u64,
+    c: u16,
+}
+
+@layout(packed)
+struct Tight {
+    a: u8,
+    b: u32,
+}
+
+@layout(bits(u16))
+@derive(Copy, Clone)
+struct Flags {
+    on: bool,
+    level: u5,
+    delta: i4,
+    _: u5,
+    last: bool,
+}
+
+@layout(tag(u8))
+@derive(Copy, Clone, PartialEq)
+enum Color {
+    @discriminant(1)
+    red,
+    @discriminant(5)
+    green,
+    @discriminant(200)
+    blue,
+}
+
+@align(64)
+struct Line {
+    value: Atomic[u64],
+}
+
+ref enum Tree {
+    leaf(i64),
+    pair(&Tree, &Tree),
+}
+
+/// Variants that keep different things in the same bytes, or nothing.
+@derive(Copy, Clone, PartialEq)
+enum Kept {
+    nothing,
+    small(u8),
+    long(i64, i64, i64),
+    mixed(u16, f32, bool),
+}
+
+/// Some of its bytes belong to nothing.
+@derive(Copy, Clone, PartialEq)
+struct Holder {
+    a: Option[(i64, i64, i64)],
+    b: Kept,
+    c: u8,
+}
+
+const LIMIT: u32 = 3 * 7 + 1;
+
+const NAMES: [static str; 3] = ["zero", "one", "two"];
+
+const TABLE: [u32; 8] = squares();
+
+const ORIGIN: Mixed = Mixed(a: 1, b: LIMIT, c: 3);
+
+static COUNTER: Atomic[u64] = Atomic.new(5);
+
+static GREETING: static str = "good day";
+
+static LINE: Line = Line(value: Atomic.new(9));
+
+fn squares() -> [u32; 8] {
+    var all: [u32; 8] = [0; 8];
+    for i in 0..8_usize {
+        all[i] = u32.truncate(i * i);
+    }
+    return all;
+}
+
+@test
+fn sizes() {
+    assert(mem.size_of[Mixed]() == 12 and mem.align_of[Mixed]() == 4);
+    assert(mem.size_of[Free]() == 16 and mem.align_of[Free]() == 8);
+    assert(mem.size_of[Tight]() == 5 and mem.align_of[Tight]() == 1);
+    assert(mem.size_of[Flags]() == 2 and mem.size_of[Color]() == 1);
+    assert(mem.align_of[Line]() == 64 and mem.size_of[Line]() == 64);
+    assert(mem.size_of[Option[&u8]]() == 8 and mem.size_of[Option[u8]]() == 2);
+    assert(mem.size_of[()]() == 0 and mem.size_of[[u16; 5]]() == 10);
+    assert(mem.size_of[(u8, u64, u8)]() == 16 and mem.size_of[u48]() == 8);
+}
+
+@test
+fn fields_of_every_layout() {
+    var m: Mixed = Mixed(a: 200, b: 70000, c: 65535);
+    m.b += 1;
+    assert(m.a == 200 and m.b == 70001 and m.c == 65535);
+    var f: Free = Free(a: 1, b: 2, c: 3);
+    let before: Free = f;
+    f.b = 1 << 40;
+    assert(f != before and f.a == 1 and f.c == 3 and before.b == 2);
+    var t: Tight = Tight(a: 7, b: 0x01020304);
+    t.b = t.b + 1;
+    assert(t.a == 7 and t.b == 0x01020305);
+}
+
+@test
+fn bit_fields() {
+    var x: Flags = Flags(on: true, level: 21, delta: -3, last: false);
+    assert(x.on and x.level == 21 and x.delta == -3 and not x.last);
+    x.level = 31;
+    x.delta = 7;
+    x.last = true;
+    assert(x.on and x.level == 31 and x.delta == 7 and x.last);
+    x.on = false;
+    assert(not x.on and x.level == 31 and x.delta == 7 and x.last);
+}
+
+@inline(never)
+fn kept(n: u32) -> Kept {
+    match n {
+        0 => {
+            return Kept.nothing;
+        }
+        1 => {
+            return Kept.small(7);
+        }
+        2 => {
+            return Kept.long(1, 2, 3);
+        }
+        _ => {
+            return Kept.mixed(9, 0.5, true);
+        }
+    }
+}
+
+@inline(never)
+fn held(n: u32) -> Holder {
+    let i: i64 = i64.from(n);
+    let a: Option[(i64, i64, i64)] = n % 2 == 0 ? Option.none : Option.some((i, i + 1, i + 2));
+    return Holder(a: a, b: kept(n), c: 5);
+}
+
+/// What a variant does not have is moved with it, and nobody knows what it is.
+@test
+fn variants_move_with_what_they_lack() {
+    var all: [Holder; 4] = [held(0), held(1), held(2), held(3)];
+    let before: [Holder; 4] = all;
+    all[0] = before[3];
+    all[3] = before[0];
+    all[1].b = all[2].b;
+    all[2].a = before[1].a;
+    assert(all[0] == held(3) and all[3] == held(0));
+    assert(all[1].b == Kept.long(1, 2, 3) and all[1].a == Option.some((1, 2, 3)));
+    assert(all[2].a == Option.some((1, 2, 3)) and all[3].a == Option.none);
+    assert(before[1].b == Kept.small(7) and before[3].b == Kept.mixed(9, 0.5, true));
+    var k: Kept = kept(2);
+    k = kept(0);
+    let copy: Kept = k;
+    assert(copy == Kept.nothing and copy != before[1].b);
+}
+
+fn next(c: Color) -> Color {
+    match c {
+        Color.red => {
+            return Color.green;
+        }
+        Color.green => {
+            return Color.blue;
+        }
+        Color.blue => {
+            return Color.red;
+        }
+    }
+}
+
+@test
+fn tags() {
+    assert(
+        next(Color.red) == Color.green and next(Color.green) == Color.blue and next(
+            Color.blue,
+        ) == Color.red,
+    );
+}
+
+fn sum(t: &Tree) -> i64 {
+    match t {
+        Tree.leaf(n) => {
+            return *n;
+        }
+        Tree.pair(a, b) => {
+            return sum(*a) + sum(*b);
+        }
+    }
+}
+
+@test
+fn borrowed_trees() {
+    let (a, b, c) = (Tree.leaf(1), Tree.leaf(20), Tree.leaf(300));
+    let ab: Tree = Tree.pair(&a, &b);
+    let all: Tree = Tree.pair(&ab, &c);
+    assert(sum(&all) == 321);
+}
+
+@test
+fn constants_and_statics() {
+    assert(LIMIT == 22 and NAMES[2] == "two" and TABLE[7] == 49 and ORIGIN.b == 22);
+    assert(
+        COUNTER.fetch_add_wrapping(3, Ordering.relaxed) == 5 and COUNTER.load(
+            Ordering.relaxed,
+        ) == 8,
+    );
+    assert(
+        GREETING.len() == 8 and GREETING == "good day" and LINE.value.load(Ordering.acquire) == 9,
+    );
+    var total: u32 = 0;
+    for x in TABLE.span() {
+        total += *x;
+    }
+    assert(total == 140);
+}
+
+@test
+fn raw_pointers() {
+    var values: [u32; 4] = [1, 2, 3, 4];
+    let first: PtrMut[u32] = PtrMut.from(&mut values).cast[u32]();
+    unsafe("every offset stays inside the array, which lives until the end of this function") {
+        first.add(2).write(30);
+        assert(first.add(2).read() == 30);
+        *first.add(3).to_mut() += 1;
+    }
+    assert(values == [1, 2, 30, 5]);
+}

@@ -1,0 +1,46 @@
+//! A lending library: a package of several modules.
+
+use library.books.Book;
+use library.books.Shelf;
+use library.loans.Desk;
+use library.loans.Problem;
+use std.io;
+
+fn main() effects [alloc, io, trap] {
+    var shelf: Shelf = Shelf.new();
+    shelf.add(Book.new("Dune", 1965));
+    shelf.add(Book.new("Emma", 1815));
+    shelf.add(Book.new("Ulysses", 1922));
+    let oldest: str = shelf.oldest() orelse "none";
+    io.println(f"{shelf.count()} books, the oldest is {oldest}");
+    var desk: Desk = Desk.new(shelf);
+    attempt(&mut desk, "Emma", 1);
+    attempt(&mut desk, "Emma", 2);
+    attempt(&mut desk, "Hamlet", 2);
+    attempt(&mut desk, "Dune", 1);
+    attempt(&mut desk, "Ulysses", 1);
+    for day in [3_u32, 20, 40].span() {
+        io.println(f"day {*day}: {desk.late(*day)} late, {desk.fines(*day)} cents");
+    }
+    desk.give_back("Emma") catch _ => ();
+    attempt(&mut desk, "Emma", 2);
+}
+
+/// Lends a book and says what came of it.
+fn attempt(desk: &mut Desk, title: str, reader: u32) effects [alloc, io, trap] {
+    desk.lend(title, reader, 0) catch problem {
+        match problem {
+            Problem.unknown => {
+                io.println(f"nobody has {title}");
+            }
+            Problem.lent(to) => {
+                io.println(f"{title} is with reader {to}");
+            }
+            Problem.too_many => {
+                io.println(f"reader {reader} has enough books");
+            }
+        }
+        return;
+    };
+    io.println(f"{title} goes to reader {reader}");
+}

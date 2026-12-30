@@ -1,0 +1,123 @@
+//! The log, and tests with random inputs.
+
+use core.fmt.Formatter;
+use std.log;
+use std.log.Level;
+use std.log.Record;
+use std.sync.Mutex;
+use std.test;
+use std.test.Failure;
+use std.test.Gen;
+
+static SEEN: Mutex[Vec[String]] = Mutex.new(Vec.new());
+
+fn keep(r: &Record) effects [alloc, block, io, trap] {
+    SEEN.lock().push(String.format(f"{*r}"));
+}
+
+struct Counted {
+}
+
+/// Formatting this ends the program.
+impl Format for Counted {
+    fn format(&self, out: &mut Formatter) {
+        trap("nobody needs this text");
+    }
+}
+
+@test
+fn a_program_chooses_where_messages_go() effects [alloc, block, io, trap] {
+    log.send_to(keep);
+    log.info(f"one {1 + 1}");
+    log.debug(f"{Counted()}");
+    log.with("user", &7).with("name", &"x").warn(f"slow");
+    log.set_level(Level.error);
+    assert(log.is_on(Level.error) and not log.is_on(Level.warn));
+    log.warn(f"{Counted()}");
+    log.set_level(Level.trace);
+    log.trace(f"all");
+    log.with("code", &5).error(f"end");
+    let seen: Vec[String] = SEEN.lock().clone();
+    assert(
+        seen.join(
+            "|",
+        ).as_str() == "info: one 2|warning: slow user=7 name=x|trace: all|error: end code=5",
+    );
+}
+
+@test
+fn a_property_that_holds() effects [alloc, io, trap] {
+    test.for_all(
+        50,
+        fn (g: &mut Gen) effects [alloc, trap] -> Vec[u8] {
+            return g.list(9, fn (g: &mut Gen) effects [alloc, trap] -> u8 {
+                return g.int(3..200);
+            });
+        },
+        fn (v: &Vec[u8]) -> bool {
+            return v.len() <= 9 and v.iter().all(fn (x: &u8) -> bool {
+                return *x >= 3 and *x < 200;
+            });
+        },
+    );
+}
+
+@test
+fn the_smallest_input_is_found() effects [alloc, io, trap] {
+    let twice: Failure[Vec[i32]] = test.search(
+        1,
+        1000,
+        fn (g: &mut Gen) effects [alloc, trap] -> Vec[i32] {
+            return g.list(12, fn (g: &mut Gen) effects [alloc, trap] -> i32 {
+                return g.int(-1000..=1000);
+            });
+        },
+        fn (v: &Vec[i32]) effects [alloc, trap] -> bool {
+            let big: usize = v.iter().filter(fn (x: & &i32) -> bool {
+                return **x > 17;
+            }).count();
+            return big < 2;
+        },
+    ) orelse trap("it does not hold");
+    assert(twice.input == Vec.from([18, 18]) and twice.after > 0);
+    let low: Failure[i8] = test.search(
+        1,
+        1000,
+        fn (g: &mut Gen) effects [alloc, trap] -> i8 {
+            return g.int(i8.MIN..=i8.MAX);
+        },
+        fn (x: &i8) -> bool {
+            return *x > -100;
+        },
+    ) orelse trap("it does not hold");
+    assert(low.input == -100);
+    let text: Failure[String] = test.search(
+        1,
+        1000,
+        fn (g: &mut Gen) effects [alloc, trap] -> String {
+            return g.text(20);
+        },
+        fn (t: &String) -> bool {
+            return not t.as_str().contains("b");
+        },
+    ) orelse trap("it does not hold");
+    assert(text.input.as_str() == "b");
+}
+
+@test
+fn inputs_are_inside_their_limits() effects [alloc, trap] {
+    var g: Gen = Gen.new(5);
+    var sides: [bool; 4] = [false; 4];
+    for _ in 0..500 {
+        let a: i64 = g.int(i64.MIN..=i64.MAX);
+        let b: u64 = g.int(0..=u64.MAX);
+        let c: i32 = g.int(-7..-3);
+        assert(c >= -7 and c < -3);
+        sides[0] = sides[0] or a < 0;
+        sides[1] = sides[1] or a > 0;
+        sides[2] = sides[2] or b > (1 << 63);
+        sides[3] = sides[3] or c == -7;
+        assert(not g.float().is_nan() and *g.one_of([1, 2].span()) < 3 and g.int(9_u8..=9) == 9);
+    }
+    assert(sides == [true; 4]);
+}

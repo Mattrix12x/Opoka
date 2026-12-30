@@ -1,0 +1,16 @@
+{
+  "name": "opoka-e1-notation-tokens",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Opoka research experiment E1: token cost of candidate notations for one fixed program.",
+  "type": "module",
+  "scripts": {
+    "measure": "node measure.mjs",
+    "check-real": "sh check-real.sh"
+  },
+  "dependencies": {
+    "@anthropic-ai/tokenizer": "0.0.4",
+    "gpt-tokenizer": "4.1.2",
+    "llama3-tokenizer-js": "1.2.0"
+  }
+}

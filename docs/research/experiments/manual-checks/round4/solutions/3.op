@@ -1,0 +1,267 @@
+use alloc.map.HashMap;
+use alloc.rc.Rc;
+use std.io;
+
+enum Expr {
+    number(i64),
+    name(String),
+    math(op: char, a: Box[Expr], b: Box[Expr]),
+    choice(c: Box[Expr], a: Box[Expr], b: Box[Expr]),
+    bind(name: String, a: Box[Expr], b: Box[Expr]),
+    function(Rc[Function]),
+    call(f: Box[Expr], a: Box[Expr]),
+}
+
+struct Function {
+    name: String,
+    body: Expr,
+}
+
+@derive(Clone)
+enum Value {
+    number(i64),
+    function(Rc[Function], Env),
+}
+
+@derive(Clone)
+struct Env {
+    top: Option[Rc[Binding]],
+}
+
+struct Binding {
+    name: String,
+    value: Value,
+    outer: Env,
+}
+
+enum Error {
+    syntax,
+    unknown(String),
+    not_a_number,
+    not_a_function,
+    overflow,
+}
+
+impl Format for Error {
+    fn format(&self, out: &mut core.fmt.Formatter) {
+        match self {
+            Error.syntax => out.write_str("syntax"),
+            Error.unknown(name) => out.write(f"unknown {*name}"),
+            Error.not_a_number => out.write_str("not a number"),
+            Error.not_a_function => out.write_str("not a function"),
+            Error.overflow => out.write_str("overflow"),
+        }
+    }
+}
+
+ref struct Reader {
+    tokens: Vec[str],
+    at: usize,
+}
+
+fn tokens(line: str) effects [alloc, trap] -> Vec[str] in line {
+    var all: Vec[str] = Vec.new();
+    var start: usize = 0;
+    for (i, c) in line.char_indices() {
+        let is_paren: bool = c == '(' or c == ')';
+        if is_paren or c.is_whitespace() {
+            if i > start {
+                all.push(line[start..i]);
+            }
+            if is_paren {
+                all.push(line[i..i + 1]);
+            }
+            start = i + c.len_utf8();
+        }
+    }
+    if start < line.len() {
+        all.push(line[start..line.len()]);
+    }
+    return all;
+}
+
+fn is_name(t: str) -> bool {
+    return t != "def" and t != "let" and t != "if" and t != "fn" and t.chars().all(fn (c: char) -> bool {
+        return c >= 'a' and c <= 'z';
+    });
+}
+
+impl Reader {
+    fn peek(&self) -> str in *self {
+        return self.at < self.tokens.len() ? self.tokens[self.at] : "";
+    }
+
+    fn next(&mut self) -> str in *self {
+        let t: str = self.peek();
+        self.at += 1;
+        return t;
+    }
+
+    fn close(&mut self) fails Error {
+        if self.next() != ")" {
+            fail Error.syntax;
+        }
+    }
+
+    fn name(&mut self) fails Error effects [alloc, trap] -> String {
+        let t: str = self.next();
+        if t.is_empty() or not is_name(t) {
+            fail Error.syntax;
+        }
+        return String.from(t);
+    }
+
+    fn boxed(&mut self) fails Error effects [alloc, trap] -> Box[Expr] {
+        return Box.new(try self.expr());
+    }
+
+    fn expr(&mut self) fails Error effects [alloc, trap] -> Expr {
+        let t: str = self.next();
+        if t == "" or t == ")" {
+            fail Error.syntax;
+        }
+        if t != "(" {
+            if is_name(t) {
+                return Expr.name(String.from(t));
+            }
+            let digits: str = t.strip_prefix("-") orelse t;
+            if digits.is_empty() or not digits.chars().all(fn (c: char) -> bool {
+                return c.is_ascii_digit();
+            }) {
+                fail Error.syntax;
+            }
+            return Expr.number(t.parse() catch _ => fail Error.syntax);
+        }
+        var result: Expr = Expr.number(0);
+        match self.peek() {
+            "+" | "-" | "*" | "<" => {
+                let op: char = self.next().chars().next() orelse ' ';
+                let a: Box[Expr] = try self.boxed();
+                result = Expr.math(op: op, a: a, b: try self.boxed());
+            }
+            "if" => {
+                let _ = self.next();
+                let c: Box[Expr] = try self.boxed();
+                let a: Box[Expr] = try self.boxed();
+                result = Expr.choice(c: c, a: a, b: try self.boxed());
+            }
+            "let" => {
+                let _ = self.next();
+                let name: String = try self.name();
+                let a: Box[Expr] = try self.boxed();
+                result = Expr.bind(name: name, a: a, b: try self.boxed());
+            }
+            "fn" => {
+                let _ = self.next();
+                let name: String = try self.name();
+                result = Expr.function(Rc.new(Function(name: name, body: try self.expr())));
+            }
+            _ => {
+                let f: Box[Expr] = try self.boxed();
+                result = Expr.call(f: f, a: try self.boxed());
+            }
+        }
+        try self.close();
+        return result;
+    }
+}
+
+fn number(v: &Value) fails Error -> i64 {
+    match v {
+        Value.number(n) => return *n,
+        Value.function(_, _) => fail Error.not_a_number,
+    }
+}
+
+fn eval(e: &Expr, env: &Env, world: &HashMap[String, Value]) fails Error effects [alloc, trap] -> Value {
+    match e {
+        Expr.number(n) => return Value.number(*n),
+        Expr.name(name) => {
+            var at: &Env = env;
+            loop {
+                match &at.top {
+                    Option.some(b) => {
+                        if b.name == *name {
+                            return b.value.clone();
+                        }
+                        at = &b.outer;
+                    }
+                    Option.none => break,
+                }
+            }
+            return world.get(name).cloned() orelse fail Error.unknown(name.clone());
+        }
+        Expr.math(op, a, b) => {
+            let x: Value = try eval(a, env, world);
+            let y: Value = try eval(b, env, world);
+            let m: i64 = try number(&x);
+            let n: i64 = try number(&y);
+            let r: Option[i64] = match *op {
+                '+' => m.checked_add(n),
+                '-' => m.checked_sub(n),
+                '*' => m.checked_mul(n),
+                _ => Option.some(m < n ? 1 : 0),
+            };
+            return Value.number(r orelse fail Error.overflow);
+        }
+        Expr.choice(c, a, b) => {
+            let v: Value = try eval(c, env, world);
+            return try eval((try number(&v)) == 0 ? b : a, env, world);
+        }
+        Expr.bind(name, a, b) => {
+            let v: Value = try eval(a, env, world);
+            return try eval(b, &inside(env, name, v), world);
+        }
+        Expr.function(f) => return Value.function(f.clone(), env.clone()),
+        Expr.call(f, a) => {
+            let g: Value = try eval(f, env, world);
+            let v: Value = try eval(a, env, world);
+            match &g {
+                Value.function(f1, outer) => return try eval(&f1.body, &inside(outer, &f1.name, v), world),
+                Value.number(_) => fail Error.not_a_function,
+            }
+        }
+    }
+}
+
+fn inside(env: &Env, name: &String, value: Value) effects [alloc, trap] -> Env {
+    return Env(top: Option.some(Rc.new(Binding(name: name.clone(), value: value, outer: env.clone()))));
+}
+
+fn run(line: str, world: &mut HashMap[String, Value]) fails Error effects [alloc, trap] -> String {
+    var r: Reader = Reader(tokens: tokens(line), at: 0);
+    let is_def: bool = r.tokens.len() > 1 and r.tokens[0] == "(" and r.tokens[1] == "def";
+    var name: String = String.new();
+    if is_def {
+        r.at = 2;
+        name = try r.name();
+    }
+    let e: Expr = try r.expr();
+    if is_def {
+        try r.close();
+    }
+    if r.at != r.tokens.len() {
+        fail Error.syntax;
+    }
+    let v: Value = try eval(&e, &Env(top: Option.none), world);
+    if is_def {
+        world.insert(name.clone(), v);
+        return name;
+    }
+    match v {
+        Value.number(n) => return String.format(f"{n}"),
+        Value.function(_, _) => return String.from("function"),
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no input");
+    var world: HashMap[String, Value] = HashMap.new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let out: String = run(line, &mut world) catch e => String.format(f"error: {e}");
+        io.println(f"{out}");
+    }
+}

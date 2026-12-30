@@ -1,0 +1,1046 @@
+//! The functions of mathematics for `f64` and `f32`, such as `x.sin()`. They need no system and no table of the
+//! processor, so they give the same bits on every machine. A result is off by less than one unit in its last place; for
+//! most functions, and for all of them as `f32`, it nearly always is the closest number there is.
+//!
+//! `tests/tools/coefficients.py` calculates the constants, and `tests/tools/mathematics.py` compares the results with exact
+//! ones.
+
+use core.cmp.Ordering;
+
+/// A sum of two numbers of which the second is so small that it does not change the first: about 106 bits.
+@derive(Copy, Clone)
+struct Two {
+    hi: f64,
+    lo: f64,
+}
+
+/// The exact sum of two numbers.
+fn sum(a: f64, b: f64) effects [] -> Two {
+    let s: f64 = a + b;
+    let t: f64 = s - a;
+    return Two(hi: s, lo: a - (s - t) + (b - t));
+}
+
+/// The exact sum if `a` is not smaller than `b`, apart from their signs.
+fn sum_ordered(a: f64, b: f64) effects [] -> Two {
+    let s: f64 = a + b;
+    return Two(hi: s, lo: b - (s - a));
+}
+
+/// The exact product, unless a number is above 2^990 or the result is below 2^-960.
+fn product(a: f64, b: f64) effects [] -> Two {
+    let p: f64 = a * b;
+    let (c, d) = (134217729.0 * a, 134217729.0 * b);
+    let (a1, b1) = (c - (c - a), d - (d - b));
+    let (a2, b2) = (a - a1, b - b1);
+    return Two(hi: p, lo: a1 * b1 - p + a1 * b2 + a2 * b1 + a2 * b2);
+}
+
+impl Two {
+    fn plus(self, b: Two) effects [] -> Two {
+        let s: Two = sum(self.hi, b.hi);
+        return sum_ordered(s.hi, s.lo + (self.lo + b.lo));
+    }
+
+    fn times(self, b: Two) effects [] -> Two {
+        let p: Two = product(self.hi, b.hi);
+        return sum_ordered(p.hi, p.lo + (self.hi * b.lo + self.lo * b.hi));
+    }
+
+    fn scaled(self, by: f64) effects [] -> Two {
+        return Two(hi: self.hi * by, lo: self.lo * by);
+    }
+
+    fn negated(self) effects [] -> Two {
+        return Two(hi: -self.hi, lo: -self.lo);
+    }
+
+    fn by(self, b: Two) effects [] -> Two {
+        let q: f64 = self.hi / b.hi;
+        let p: Two = product(q, b.hi);
+        return sum_ordered(q, (self.hi - p.hi - p.lo + self.lo - q * b.lo) / b.hi);
+    }
+
+    /// The root of a number that is above 0.
+    fn root(self) effects [] -> Two {
+        let s: f64 = self.hi.sqrt();
+        let p: Two = product(s, s);
+        return sum_ordered(s, (self.hi - p.hi - p.lo + self.lo) / (s + s));
+    }
+
+    fn value(self) effects [] -> f64 {
+        return self.hi + self.lo;
+    }
+}
+
+/// The nearest whole number, for sizes below 2^51.
+fn near(x: f64) effects [] -> f64 {
+    return x + 6755399441055744.0 - 6755399441055744.0;
+}
+
+/// 2^k for a `k` from -1022 to 1023.
+fn power_of_two(k: i32) effects [] -> f64 {
+    return f64.from_bits(u64.from(u32.truncate(k.wrapping_add(1023))) << 52);
+}
+
+/// `x * 2^k`.
+fn times_power(x: f64, k: i32) effects [] -> f64 {
+    if k > 1023 {
+        return x * power_of_two(1023) * power_of_two(k.wrapping_sub(1023).min(1023));
+    }
+    if k < -1022 {
+        // The first step stays exact, so that the result is rounded once.
+        return x * power_of_two(k.wrapping_add(200).max(-1022)) * power_of_two(-200);
+    }
+    return x * power_of_two(k);
+}
+
+const ONE: Two = Two(hi: 1.0, lo: 0.0);
+
+const LN2_HIGH: f64 = 0.6931471804855391;
+
+const LN2_LOW: f64 = 7.440617110012397e-11;
+
+const LN2: Two = Two(hi: 0.6931471805599453, lo: 2.319046813846299e-17);
+
+const PER_LN2: Two = Two(hi: 1.4426950408889634, lo: 2.0355273740931033e-17);
+
+const PER_LN10: Two = Two(hi: 0.4342944819032518, lo: 1.098319650216765e-17);
+
+/// `x = k * ln 2 + r + c` with an `r` between -0.35 and 0.35 and a small `c`, where a small `tail` belongs to `x`.
+fn without_twos(x: f64, tail: f64) effects [] -> (i32, f64, f64) {
+    let k: f64 = near(x * PER_LN2.hi);
+    let high: f64 = x - k * LN2_HIGH;
+    let low: f64 = k * LN2_LOW - tail;
+    let r: f64 = high - low;
+    return (i32.saturate(k), r, high - r - low);
+}
+
+/// e^r - 1 - r for a small `r`.
+fn exp_rest(r: f64) effects [] -> f64 {
+    var p: f64 = 2.091125490208877e-09;
+    p = p * r + 2.51004110820149e-08;
+    p = p * r + 2.7557282931125736e-07;
+    p = p * r + 2.7557268406190795e-06;
+    p = p * r + 2.4801587317169235e-05;
+    p = p * r + 0.00019841269863088255;
+    p = p * r + 0.0013888888888886548;
+    p = p * r + 0.008333333333330055;
+    p = p * r + 0.041666666666666664;
+    p = p * r + 0.16666666666666669;
+    return r * r * (0.5 + r * p);
+}
+
+/// e^(x + tail) * 2^shift.
+fn exp_of(x: f64, tail: f64, shift: i32) effects [] -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x > 720.0 {
+        return f64.INFINITY;
+    }
+    if x < -760.0 {
+        return 0.0;
+    }
+    let (k, r, c) = without_twos(x, tail);
+    let rest: Two = sum_ordered(r, exp_rest(r) + c * (1.0 + r));
+    let whole: Two = sum_ordered(1.0, rest.hi);
+    return times_power(whole.hi + (whole.lo + rest.lo), k.wrapping_add(shift));
+}
+
+/// e^x - 1 for an `x` from -45 to 720.
+fn exp_m1_of(x: f64) effects [] -> Two {
+    let (k, r, c) = without_twos(x, 0.0);
+    let p: Two = sum_ordered(r, exp_rest(r) + c * (1.0 + r));
+    if k == 0 {
+        return p;
+    }
+    if k > 60 {
+        let whole: Two = sum_ordered(1.0, p.hi);
+        return Two(hi: times_power(whole.hi + (whole.lo + p.lo), k), lo: 0.0);
+    }
+    let t: f64 = power_of_two(k);
+    let q: Two = sum(t - 1.0, t * p.hi);
+    return sum_ordered(q.hi, q.lo + t * p.lo);
+}
+
+/// Numbers close to the inverses of others from the root of 1/2 to that of 2, with so few digits that a product with them
+/// has few errors, and what has to be added to a logarithm after it.
+static INVERSES: [(f64, Two); 64] = [
+    (1.40625, Two(hi: -0.3409265869705932, lo: -1.7467136443544747e-17)),
+    (1.390625, Two(hi: -0.329753286372468, lo: -2.122020616196946e-18)),
+    (1.375, Two(hi: -0.3184537311185346, lo: -2.7114779367326236e-17)),
+    (1.36328125, Two(hi: -0.3098944777228647, lo: 2.619160572200562e-17)),
+    (1.34765625, Two(hi: -0.2983669725517973, lo: 1.1440869858035824e-18)),
+    (1.33203125, Two(hi: -0.2867050328039543, lo: 3.679022556770764e-18)),
+    (1.3203125, Two(hi: -0.2778684510034563, lo: 9.16018294909263e-19)),
+    (1.3046875, Two(hi: -0.26596354849713794, lo: -5.3393802761314314e-18)),
+    (1.29296875, Two(hi: -0.2569409308975004, lo: -6.30788074376329e-18)),
+    (1.28125, Two(hi: -0.24783616390458127, lo: 1.2432209578702523e-17)),
+    (1.265625, Two(hi: -0.2355660713127669, lo: 2.3943371495187355e-18)),
+    (1.25390625, Two(hi: -0.22626367865045338, lo: -7.90387942889578e-18)),
+    (1.2421875, Two(hi: -0.21687393830061436, lo: -4.551026193234283e-18)),
+    (1.23046875, Two(hi: -0.2073951943460706, lo: 6.623981508424082e-18)),
+    (1.21875, Two(hi: -0.19782574332991987, lo: -1.2821194372980142e-17)),
+    (1.20703125, Two(hi: -0.188163832418183, lo: 4.497983271338944e-18)),
+    (1.1953125, Two(hi: -0.1784076574728183, lo: 1.2432553788701131e-17)),
+    (1.18359375, Two(hi: -0.16855536102980667, lo: 4.849378323802459e-18)),
+    (1.17578125, Two(hi: -0.16193282026931324, lo: -9.773924675229098e-18)),
+    (1.1640625, Two(hi: -0.15191604202584197, lo: -6.4838631244022194e-18)),
+    (1.15234375, Two(hi: -0.14179791186025734, lo: -1.3587228662372945e-17)),
+    (1.14453125, Two(hi: -0.13499516453750482, lo: -1.1344320488590788e-17)),
+    (1.1328125, Two(hi: -0.12470347850095724, lo: 4.6522609636496624e-18)),
+    (1.12109375, Two(hi: -0.11430477128005863, lo: -5.1100358927720175e-18)),
+    (1.11328125, Two(hi: -0.10731173578908805, lo: -4.480328406815626e-19)),
+    (1.1015625, Two(hi: -0.09672962645855111, lo: 5.597397486289965e-19)),
+    (1.09375, Two(hi: -0.08961215868968714, lo: 5.4268129336647135e-18)),
+    (1.0859375, Two(hi: -0.08244366921107459, lo: -5.700437773813987e-18)),
+    (1.07421875, Two(hi: -0.07159365318700882, lo: 3.804421579719008e-19)),
+    (1.06640625, Two(hi: -0.06429435070539725, lo: -2.607864228825769e-18)),
+    (1.05859375, Two(hi: -0.056941376400138424, lo: -4.849020418096643e-19)),
+    (1.05078125, Two(hi: -0.04953393512227663, lo: -3.3991672076404202e-18)),
+    (1.0390625, Two(hi: -0.0383188643021366, lo: 2.357996157351286e-18)),
+    (1.03125, Two(hi: -0.030771658666753687, lo: -1.0431732029005968e-18)),
+    (1.0234375, Two(hi: -0.02316705928153438, lo: 1.1769544932063305e-18)),
+    (1.015625, Two(hi: -0.015504186535965254, lo: 3.278321022892429e-19)),
+    (1.0078125, Two(hi: -0.007782140442054949, lo: 1.2819179123343845e-20)),
+    (1.0, Two(hi: 0.0, lo: 0.0)),
+    (0.984375, Two(hi: 0.015748356968139168, lo: 1.0021578630528974e-18)),
+    (0.96875, Two(hi: 0.0317486983145803, lo: 3.0382263084680858e-18)),
+    (0.95703125, Two(hi: 0.04391923393483549, lo: 1.762355270004629e-18)),
+    (0.94140625, Two(hi: 0.06038051098890748, lo: -2.1569637373409678e-18)),
+    (0.92578125, Two(hi: 0.07711730334443129, lo: 2.5654358635266204e-18)),
+    (0.9140625, Two(hi: 0.08985632912186105, lo: -6.273760163689594e-19)),
+    (0.90234375, Two(hi: 0.10275973395776894, lo: -4.707630866560681e-18)),
+    (0.890625, Two(hi: 0.1158318155251217, lo: 4.338484369808096e-18)),
+    (0.875, Two(hi: 0.13353139262452263, lo: -3.664457663660085e-18)),
+    (0.86328125, Two(hi: 0.14701474296180966, lo: -4.46694718500102e-18)),
+    (0.8515625, Two(hi: 0.16068238169047347, lo: -3.650183553047837e-18)),
+    (0.84375, Two(hi: 0.16989903679539747, lo: -4.868008764439071e-19)),
+    (0.83203125, Two(hi: 0.18388527877013736, lo: 6.716094199344591e-18)),
+    (0.8203125, Two(hi: 0.1980699137620938, lo: 3.742843482461439e-18)),
+    (0.80859375, Two(hi: 0.2124586512141934, lo: -9.63115306272449e-18)),
+    (0.80078125, Two(hi: 0.2221674653411543, lo: -1.0797202916767509e-17)),
+    (0.7890625, Two(hi: 0.2369097470783577, lo: 1.9682402978398164e-18)),
+    (0.78125, Two(hi: 0.24686007793152578, lo: 1.361743371748368e-17)),
+    (0.76953125, Two(hi: 0.26197371574157396, lo: 3.769957084925505e-18)),
+    (0.76171875, Two(hi: 0.27217788591581565, lo: 1.9460544362807653e-17)),
+    (0.75390625, Two(hi: 0.2824872555746769, lo: 1.3652325538490778e-17)),
+    (0.7421875, Two(hi: 0.29815337231907635, lo: -1.720695867445866e-17)),
+    (0.734375, Two(hi: 0.3087354816496133, lo: -1.6199186085148102e-17)),
+    (0.7265625, Two(hi: 0.3194307707663612, lo: 1.354256857264811e-18)),
+    (0.71875, Two(hi: 0.33024168687057687, lo: -1.0828321637483858e-17)),
+    (0.7109375, Two(hi: 0.34117075740276714, lo: -1.9366790062602867e-17)),
+];
+
+/// The logarithm of `x + low` as `k * ln 2` and the rest. `x` is a number above 0, and `low` does not change it.
+fn ln_of(x: f64, low: f64) effects [] -> (f64, Two) {
+    var bits: u64 = x.to_bits();
+    var k: i64 = 0;
+    if bits < 0x0010_0000_0000_0000 {
+        bits = (x * 18014398509481984.0).to_bits();
+        k = -54;
+    }
+    // The number is divided by such a power of two that it is between the root of 1/2 and that of 2.
+    let from_start: u64 = bits.wrapping_sub(0x3fe6_a09e_667f_3bcd);
+    let up: i64 = i64.truncate(from_start) >> 52;
+    let m: f64 = f64.from_bits(bits.wrapping_sub(u64.truncate(up) << 52));
+    k = k.wrapping_add(up);
+    let e: f64 = low == 0.0 ? 0.0 : times_power(low, i32.truncate(k.wrapping_neg()));
+    let part: &(f64, Two) = INVERSES.span().get(
+        usize.truncate(from_start >> 46) & 63,
+    ) orelse return (0.0, ONE);
+    // `m * c = 1 + r` with a small `r`, and ln (1 + r) = r - r^2 / 2 + r^3 / 3 - ..
+    let (c, add) = *part;
+    let whole: Two = product(c, m);
+    let r: Two = sum(whole.hi - 1.0, whole.lo + c * e);
+    let y: f64 = r.hi;
+    let square: Two = product(y, y);
+    var p: f64 = -0.10004200457804484;
+    p = p * y + 0.11115693411268529;
+    p = p * y - 0.12499999338491534;
+    p = p * y + 0.14285713564072283;
+    p = p * y - 0.16666666666700003;
+    p = p * y + 0.20000000000036366;
+    p = p * y - 0.25;
+    p = p * y + 0.3333333333333333;
+    let a: Two = sum_ordered(y, -0.5 * square.hi);
+    let b: Two = sum_ordered(add.hi, a.hi);
+    let rest: f64 = y * square.hi * p - 0.5 * square.lo - y * r.lo + r.lo;
+    return (f64.round_from(k), sum_ordered(b.hi, b.lo + (a.lo + rest + add.lo)));
+}
+
+fn ln_as_two(x: f64, low: f64) effects [] -> Two {
+    let (k, rest) = ln_of(x, low);
+    let s: Two = sum_ordered(k * LN2_HIGH, rest.hi);
+    return sum_ordered(s.hi, s.lo + (rest.lo + k * LN2_LOW));
+}
+
+/// What the logarithms of a number are that they are not calculated for.
+fn ln_special(x: f64) effects [] -> Option[f64] {
+    if x > 0.0 and x < f64.INFINITY {
+        return Option.none;
+    }
+    if x == 0.0 {
+        return Option.some(-f64.INFINITY);
+    }
+    return Option.some(x < 0.0 ? f64.NAN : x);
+}
+
+/// `x = n * pi/2 + y`, with an `y` between -pi/4 and pi/4, and `n` modulo 4.
+fn without_quarters(x: f64) effects [] -> (u32, Two) {
+    let size: f64 = x.abs();
+    if size <= 0.7853981633974483 {
+        return (0, Two(hi: x, lo: 0.0));
+    }
+    if size > 1500000.0 {
+        let (n, y) = without_many_quarters(size);
+        return x > 0.0 ? (n, y) : (n.wrapping_neg() & 3, y.negated());
+    }
+    // Three parts of pi/2 with 33 bits each: their products with `n` are exact.
+    let n: f64 = near(x * 0.6366197723675814);
+    let a: f64 = x - n * 1.5707963267341256;
+    let b: Two = sum(a, -(n * 6.077100506303966e-11));
+    let c: Two = sum(b.hi, -(n * 2.0222662487111665e-21));
+    let low: f64 = b.lo + c.lo - n * 8.4784276603689e-32;
+    return (u32.truncate(i64.saturate(n)) & 3, sum_ordered(c.hi, low));
+}
+
+/// The binary digits of 2/pi, after 64 zeros.
+static PER_HALF_PI: [u64; 21] = [
+    0,
+    0xa2f9_836e_4e44_1529,
+    0xfc27_57d1_f534_ddc0,
+    0xdb62_9599_3c43_9041,
+    0xfe51_63ab_debb_c561,
+    0xb724_6e3a_424d_d2e0,
+    0x0649_2eea_09d1_921c,
+    0xfe1d_eb1c_b129_a73e,
+    0xe882_35f5_2ebb_4484,
+    0xe99c_7026_b45f_7e41,
+    0x3991_d639_8353_39f4,
+    0x9c84_5f8b_bdf9_283b,
+    0x1ff8_97ff_de05_980f,
+    0xef2f_118b_5a0a_6d1f,
+    0x6d36_7ecf_27cb_09b7,
+    0x4f46_3f66_9e5f_ea2d,
+    0x7527_bac7_ebe5_f17b,
+    0x3d07_39f7_8a52_92ea,
+    0x6bfb_5fb1_1f8d_5d08,
+    0x5603_3046_fc7b_6bab,
+    0xf0cf_bc20_9af4_361d,
+];
+
+/// The same for a number above 2^20: it is multiplied with those digits of 2/pi that matter for the last two binary digits
+/// before the point and for the 190 after it. Those before them only give multiples of 4.
+@inline(never)
+fn without_many_quarters(x: f64) effects [] -> (u32, Two) {
+    if not (x < f64.INFINITY) {
+        return (0, Two(hi: f64.NAN, lo: 0.0));
+    }
+    let bits: u64 = x.to_bits();
+    let m: u64 = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+    // `x` is `m * 2^e`, and the digits begin `e - 2` places after the point, which is after the 64 zeros.
+    let start: usize = usize.truncate(bits >> 52).wrapping_sub(1075 - 62);
+    let (word, shift) = (start >> 6, u64.from(start & 63));
+    let digits: &[u64; 21] = &PER_HALF_PI;
+    let at: fn(&[u64; 21], usize, u64) effects [] -> u64 = window;
+    let (w2, w1, w0) = (
+        at(digits, word, shift),
+        at(digits, word.wrapping_add(1), shift),
+        at(digits, word.wrapping_add(2), shift),
+    );
+    let low: u128 = u128.from(m).wrapping_mul(u128.from(w0));
+    let middle: u128 = u128.from(m).wrapping_mul(u128.from(w1)).wrapping_add(low >> 64);
+    let top: u64 = m.wrapping_mul(w2).wrapping_add(u64.truncate(middle >> 64));
+    // Two digits before the point, and the rest as a fraction from -1/2 to 1/2.
+    let high: u128 = (u128.from(top) << 64) | u128.from(u64.truncate(middle));
+    var n: u32 = u32.truncate(top >> 62);
+    var fraction: u128 = (high << 2) | ((low >> 62) & 3);
+    let negative: bool = (fraction >> 127) == 1;
+    if negative {
+        n = n.wrapping_add(1);
+        fraction = fraction.wrapping_neg();
+    }
+    let zeros: u32 = fraction.leading_zeros();
+    let whole: u128 = fraction.wrapping_shl(u128.from(zeros));
+    let first: f64 = f64.round_from(u64.truncate(whole >> 75));
+    let second: f64 = f64.round_from(u64.truncate(whole >> 22) & 0x001f_ffff_ffff_ffff);
+    let size: f64 = power_of_two((-53_i32).wrapping_sub(i32.truncate(zeros)));
+    let part: Two = Two(hi: first * size, lo: second * size * 1.1102230246251565e-16);
+    let y: Two = part.times(HALF_PI);
+    return (n & 3, negative ? y.negated() : y);
+}
+
+/// 64 digits from a place on.
+fn window(digits: &[u64; 21], word: usize, shift: u64) effects [] -> u64 {
+    let (a, b) = (
+        *(digits.span().get(word) orelse &0),
+        *(digits.span().get(word.wrapping_add(1)) orelse &0),
+    );
+    return shift == 0 ? a : a.wrapping_shl(shift) | b.wrapping_shr(64_u64.wrapping_sub(shift));
+}
+
+const HALF_PI: Two = Two(hi: 1.5707963267948966, lo: 6.123233995736766e-17);
+
+/// The sine of an angle between -pi/4 and pi/4.
+fn sin_of(y: Two) effects [] -> Two {
+    let x: f64 = y.hi;
+    let z: f64 = x * x;
+    var p: f64 = -7.586692262094344e-13;
+    p = p * z + 1.6058531536611833e-10;
+    p = p * z - 2.5052106231927857e-08;
+    p = p * z + 2.7557319219337672e-06;
+    p = p * z - 0.00019841269841265063;
+    p = p * z + 0.008333333333333331;
+    p = p * z - 0.16666666666666666;
+    return sum_ordered(x, x * z * p + y.lo * (1.0 - 0.5 * z));
+}
+
+/// The cosine of an angle between -pi/4 and pi/4.
+fn cos_of(y: Two) effects [] -> Two {
+    let x: f64 = y.hi;
+    let z: f64 = x * x;
+    var p: f64 = 4.7458692024108734e-14;
+    p = p * z - 1.1470460841811526e-11;
+    p = p * z + 2.087675579079147e-09;
+    p = p * z - 2.7557319221401993e-07;
+    p = p * z + 2.4801587301584645e-05;
+    p = p * z - 0.0013888888888888887;
+    p = p * z + 0.041666666666666664;
+    let half: f64 = 0.5 * z;
+    let w: f64 = 1.0 - half;
+    return sum_ordered(w, 1.0 - w - half + (z * z * p - x * y.lo));
+}
+
+/// The angles whose tangents are 0/8, 1/8 to 8/8.
+static ANGLES: [Two; 9] = [
+    Two(hi: 0.0, lo: 0.0),
+    Two(hi: 0.12435499454676144, lo: -3.1253241424539383e-18),
+    Two(hi: 0.24497866312686414, lo: 1.0698755618734451e-17),
+    Two(hi: 0.35877067027057225, lo: -2.4623815582638635e-17),
+    Two(hi: 0.4636476090008061, lo: 2.2698777452961687e-17),
+    Two(hi: 0.5585993153435624, lo: -5.4556305485916264e-18),
+    Two(hi: 0.6435011087932844, lo: 1.5834785051444286e-17),
+    Two(hi: 0.7188299996216245, lo: -2.1478388444456983e-17),
+    Two(hi: 0.7853981633974483, lo: 3.061616997868383e-17),
+];
+
+/// The angle between the first axis and a point whose coordinates are above 0 and of a moderate size.
+fn angle(x: Two, y: Two) effects [] -> Two {
+    let steep: bool = y.hi > x.hi;
+    let (long, short) = steep ? (y, x) : (x, y);
+    // A turn by one of nine angles leaves an angle below 1/15.
+    let i: f64 = near(8.0 * short.hi / long.hi);
+    let c: f64 = i * 0.125;
+    let (p1, p2) = (product(c, long.hi), product(c, short.hi));
+    let (up, across) = (sum(short.hi, -p1.hi), sum_ordered(long.hi, p2.hi));
+    let t: Two = Two(hi: up.hi, lo: up.lo - p1.lo + short.lo - c * long.lo).by(
+        Two(hi: across.hi, lo: across.lo + p2.lo + long.lo + c * short.lo),
+    );
+    let z: f64 = t.hi * t.hi;
+    var p: f64 = 0.07604068491669227;
+    p = p * z - 0.0909046894260422;
+    p = p * z + 0.1111111009790695;
+    p = p * z - 0.1428571428465948;
+    p = p * z + 0.199999999999996;
+    p = p * z - 0.3333333333333333;
+    let rest: Two = sum_ordered(t.hi, t.lo + t.hi * z * p);
+    let turned: Two = *(ANGLES.span().get(usize.saturate(i)) orelse &HALF_PI);
+    let out: Two = turned.plus(rest);
+    return steep ? HALF_PI.plus(out.negated()) : out;
+}
+
+/// Whether a number is whole, and whether it is odd.
+fn whole(x: f64) effects [] -> (bool, bool) {
+    if x != x.trunc() {
+        return (false, false);
+    }
+    let half: f64 = x * 0.5;
+    return (true, half != half.trunc());
+}
+
+impl f64 {
+    pub const PI: f64 = 3.141592653589793;
+    /// 2 * pi, a whole turn.
+    pub const TAU: f64 = 6.283185307179586;
+    pub const E: f64 = 2.718281828459045;
+    pub const LN_2: f64 = 0.6931471805599453;
+    pub const LN_10: f64 = 2.302585092994046;
+    pub const SQRT_2: f64 = 1.4142135623730951;
+    /// The smallest number above 0 that has all digits.
+    pub const MIN_POSITIVE: f64 = 2.2250738585072014e-308;
+
+    /// e^x.
+    pub fn exp(self) effects [] -> f64 {
+        return exp_of(self, 0.0, 0);
+    }
+
+    /// 2^x.
+    pub fn exp2(self) effects [] -> f64 {
+        if self.abs() > 1100.0 {
+            return self > 0.0 ? f64.INFINITY : 0.0;
+        }
+        let k: f64 = near(self);
+        let r: Two = LN2.times(Two(hi: self - k, lo: 0.0));
+        return self.is_nan() ? self : exp_of(r.hi, r.lo, i32.saturate(k));
+    }
+
+    /// e^x - 1, which is exact for a small x too.
+    pub fn exp_m1(self) effects [] -> f64 {
+        if self.abs() < 1.0e-17 or self > 720.0 or self.is_nan() {
+            return self > 720.0 ? f64.INFINITY : self;
+        }
+        if self < -45.0 {
+            return -1.0;
+        }
+        return exp_m1_of(self).value();
+    }
+
+    /// The natural logarithm: `-INFINITY` for 0, and `NAN` for a number below 0.
+    pub fn ln(self) effects [] -> f64 {
+        return ln_special(self) orelse ln_as_two(self, 0.0).value();
+    }
+
+    /// ln (1 + x), which is exact for a small x too.
+    pub fn ln_1p(self) effects [] -> f64 {
+        if self.abs() < 1.0e-17 or not (self > -1.0 and self < f64.INFINITY) {
+            return self == -1.0 ? -f64.INFINITY : (self < -1.0 ? f64.NAN : self);
+        }
+        let y: Two = sum(1.0, self);
+        return ln_as_two(y.hi, y.lo).value();
+    }
+
+    pub fn log2(self) effects [] -> f64 {
+        let special: Option[f64] = ln_special(self);
+        if special.is_some() {
+            return special orelse 0.0;
+        }
+        let (k, rest) = ln_of(self, 0.0);
+        return Two(hi: k, lo: 0.0).plus(rest.times(PER_LN2)).value();
+    }
+
+    pub fn log10(self) effects [] -> f64 {
+        return ln_special(self) orelse ln_as_two(self, 0.0).times(PER_LN10).value();
+    }
+
+    /// The logarithm to a base.
+    pub fn log(self, base: f64) effects [] -> f64 {
+        return self.ln() / base.ln();
+    }
+
+    /// x^y. For a whole `y`, `powi` is faster.
+    pub fn powf(self, y: f64) effects [] -> f64 {
+        if y == 0.0 or self == 1.0 {
+            return 1.0;
+        }
+        if self.is_nan() or y.is_nan() {
+            return self + y;
+        }
+        let size: f64 = self.abs();
+        let (is_whole, is_odd) = self.is_sign_negative() ? whole(y) : (true, false);
+        let sign: f64 = is_odd ? -1.0 : 1.0;
+        if y.is_infinite() {
+            return size == 1.0 ? 1.0 : ((size > 1.0) == (y > 0.0) ? f64.INFINITY : 0.0);
+        }
+        if size == 0.0 or size.is_infinite() {
+            return (size == 0.0) == (y > 0.0) ? sign * 0.0 : sign * f64.INFINITY;
+        }
+        if self < 0.0 and not is_whole {
+            return f64.NAN;
+        }
+        let l: Two = ln_as_two(size, 0.0);
+        let rough: f64 = l.hi * y;
+        if rough.abs() > 760.0 {
+            return rough > 0.0 ? sign * f64.INFINITY : sign * 0.0;
+        }
+        if y.abs() > 1.0e300 or rough.abs() < 1.0e-20 {
+            // The exact product of the two would not fit, and nothing is lost without it.
+            return sign * (1.0 + rough);
+        }
+        let e: Two = l.times(Two(hi: y, lo: 0.0));
+        return sign * exp_of(e.hi, e.lo, 0);
+    }
+
+    /// x^n, by multiplying. For a large `n`, small errors add up, and `powf` is better.
+    pub fn powi(self, n: i32) effects [] -> f64 {
+        var rest: u32 = n.unsigned_abs();
+        var square: f64 = self;
+        var out: f64 = 1.0;
+        while rest > 0 {
+            if (rest & 1) == 1 {
+                out *= square;
+            }
+            rest = rest >> 1;
+            if rest > 0 {
+                square *= square;
+            }
+        }
+        return n < 0 ? 1.0 / out : out;
+    }
+
+    /// The number whose third power is x.
+    pub fn cbrt(self) effects [] -> f64 {
+        if self == 0.0 or self.is_nan() or self.is_infinite() {
+            return self;
+        }
+        // Numbers at both ends are multiplied with a third power first.
+        let k: i32 = self.abs() < 1.0e-290 ? 18 : (self.abs() > 1.0e300 ? -18 : 0);
+        let x: f64 = self.abs() * power_of_two(k.wrapping_mul(3));
+        // A third of the exponent is close, and three steps of Newton's method give all digits.
+        var y: f64 = f64.from_bits((x.to_bits() / 3).wrapping_add(0x2a9f_7893_782d_a1ce));
+        for _ in 0..3_i32 {
+            y -= (y * y * y - x) / (3.0 * y * y);
+        }
+        // The last one looks at the exact difference.
+        let e: i32 = i32.truncate(x.to_bits() >> 52).wrapping_sub(1023) / 3;
+        let (scale, scaled) = (power_of_two(e.wrapping_neg()), x * power_of_two(e.wrapping_neg()));
+        let z: f64 = y * scale;
+        let cube: Two = product(z, z).times(Two(hi: z, lo: 0.0));
+        let whole_x: f64 = scaled * scale * scale;
+        let step: f64 = (cube.hi - whole_x + cube.lo) / (3.0 * z * z);
+        let out: f64 = (z - step) * power_of_two(e.wrapping_sub(k));
+        return self < 0.0 ? -out : out;
+    }
+
+    /// The root of x^2 + y^2, also where a square would be too large.
+    pub fn hypot(self, y: f64) effects [] -> f64 {
+        let (a, b) = (self.abs().max(y.abs()), self.abs().min(y.abs()));
+        if self.is_infinite() or y.is_infinite() {
+            return f64.INFINITY;
+        }
+        if self.is_nan() or y.is_nan() {
+            return f64.NAN;
+        }
+        if b == 0.0 or a > b * 1.0e18 {
+            return a + b;
+        }
+        let k: i32 = a > 1.0e150 ? -600 : (b < 1.0e-140 ? 600 : 0);
+        let (p, q) = (a * power_of_two(k), b * power_of_two(k));
+        return product(p, p).plus(product(q, q)).root().value() * power_of_two(k.wrapping_neg());
+    }
+
+    pub fn sin(self) effects [] -> f64 {
+        if self == 0.0 {
+            return self;
+        }
+        let (n, y) = without_quarters(self);
+        let s: Two = (n & 1) == 0 ? sin_of(y) : cos_of(y);
+        return (n & 2) == 0 ? s.value() : -s.value();
+    }
+
+    pub fn cos(self) effects [] -> f64 {
+        let (n, y) = without_quarters(self);
+        let c: Two = (n & 1) == 0 ? cos_of(y) : sin_of(y);
+        return n == 0 or n == 3 ? c.value() : -c.value();
+    }
+
+    /// The sine and the cosine, in about the time for one of them.
+    pub fn sin_cos(self) effects [] -> (f64, f64) {
+        let (n, y) = without_quarters(self);
+        let (s, c) = (sin_of(y).value(), cos_of(y).value());
+        match n {
+            0 => {
+                return (s, c);
+            }
+            1 => {
+                return (c, -s);
+            }
+            2 => {
+                return (-s, -c);
+            }
+            _ => {
+                return (-c, s);
+            }
+        }
+    }
+
+    pub fn tan(self) effects [] -> f64 {
+        if self == 0.0 {
+            return self;
+        }
+        let (n, y) = without_quarters(self);
+        let (s, c) = (sin_of(y), cos_of(y));
+        return (n & 1) == 0 ? s.by(c).value() : c.negated().by(s).value();
+    }
+
+    /// The angle from -pi/2 to pi/2 whose sine is x.
+    pub fn asin(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if not (x <= 1.0) or x < 1.0e-9 {
+            return x < 1.0e-9 ? self : f64.NAN;
+        }
+        let across: Two = ONE.plus(product(x, x).negated());
+        if across.hi <= 0.0 {
+            return self * HALF_PI.hi;
+        }
+        let out: f64 = angle(across.root(), Two(hi: x, lo: 0.0)).value();
+        return self < 0.0 ? -out : out;
+    }
+
+    /// The angle from 0 to pi whose cosine is x.
+    pub fn acos(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if not (x <= 1.0) {
+            return f64.NAN;
+        }
+        if x < 1.0e-20 {
+            return HALF_PI.hi;
+        }
+        let up: Two = ONE.plus(product(x, x).negated());
+        let small: Two = up.hi <= 0.0 ? Two(hi: 0.0, lo: 0.0) : angle(
+            Two(hi: x, lo: 0.0),
+            up.root(),
+        );
+        return self < 0.0 ? HALF_PI.scaled(2.0).plus(small.negated()).value() : small.value();
+    }
+
+    /// The angle from -pi/2 to pi/2 whose tangent is x.
+    pub fn atan(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if x < 1.0e-9 or self.is_nan() {
+            return self;
+        }
+        let out: f64 = x > 1.0e18 ? HALF_PI.hi : angle(ONE, Two(hi: x, lo: 0.0)).value();
+        return self < 0.0 ? -out : out;
+    }
+
+    /// The angle from -pi to pi of the point whose second coordinate this is: `y.atan2(x)`.
+    pub fn atan2(self, x: f64) effects [] -> f64 {
+        if self.is_nan() or x.is_nan() {
+            return f64.NAN;
+        }
+        let left: bool = x.is_sign_negative();
+        var a: f64 = x.abs();
+        var b: f64 = self.abs();
+        var out: Two = Two(hi: 0.0, lo: 0.0);
+        if a.is_infinite() and b.is_infinite() {
+            a = 1.0;
+            b = 1.0;
+        }
+        if b == 0.0 or a.is_infinite() {
+            out = Two(hi: 0.0, lo: 0.0);
+        } else if a == 0.0 or b.is_infinite() {
+            out = HALF_PI;
+        } else {
+            let most: f64 = a.max(b);
+            let k: i32 = most > 1.0e150 ? -600 : (most < 1.0e-150 ? 600 : 0);
+            a *= power_of_two(k);
+            b *= power_of_two(k);
+            if a > b * 1.0e18 {
+                if not left {
+                    return self / x;
+                }
+            } else if b > a * 1.0e18 {
+                out = HALF_PI;
+            } else {
+                out = angle(Two(hi: a, lo: 0.0), Two(hi: b, lo: 0.0));
+            }
+        }
+        if left {
+            out = HALF_PI.scaled(2.0).plus(out.negated());
+        }
+        return self.is_sign_negative() ? -out.value() : out.value();
+    }
+
+    pub fn sinh(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if x < 1.0e-9 or self.is_nan() {
+            return self;
+        }
+        var out: f64 = 0.0;
+        if x < 22.0 {
+            let e: Two = exp_m1_of(x);
+            out = 0.5 * e.plus(e.by(e.plus(ONE))).value();
+        } else {
+            out = exp_of(x, 0.0, -1);
+        }
+        return self < 0.0 ? -out : out;
+    }
+
+    pub fn cosh(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if x > 22.0 {
+            return exp_of(x, 0.0, -1);
+        }
+        let e: Two = exp_m1_of(x).plus(ONE);
+        return 0.5 * e.plus(ONE.by(e)).value();
+    }
+
+    pub fn tanh(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if x < 1.0e-9 or self.is_nan() {
+            return self;
+        }
+        if x > 22.0 {
+            return self < 0.0 ? -1.0 : 1.0;
+        }
+        let e: Two = exp_m1_of(2.0 * x);
+        let out: f64 = e.by(e.plus(ONE).plus(ONE)).value();
+        return self < 0.0 ? -out : out;
+    }
+
+    pub fn asinh(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if x < 1.0e-9 or self.is_nan() or self.is_infinite() {
+            return self;
+        }
+        let y: Two = x > 1.0e9 ? Two(hi: x, lo: 0.0) : product(x, x).plus(ONE).root().plus(
+            Two(hi: x, lo: 0.0),
+        );
+        let l: Two = ln_as_two(y.hi, y.lo);
+        let out: f64 = (x > 1.0e9 ? l.plus(LN2) : l).value();
+        return self < 0.0 ? -out : out;
+    }
+
+    /// `NAN` for a number below 1.
+    pub fn acosh(self) effects [] -> f64 {
+        if not (self >= 1.0) {
+            return f64.NAN;
+        }
+        if self == 1.0 or self.is_infinite() {
+            return self - 1.0;
+        }
+        if self > 1.0e9 {
+            return ln_as_two(self, 0.0).plus(LN2).value();
+        }
+        let y: Two = product(self, self).plus(ONE.negated()).root().plus(Two(hi: self, lo: 0.0));
+        return ln_as_two(y.hi, y.lo).value();
+    }
+
+    /// Infinite for -1 and 1, and `NAN` beyond.
+    pub fn atanh(self) effects [] -> f64 {
+        let x: f64 = self.abs();
+        if x < 1.0e-9 {
+            return self;
+        }
+        if not (x < 1.0) {
+            return x == 1.0 ? self * f64.INFINITY : f64.NAN;
+        }
+        let y: Two = sum(1.0, x).by(sum(1.0, -x));
+        let out: f64 = 0.5 * ln_as_two(y.hi, y.lo).value();
+        return self < 0.0 ? -out : out;
+    }
+
+    /// Whether the sign is a minus, which -0.0 has too.
+    pub fn is_sign_negative(self) effects [] -> bool {
+        return (self.to_bits() >> 63) == 1;
+    }
+
+    pub fn is_finite(self) effects [] -> bool {
+        return self.abs() < f64.INFINITY;
+    }
+
+    /// 1.0 or -1.0, as the sign is, or `NAN`.
+    pub fn signum(self) effects [] -> f64 {
+        return self.is_nan() ? self : 1.0_f64.copysign(self);
+    }
+
+    /// This size with the sign of another number.
+    pub fn copysign(self, sign: f64) effects [] -> f64 {
+        return f64.from_bits(
+            (self.to_bits() & 0x7fff_ffff_ffff_ffff) | (sign.to_bits() & 0x8000_0000_0000_0000),
+        );
+    }
+
+    /// What is behind the point, with the sign of the number.
+    pub fn fract(self) effects [] -> f64 {
+        return self - self.trunc();
+    }
+
+    /// `low` if it is below that, `high` if it is above that.
+    pub fn clamp(self, low: f64, high: f64) -> f64 {
+        assert(low <= high);
+        return self < low ? low : (self > high ? high : self);
+    }
+
+    /// The remainder of a division, from 0 up to the size of `by`.
+    pub fn rem_euclid(self, by: f64) effects [] -> f64 {
+        let r: f64 = self % by;
+        return r < 0.0 ? r + by.abs() : r;
+    }
+
+    /// The whole number that belongs to `rem_euclid`.
+    pub fn div_euclid(self, by: f64) effects [] -> f64 {
+        let q: f64 = (self / by).trunc();
+        return self % by < 0.0 ? (by > 0.0 ? q - 1.0 : q + 1.0) : q;
+    }
+
+    pub fn to_radians(self) effects [] -> f64 {
+        return self * 0.017453292519943295;
+    }
+
+    pub fn to_degrees(self) effects [] -> f64 {
+        return self * 57.29577951308232;
+    }
+
+    /// An order of all numbers, with -0.0 before 0.0 and `NAN` at the end: `v.sort_by(fn (a: &f64, b: &f64) -> Ordering
+    /// { return a.total_cmp(b); })`.
+    pub fn total_cmp(self, other: &f64) effects [] -> Ordering {
+        let (a, b) = (i64.truncate(self.to_bits()), i64.truncate(other.to_bits()));
+        let (x, y) = (a < 0 ? a ^ i64.MAX : a, b < 0 ? b ^ i64.MAX : b);
+        return x < y ? Ordering.less : (x == y ? Ordering.equal : Ordering.greater);
+    }
+}
+
+impl f32 {
+    pub const PI: f32 = 3.1415927;
+    pub const TAU: f32 = 6.2831855;
+    pub const E: f32 = 2.7182817;
+    pub const LN_2: f32 = 0.6931472;
+    pub const LN_10: f32 = 2.3025851;
+    pub const SQRT_2: f32 = 1.4142135;
+    pub const MIN_POSITIVE: f32 = 1.1754944e-38;
+
+    pub fn exp(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).exp());
+    }
+
+    pub fn exp2(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).exp2());
+    }
+
+    pub fn exp_m1(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).exp_m1());
+    }
+
+    pub fn ln(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).ln());
+    }
+
+    pub fn ln_1p(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).ln_1p());
+    }
+
+    pub fn log2(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).log2());
+    }
+
+    pub fn log10(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).log10());
+    }
+
+    pub fn cbrt(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).cbrt());
+    }
+
+    pub fn sin(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).sin());
+    }
+
+    pub fn cos(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).cos());
+    }
+
+    pub fn tan(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).tan());
+    }
+
+    pub fn asin(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).asin());
+    }
+
+    pub fn acos(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).acos());
+    }
+
+    pub fn atan(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).atan());
+    }
+
+    pub fn sinh(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).sinh());
+    }
+
+    pub fn cosh(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).cosh());
+    }
+
+    pub fn tanh(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).tanh());
+    }
+
+    pub fn asinh(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).asinh());
+    }
+
+    pub fn acosh(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).acosh());
+    }
+
+    pub fn atanh(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).atanh());
+    }
+
+    pub fn log(self, base: f32) effects [] -> f32 {
+        return f32.round_from(f64.from(self).log(f64.from(base)));
+    }
+
+    pub fn powf(self, y: f32) effects [] -> f32 {
+        return f32.round_from(f64.from(self).powf(f64.from(y)));
+    }
+
+    pub fn hypot(self, y: f32) effects [] -> f32 {
+        return f32.round_from(f64.from(self).hypot(f64.from(y)));
+    }
+
+    pub fn atan2(self, x: f32) effects [] -> f32 {
+        return f32.round_from(f64.from(self).atan2(f64.from(x)));
+    }
+
+    pub fn powi(self, n: i32) effects [] -> f32 {
+        return f32.round_from(f64.from(self).powi(n));
+    }
+
+    pub fn sin_cos(self) effects [] -> (f32, f32) {
+        let (s, c) = f64.from(self).sin_cos();
+        return (f32.round_from(s), f32.round_from(c));
+    }
+
+    pub fn is_sign_negative(self) effects [] -> bool {
+        return (self.to_bits() >> 31) == 1;
+    }
+
+    pub fn is_finite(self) effects [] -> bool {
+        return self.abs() < f32.INFINITY;
+    }
+
+    pub fn signum(self) effects [] -> f32 {
+        return self.is_nan() ? self : 1.0_f32.copysign(self);
+    }
+
+    pub fn copysign(self, sign: f32) effects [] -> f32 {
+        return f32.from_bits((self.to_bits() & 0x7fff_ffff) | (sign.to_bits() & 0x8000_0000));
+    }
+
+    pub fn fract(self) effects [] -> f32 {
+        return self - self.trunc();
+    }
+
+    pub fn clamp(self, low: f32, high: f32) -> f32 {
+        assert(low <= high);
+        return self < low ? low : (self > high ? high : self);
+    }
+
+    pub fn rem_euclid(self, by: f32) effects [] -> f32 {
+        let r: f32 = self % by;
+        return r < 0.0 ? r + by.abs() : r;
+    }
+
+    pub fn div_euclid(self, by: f32) effects [] -> f32 {
+        let q: f32 = (self / by).trunc();
+        return self % by < 0.0 ? (by > 0.0 ? q - 1.0 : q + 1.0) : q;
+    }
+
+    pub fn to_radians(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).to_radians());
+    }
+
+    pub fn to_degrees(self) effects [] -> f32 {
+        return f32.round_from(f64.from(self).to_degrees());
+    }
+
+    pub fn total_cmp(self, other: &f32) effects [] -> Ordering {
+        return f64.from(self).total_cmp(&f64.from(*other));
+    }
+}

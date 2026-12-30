@@ -1,0 +1,162 @@
+//! Two machines that QEMU emulates: a PC, and the machine `virt` for ARM. This is as much of them as the tests
+//! need: text for a serial port, and an end with a number.
+
+use core.mem.Volatile;
+use core.ptr.PtrMut;
+
+/// Sends a byte to the serial port.
+@cfg(arch("aarch64"))
+fn put(byte: u8) effects [io] {
+    unsafe("the data register of the first serial port is there, and only this function uses it") {
+        let port: &mut Volatile[u32] = PtrMut[Volatile[u32]].from_address(0x0900_0000).to_mut();
+        port.write(u32.from(byte));
+    }
+}
+
+@cfg(arch("x86_64"))
+fn put(byte: u8) effects [io] {
+    unsafe("0x3f8 is the first serial port, which changes nothing in memory") {
+        asm("out dx, al", in("dx") 0x3f8_u16, in("al") byte, options(nomem, nostack));
+    }
+}
+
+/// Lets the processor refuse every access whose address is no multiple of its size, as it does for the memory of
+/// devices, and for all memory while there are no tables of pages.
+@cfg(arch("aarch64"))
+pub fn be_strict() effects [io] {
+    unsafe("the program has no such accesses; if it has, the test ends with an exception") {
+        asm("mrs x9, sctlr_el1", "orr x9, x9, #2", "msr sctlr_el1, x9", "isb", out("x9"));
+    }
+}
+
+/// A PC takes them all.
+@cfg(arch("x86_64"))
+pub fn be_strict() effects [io] {
+}
+
+pub fn write(text: str) effects [io] {
+    for b in text.as_bytes() {
+        put(*b);
+    }
+}
+
+pub fn number(n: u64) effects [io] {
+    if n >= 10 {
+        number(n / 10);
+    }
+    put(b'0' ^ u8.truncate(n % 10));
+}
+
+/// Ends the emulator, and with it the test.
+@cfg(arch("aarch64"))
+pub fn leave(status: u32) effects [io] -> never {
+    var block: [u64; 2] = [0x20026, u64.from(status)];
+    unsafe("the emulator takes this instruction as a request: 0x18 is to end, with the reason and the status") {
+        asm("hlt #0xf000", in("x0") 0x18_u64, in("x1") PtrMut.from(&mut block), options(noreturn));
+    }
+}
+
+/// QEMU ends with twice the status and 1.
+@cfg(arch("x86_64"))
+pub fn leave(status: u32) effects [io] -> never {
+    unsafe("a device for tests is at 0xf4, and takes what is written there as the end") {
+        asm("out dx, eax", "hlt", in("dx") 0xf4_u16, in("eax") status, options(noreturn));
+    }
+}
+
+// A PC starts in the mode that the first processors with 32 bits had. What follows brings it to 64 bits and to the
+// usual start of a program.
+/// A note in the program that tells QEMU where to start it. Notes are aligned to 4 bytes.
+@cfg(arch("x86_64"))
+@layout(packed)
+struct Note {
+    name_size: u32,
+    data_size: u32,
+    kind: u32,
+    name: [u8; 4],
+    start: extern "c" fn() effects [io] -> never,
+}
+
+@cfg(arch("x86_64"))
+@section(".note.pvh")
+static NOTE: Note = Note(
+    name_size: 4,
+    data_size: 8,
+    kind: 18,
+    name: [b'X', b'e', b'n', 0],
+    start: enter,
+);
+
+/// Tables that map the first GiB of addresses to themselves.
+@cfg(arch("x86_64"))
+@section(".data.tables")
+@align(4096)
+static var TABLES: [[u64; 512]; 3] = [[0; 512]; 3];
+
+/// Code of 64 bits, and data.
+@cfg(arch("x86_64"))
+static SEGMENTS: [u64; 3] = [0, 0x00af_9b00_0000_ffff, 0x00cf_9300_0000_ffff];
+
+@cfg(arch("x86_64"))
+extern "c" {
+    @link_name("__stack_top")
+    static STACK_TOP: u8;
+    @link_name("_start")
+    fn start() effects [io] -> never;
+}
+
+@cfg(arch("x86_64"))
+@naked
+@section(".start.enter")
+extern "c" fn enter() effects [io] -> never {
+    unsafe("nothing runs yet that these instructions could disturb") {
+        asm(
+            ".code32",
+            "cld",
+            "mov esp, offset {0}",
+            "mov edi, offset {1}",
+            "lea eax, [edi + 4096 + 3]",
+            "mov [edi], eax",
+            "lea eax, [edi + 8192 + 3]",
+            "mov [edi + 4096], eax",
+            "lea edx, [edi + 8192]",
+            "mov eax, 0x83",
+            "mov ecx, 512",
+            "2:  mov [edx], eax",
+            "add edx, 8",
+            "add eax, 0x200000",
+            "dec ecx",
+            "jnz 2b",
+            "mov cr3, edi",
+            "mov eax, cr4",
+            "or eax, 0x20",
+            "mov cr4, eax",
+            "mov ecx, 0xc0000080",
+            "rdmsr",
+            "or eax, 0x100",
+            "wrmsr",
+            "mov eax, cr0",
+            "or eax, 0x80000000",
+            "mov cr0, eax",
+            "sub esp, 8",
+            "mov word ptr [esp], 23",
+            "mov dword ptr [esp + 2], offset {2}",
+            "lgdt [esp]",
+            "push 8",
+            "mov eax, offset .Llong_mode",
+            "push eax",
+            "retf",
+            ".code64",
+            ".Llong_mode: mov eax, 16",
+            "mov ds, eax",
+            "mov es, eax",
+            "mov ss, eax",
+            "jmp {3}",
+            in(sym) STACK_TOP,
+            in(sym) TABLES,
+            in(sym) SEGMENTS,
+            in(sym) start,
+            options(noreturn),
+        );
+    }
+}

@@ -1,0 +1,123 @@
+//! A program of several parts: its own first instructions, a function in assembly, a library, and data that a
+//! linker script collects.
+
+use board;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.trap.TrapReport;
+
+extern "c" {
+    fn twice(n: u64) effects [] -> u64;
+    fn half(n: u64) effects [] -> u64;
+    static FIVE: u64;
+    @link_name("__numbers_start")
+    static NUMBERS: u32;
+    @link_name("__numbers_end")
+    static NUMBERS_END: u8;
+    @link_name("__stack_top")
+    static STACK_TOP: u8;
+}
+
+// Nothing names these. The script puts them behind each other.
+@section(".numbers")
+static SEVEN: u32 = 7;
+
+@section(".numbers")
+static EIGHT: u32 = 8;
+
+/// The first instructions, instead of those that the compiler adds. The data that starts with zeros has them
+/// already, because the emulator has loaded this program.
+@cfg(arch("aarch64"))
+@export("_start")
+@naked
+@section(".start.own")
+pub extern "c" fn begin() effects [io] -> never {
+    unsafe("nothing runs yet") {
+        asm(
+            "adrp x0, {0}",
+            "add x0, x0, :lo12:{0}",
+            "mov sp, x0",
+            "mov x0, #(3 << 20)",
+            "msr cpacr_el1, x0",
+            "isb",
+            "b {1}",
+            in(sym) STACK_TOP,
+            in(sym) start,
+            options(noreturn),
+        );
+    }
+}
+
+@cfg(arch("x86_64"))
+@export("_start")
+@naked
+@section(".start.own")
+pub extern "c" fn begin() effects [io] -> never {
+    unsafe("nothing runs yet") {
+        asm(
+            "lea rsp, [rip + {0}]",
+            "mov eax, 0x80000033",
+            "mov cr0, rax",
+            "mov eax, 0x620",
+            "mov cr4, rax",
+            "call {1}",
+            in(sym) STACK_TOP,
+            in(sym) start,
+            options(noreturn),
+        );
+    }
+}
+
+static CALLS: Atomic[u32] = Atomic.new(0);
+
+/// The compiler calls this to fill memory. A program that has its own gets that one.
+@export("memset")
+pub extern "c" fn fill(to: PtrMut[u8], value: i32, count: usize) effects [] -> PtrMut[u8] {
+    let _ = CALLS.fetch_add_wrapping(1, Ordering.relaxed);
+    var i: usize = 0;
+    while i < count {
+        unsafe("the caller has so many bytes there") {
+            to.add(i).write(u8.truncate(value));
+        }
+        i = i.wrapping_add(1);
+    }
+    return to;
+}
+
+@inline(never)
+fn sum(list: Span[u8]) -> u32 {
+    var total: u32 = 0;
+    for x in list {
+        total += u32.from(*x);
+    }
+    return total;
+}
+
+@entry
+fn start() effects [io, trap] -> never {
+    unsafe("the other parts are there, and the script says where the numbers are") {
+        board.number(twice(21));
+        board.write(" ");
+        board.number(half(84));
+        board.write(" ");
+        board.number(FIVE);
+        var at: Ptr[u32] = Ptr.from(&NUMBERS);
+        while at.addr() < Ptr.from(&NUMBERS_END).addr() {
+            board.write(" ");
+            board.number(u64.from(at.read()));
+            at = at.add(1);
+        }
+    }
+    var many: [u8; 3000] = [0; 3000];
+    many[17] = 3;
+    board.write(sum(many.span()) == 3 and CALLS.load(Ordering.relaxed) > 0 ? " own\n" : " WRONG\n");
+    board.leave(0);
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    board.write(report.what);
+    board.leave(1);
+}

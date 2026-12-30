@@ -1,0 +1,60 @@
+//! What boxes can do, and what follows from the types of values.
+
+@derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Format)
+enum Tree {
+    leaf(i32),
+    node(left: Box[Tree], right: Box[Tree]),
+}
+
+fn leaf(x: i32) effects [alloc, trap] -> Box[Tree] {
+    return Box.new(Tree.leaf(x));
+}
+
+@test
+fn boxes_have_the_traits_of_what_they_hold() effects [alloc, trap] {
+    let a: Tree = Tree.node(left: leaf(1), right: leaf(2));
+    var b: Tree = a.clone();
+    assert(a == b and not (a < b));
+    match &mut b {
+        Tree.node(left, ..) => {
+            **left = Tree.leaf(7);
+        }
+        Tree.leaf(_) => trap("this is a node"),
+    }
+    assert(a < b and a != b and a.cmp(&b) == core.cmp.Ordering.less);
+    assert(
+        String.format(
+            f"{b.clone()}",
+        ).as_str() == "Tree.node(left: Tree.leaf(7), right: Tree.leaf(2))",
+    );
+    let zero: Box[u32] = Box[u32].default();
+    assert(*zero == 0);
+}
+
+@test
+fn orders_follow_each_other() {
+    let less: core.cmp.Ordering = 1.cmp(&2);
+    assert(less.then(2.cmp(&1)) == less);
+    assert(1.cmp(&1).then(2.cmp(&1)) == less.reverse());
+    let next = fn () -> core.cmp.Ordering {
+        return 1.cmp(&2);
+    };
+    assert(2.cmp(&2).then_with(next) == less);
+}
+
+fn count(n: & &Box[u32], line: &String) effects [alloc, trap] -> String {
+    var text: String = String.format(line);
+    text.push_str(String.format(borrowed(n) + 1).as_str());
+    text.push_str(String.format('!').as_str());
+    return text;
+}
+
+fn borrowed(n: &u32) -> u32 {
+    return *n;
+}
+
+@test
+fn values_are_written_and_borrows_lead_further() effects [alloc, trap] {
+    let line: String = String.from("n=");
+    assert(count(& &Box.new(4), &line).as_str() == "n=5!");
+}

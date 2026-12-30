@@ -1,0 +1,510 @@
+//! What the library needs from the system for files, threads and time. Everything that depends on the system is here, in
+//! functions that do not. Files, threads and clocks come from the C library, and waiting at an address is the futex of
+//! Linux, for which the C library has no function of its own. The interpreter knows all of them, for every target.
+
+use alloc.boxed.Box;
+use core.c;
+use core.c.Int;
+use core.c.Long;
+use core.c.Void;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.time.Duration;
+
+extern "c" {
+    fn pthread_create(
+        thread: PtrMut[usize],
+        attributes: Ptr[Void],
+        start: Ptr[Void],
+        data: PtrMut[Void],
+    ) effects [alloc] -> Int;
+    fn pthread_detach(thread: usize) effects [] -> Int;
+    fn sched_yield() effects [block] -> Int;
+    /// What it does depends on the request, so the functions below say it.
+    fn syscall(number: Long, ...) effects [] -> Long;
+    fn sysconf(name: Int) effects [io] -> Long;
+    fn clock_gettime(clock: Int, time: PtrMut[Timespec]) effects [io] -> Int;
+    fn nanosleep(time: Ptr[Timespec], rest: PtrMut[Timespec]) effects [block] -> Int;
+    fn __errno_location() effects [] -> Ptr[Int];
+    fn read(fd: Int, buffer: PtrMut[u8], count: usize) effects [io] -> isize;
+    fn write(fd: Int, buffer: Ptr[u8], count: usize) effects [io] -> isize;
+    fn open(path: Ptr[u8], flags: Int, ...) effects [io] -> Int;
+    fn close(fd: Int) effects [] -> Int;
+    fn lseek(fd: Int, offset: i64, from: Int) effects [io] -> i64;
+    fn unlink(path: Ptr[u8]) effects [io] -> Int;
+    fn rmdir(path: Ptr[u8]) effects [io] -> Int;
+    fn mkdir(path: Ptr[u8], mode: u32) effects [io] -> Int;
+    fn rename(from: Ptr[u8], to: Ptr[u8]) effects [io] -> Int;
+    fn statx(
+        directory: Int,
+        path: Ptr[u8],
+        flags: Int,
+        mask: u32,
+        facts: PtrMut[Statx],
+    ) effects [io] -> Int;
+    fn opendir(path: Ptr[u8]) effects [alloc, io] -> PtrMut[Void];
+    fn readdir(directory: PtrMut[Void]) effects [io] -> Ptr[Dirent];
+    fn closedir(directory: PtrMut[Void]) effects [] -> Int;
+    fn getenv(name: Ptr[u8]) effects [io] -> Ptr[u8];
+    fn getcwd(buffer: PtrMut[u8], size: usize) effects [io] -> Ptr[u8];
+    fn getentropy(buffer: PtrMut[u8], size: usize) effects [io] -> Int;
+    fn exit(status: Int) effects [io] -> never;
+}
+
+/// `struct statx` of Linux, which is the same on every machine.
+@derive(Copy, Clone)
+@layout(c)
+struct Statx {
+    before: [u32; 7],
+    mode: u16,
+    unused: u16,
+    node: u64,
+    size: u64,
+    blocks: [u64; 2],
+    read_at: [u64; 2],
+    made_at: [u64; 2],
+    status_at: [u64; 2],
+    seconds: i64,
+    nanos: u32,
+    rest: [u32; 33],
+}
+
+/// `struct dirent` of Linux, whose name is as long as it is.
+@layout(c)
+struct Dirent {
+    node: u64,
+    offset: i64,
+    length: u16,
+    kind: u8,
+    name: [u8; 5],
+}
+
+@layout(c)
+struct Timespec {
+    seconds: i64,
+    nanos: i64,
+}
+
+@cfg(arch("x86_64"))
+const FUTEX: Long = 202;
+
+@cfg(arch("aarch64"))
+const FUTEX: Long = 98;
+
+/// Waits at an address that only this process uses, and wakes those who do.
+const FUTEX_WAIT_PRIVATE: Int = 128;
+
+const FUTEX_WAKE_PRIVATE: Int = 129;
+
+const PROCESSORS_ONLINE: Int = 84;
+
+const CLOCK_REALTIME: Int = 0;
+
+const CLOCK_MONOTONIC: Int = 1;
+
+/// Relative to the current directory.
+const AT_FDCWD: Int = -100;
+
+const AT_SYMLINK_NOFOLLOW: Int = 0x100;
+
+/// Type, mode, size and the time of the last change.
+const STATX_WANTED: u32 = 0x243;
+
+/// Not for programs that this one starts.
+const O_CLOEXEC: Int = 0x8_0000;
+
+const O_CREAT: Int = 0x40;
+
+const O_EXCL: Int = 0x80;
+
+const O_TRUNC: Int = 0x200;
+
+const O_APPEND: Int = 0x400;
+
+fn timespec(time: Duration) effects [] -> Timespec {
+    let nanos: u64 = time.as_nanos();
+    return Timespec(
+        seconds: i64.truncate(nanos / 1_000_000_000),
+        nanos: i64.truncate(nanos % 1_000_000_000),
+    );
+}
+
+/// Waits until somebody wakes those who wait at `place`, but only if it holds `value`. It may also return for no
+/// reason, so whoever calls it looks again. It orders nothing: the atomic operations around it do.
+@allow(needless_effect, "the system lets the thread wait")
+internal fn wait(place: &Atomic[u32], value: u32) effects [block] {
+    unsafe("the address is one of four bytes that can be read, and a null pointer means no end") {
+        let _ = syscall(FUTEX, Ptr.from(place), FUTEX_WAIT_PRIVATE, value, Ptr[Timespec].null());
+    }
+}
+
+/// The same, for at most so long.
+@allow(needless_effect, "the system lets the thread wait")
+internal fn wait_for(place: &Atomic[u32], value: u32, time: Duration) effects [block] {
+    let end: Timespec = timespec(time);
+    unsafe("the address is one of four bytes that can be read, and the time is read before this returns") {
+        let _ = syscall(FUTEX, Ptr.from(place), FUTEX_WAIT_PRIVATE, value, Ptr.from(&end));
+    }
+}
+
+/// Wakes at most so many of those who wait at an address. Nothing has to be there any more: the system only compares
+/// addresses.
+internal fn wake(place: Ptr[Atomic[u32]], count: Int) effects [] {
+    unsafe("the system does not look at the memory, and this never waits") {
+        let _ = syscall(FUTEX, place, FUTEX_WAKE_PRIVATE, count);
+    }
+}
+
+/// Runs a function on a new thread, which ends when it returns. Nobody can wait for that end: the function has to
+/// leave a sign. Returns whether there is a thread. If not, the caller still has the box. That the thread may block is
+/// no effect of this: the caller goes on.
+internal unsafe fn start[F: FnOnce() effects [block, E], effect E](
+    f: PtrMut[F],
+) effects [alloc, E] -> bool
+    safety "`f` comes from `Box.into_raw`, and what it borrows lives until it has returned; it may run on another thread"
+{
+    var thread: usize = 0;
+    let first: extern "c" fn(PtrMut[F]) effects [block, E] -> PtrMut[Void] = begin;
+    unsafe("`begin` takes the pointer that it gets here, and the new thread is detached once") {
+        let failed: Int = pthread_create(
+            PtrMut.from(&mut thread),
+            Ptr.null(),
+            c.address_of(first),
+            f.cast[Void](),
+        );
+        if failed != 0 {
+            return false;
+        }
+        let _ = pthread_detach(thread);
+    }
+    return true;
+}
+
+/// The first function of every thread.
+extern "c" fn begin[F: FnOnce() effects [block, E], effect E](
+    f: PtrMut[F],
+) effects [block, E] -> PtrMut[Void] {
+    unsafe("`start` has made this thread the owner of the box") {
+        let run: F = Box.from_raw(f).into_inner();
+        run();
+    }
+    return PtrMut.null();
+}
+
+/// Lets another thread have the processor.
+internal fn yield_now() effects [block] {
+    unsafe("this takes nothing and changes nothing") {
+        let _ = sched_yield();
+    }
+}
+
+/// How many processors the program can use, as far as the system says.
+internal fn processors() effects [io] -> usize {
+    unsafe("this only asks for a number") {
+        return usize.try_from(sysconf(PROCESSORS_ONLINE)) orelse 1;
+    }
+}
+
+/// The time since some moment before the program began. It never goes back.
+internal fn now() effects [io] -> Duration {
+    return clock(CLOCK_MONOTONIC);
+}
+
+/// The time since the beginning of 1970 in UTC. It can go back when somebody corrects the clock.
+internal fn date() effects [io] -> Duration {
+    return clock(CLOCK_REALTIME);
+}
+
+fn clock(which: Int) effects [io] -> Duration {
+    var time: Timespec = Timespec(seconds: 0, nanos: 0);
+    unsafe("the system writes the time there") {
+        let _ = clock_gettime(which, PtrMut.from(&mut time));
+    }
+    let seconds: u64 = u64.truncate(time.seconds).wrapping_mul(1_000_000_000);
+    return Duration.from_nanos(seconds.wrapping_add(u64.truncate(time.nanos)));
+}
+
+/// Fills up to 256 bytes with random ones, and says whether the system had them.
+internal fn random(bytes: SpanMut[u8]) effects [io] -> bool {
+    let to: SpanMut[u8] = bytes;
+    unsafe("the view is there, and the system writes no more than its length") {
+        return getentropy(to.ptr(), to.len()) == 0;
+    }
+}
+
+/// Waits so long, or longer.
+internal fn sleep(time: Duration) effects [block, io] {
+    let end: Duration = now().saturating_add(time);
+    loop {
+        // A signal can end the wait early.
+        let left: Duration = end.saturating_sub(now());
+        if left.is_zero() {
+            return;
+        }
+        let request: Timespec = timespec(left);
+        unsafe("the system reads the time before this returns, and a null pointer means that the rest does not matter") {
+            let _ = nanosleep(Ptr.from(&request), PtrMut.null());
+        }
+    }
+}
+
+// ---- files ----
+/// The number of the last error of this thread.
+fn error() effects [] -> Int {
+    unsafe("the C library gives the place of a number") {
+        return __errno_location().read();
+    }
+}
+
+/// Ends a request that gives a negative number if it fails, and repeats it if a signal has ended it.
+fn checked[F: FnMut() effects [trap, F] -> i64](request: F) fails Int effects [trap, F] -> i64 {
+    var f: F = request;
+    loop {
+        let result: i64 = f();
+        if result >= 0 {
+            return result;
+        }
+        let e: Int = error();
+        if e != INTERRUPTED {
+            fail e;
+        }
+    }
+}
+
+const INTERRUPTED: Int = 4;
+
+/// Reads at most as many bytes as there is space for. 0 is the end.
+internal fn receive(fd: Int, into: SpanMut[u8]) fails Int effects [io, trap] -> usize {
+    let space: SpanMut[u8] = into;
+    let (p, count) = (space.ptr(), space.len());
+    return usize.truncate(
+        try checked(fn [p, count, fd] () effects [io] -> i64 {
+            unsafe("there is space for so many bytes") {
+                return i64.from(read(fd, p, count));
+            }
+        }),
+    );
+}
+
+/// Writes at least one byte, and says how many.
+internal fn send(fd: Int, bytes: Span[u8]) fails Int effects [io, trap] -> usize {
+    return usize.truncate(
+        try checked(fn [bytes, fd] () effects [io] -> i64 {
+            unsafe("the view has so many bytes") {
+                return i64.from(write(fd, bytes.ptr(), bytes.len()));
+            }
+        }),
+    );
+}
+
+/// How a file is opened.
+@derive(Copy, Clone, PartialEq)
+internal enum Mode {
+    read,
+    /// Makes it if it is not there, and empties it if it is.
+    write,
+    /// Makes it if it is not there, and writes behind what it has.
+    append,
+    /// Makes it, and fails if it is there.
+    new,
+}
+
+/// Opens a file. The path ends with a zero byte, as in the next functions.
+internal unsafe fn open_file(path: Ptr[u8], mode: Mode) fails Int effects [io, trap] -> Int
+    safety "`path` leads to bytes that end with 0"
+{
+    var flags: Int = O_CLOEXEC;
+    match mode {
+        Mode.read => {
+        }
+        Mode.write => {
+            flags = O_CLOEXEC | O_CREAT | O_TRUNC | 1;
+        }
+        Mode.append => {
+            flags = O_CLOEXEC | O_CREAT | O_APPEND | 1;
+        }
+        Mode.new => {
+            flags = O_CLOEXEC | O_CREAT | O_EXCL | 1;
+        }
+    }
+    return Int.truncate(
+        try checked(fn [path, flags] () effects [io] -> i64 {
+            unsafe("the caller promises that the path ends") {
+                return i64.from(open(path, flags, 0o666_u32));
+            }
+        }),
+    );
+}
+
+internal fn close_file(fd: Int) fails Int effects [] {
+    unsafe("the caller gives the file up") {
+        if close(fd) < 0 {
+            fail error();
+        }
+    }
+}
+
+/// Moves the place where a file is read and written: from the start, from there, or from the end.
+internal fn move_to(fd: Int, offset: i64, from: Int) fails Int effects [io] -> u64 {
+    unsafe("this takes numbers only") {
+        let at: i64 = lseek(fd, offset, from);
+        if at < 0 {
+            fail error();
+        }
+        return u64.truncate(at);
+    }
+}
+
+/// What can be done with a path.
+@derive(Copy, Clone, PartialEq)
+internal enum Change {
+    remove_file,
+    remove_directory,
+    make_directory,
+}
+
+internal unsafe fn change(what: Change, path: Ptr[u8]) fails Int effects [io]
+    safety "`path` leads to bytes that end with 0"
+{
+    unsafe("the caller promises that the path ends") {
+        let result: Int = what == Change.remove_file ? unlink(
+            path,
+        ) : (what == Change.remove_directory ? rmdir(path) : mkdir(path, 0o777));
+        if result < 0 {
+            fail error();
+        }
+    }
+}
+
+internal unsafe fn move_file(from: Ptr[u8], to: Ptr[u8]) fails Int effects [io]
+    safety "both paths lead to bytes that end with 0"
+{
+    unsafe("the caller promises that the paths end") {
+        if rename(from, to) < 0 {
+            fail error();
+        }
+    }
+}
+
+/// What the system knows about a file.
+@derive(Copy, Clone)
+internal struct Facts {
+    internal size: u64,
+    /// The type and who may do what, as numbers of Unix.
+    internal mode: u32,
+    /// Since the beginning of 1970.
+    internal modified: Duration,
+}
+
+/// Asks about a path, and about the link itself if it is one and `follow` is false.
+internal unsafe fn facts(path: Ptr[u8], follow: bool) fails Int effects [io, trap] -> Facts
+    safety "`path` leads to bytes that end with 0"
+{
+    unsafe("the caller promises that the path ends, and the system writes at most so many bytes") {
+        var x: Statx = core.mem.zeroed[Statx]();
+        if statx(
+            AT_FDCWD,
+            path,
+            follow ? 0 : AT_SYMLINK_NOFOLLOW,
+            STATX_WANTED,
+            PtrMut.from(&mut x),
+        ) < 0 {
+            fail error();
+        }
+        let seconds: Duration = Duration.from_secs(u64.saturate(x.seconds));
+        return Facts(
+            size: x.size,
+            mode: u32.from(x.mode),
+            modified: seconds.saturating_add(Duration.from_nanos(u64.from(x.nanos))),
+        );
+    }
+}
+
+/// The names in a directory, in the order of the system.
+internal unsafe fn names(path: Ptr[u8]) fails Int effects [alloc, io, trap] -> Vec[Vec[u8]]
+    safety "`path` leads to bytes that end with 0"
+{
+    var out: Vec[Vec[u8]] = Vec.new();
+    unsafe("the caller promises that the path ends, and each entry is there until the next one is read") {
+        let directory: PtrMut[Void] = opendir(path);
+        if directory.is_null() {
+            fail error();
+        }
+        loop {
+            let entry: Ptr[Dirent] = readdir(directory);
+            if entry.is_null() {
+                break;
+            }
+            out.push(bytes_at(Ptr.from(&entry.to_ref().name).cast[u8]()));
+        }
+        let _ = closedir(directory);
+    }
+    return out;
+}
+
+/// A copy of the bytes before the first 0.
+unsafe fn bytes_at(start: Ptr[u8]) effects [alloc, trap] -> Vec[u8]
+    safety "`start` leads to bytes that end with 0"
+{
+    var out: Vec[u8] = Vec.new();
+    var p: Ptr[u8] = start;
+    unsafe("no byte after the 0 is read") {
+        while p.read() != 0 {
+            out.push(p.read());
+            p = p.add(1);
+        }
+    }
+    return out;
+}
+
+// ---- the process ----
+/// The value of an environment variable.
+internal unsafe fn variable(name: Ptr[u8]) effects [alloc, io, trap] -> Option[Vec[u8]]
+    safety "`name` leads to bytes that end with 0"
+{
+    unsafe("the caller promises that the name ends, and so does the value") {
+        let value: Ptr[u8] = getenv(name);
+        return value.is_null() ? Option.none : Option.some(bytes_at(value));
+    }
+}
+
+internal fn current_directory() fails Int effects [alloc, io, trap] -> Vec[u8] {
+    var buffer: Vec[u8] = Vec.filled(4096, 0);
+    unsafe("the buffer has as many bytes as it says") {
+        if getcwd(buffer.span_mut().ptr(), buffer.len()).is_null() {
+            fail error();
+        }
+        return bytes_at(buffer.span().ptr());
+    }
+}
+
+internal fn leave(status: i32) effects [io] -> never {
+    unsafe("this ends the process") {
+        exit(status);
+    }
+}
+
+static var COUNT: Int = 0;
+
+static var FIRST: Ptr[Ptr[u8]] = Ptr.null();
+
+/// The start of every program calls this with what the system gives it.
+internal fn keep_arguments(count: Int, first: Ptr[Ptr[u8]]) effects [] {
+    unsafe("nothing else runs yet") {
+        COUNT = count;
+        FIRST = first;
+    }
+}
+
+/// The words that the program was started with; the first one is its own name.
+@allow(needless_effect, "the arguments come from outside")
+internal fn arguments() effects [alloc, io, trap] -> Vec[Vec[u8]] {
+    var out: Vec[Vec[u8]] = Vec.new();
+    unsafe("they are kept before the program starts and never change") {
+        for i in 0..usize.saturate(COUNT) {
+            out.push(bytes_at(FIRST.add(i).read()));
+        }
+    }
+    return out;
+}

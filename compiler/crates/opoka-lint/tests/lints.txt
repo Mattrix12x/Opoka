@@ -1,0 +1,434 @@
+# Programs with what the lints say about them: `//~ LNT-n` at the end of a line is a remark that starts there.
+# What has no mark has to stay without a remark.
+
+== imports
+use core.cmp.Ordering; //~ LNT-1
+use core.num.Integer;
+use core.mem.size_of;
+use core.ptr.Ptr;
+use core.ptr.PtrMut; //~ LNT-1
+
+pub fn size() -> usize {
+    return size_of[Ptr[u8]]();
+}
+
+pub fn largest() -> u32 {
+    assert(7_u32.up_to(9) == 2);
+    return 7;
+}
+
+== an import that only other machines need
+use core.ptr.Ptr;
+
+@cfg(arch("riscv64"))
+pub fn elsewhere(a: Ptr[u32]) {
+    let _ = a;
+}
+
+== variables
+pub fn f(a: u32, b: u32) -> u32 { //~ LNT-2
+    let unused: u32 = a; //~ LNT-2
+    let _meant: u32 = a;
+    var only_set: u32 = 0; //~ LNT-2
+    only_set = a;
+    for i in 0..a { //~ LNT-2
+        assert(a > 0);
+    }
+    for _ in 0..a {
+        assert(a > 0);
+    }
+    return a;
+}
+
+== writing through a view is a use
+pub fn fill(all: SpanMut[u32]) {
+    let v: SpanMut[u32] = all;
+    v[0] = 1;
+}
+
+pub fn part(p: &mut [u32; 4]) {
+    let q: &mut [u32; 4] = p;
+    q[0] = 2;
+}
+
+pub fn lost() {
+    var a: [u32; 4] = [0; 4]; //~ LNT-2
+    a[0] = 2;
+}
+
+== a guard is there for its end
+struct Guard {
+    n: u32,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) effects [] {
+        self.n = 0;
+    }
+}
+
+pub fn guarded() {
+    let guard: Guard = Guard(n: 1);
+    let list: [Guard; 1] = [Guard(n: 2)];
+}
+
+== parameters that a trait asks for
+trait Shape {
+    fn area(&self, scale: u32) -> u32;
+
+    fn edges(&self, scale: u32) -> u32 {
+        return 0;
+    }
+}
+
+pub struct Point {
+}
+
+impl Shape for Point {
+    fn area(&self, scale: u32) -> u32 {
+        return 0;
+    }
+}
+
+pub fn use_it(p: Point) -> u32 {
+    return p.area(1) + p.edges(1);
+}
+
+== var
+pub fn vars(n: u32) -> u32 {
+    var a: u32 = n; //~ LNT-3
+    var b: u32 = n;
+    b += 1;
+    var c: u32 = n;
+    let r: &mut u32 = &mut c;
+    *r = 2;
+    var d: u32 = n;
+    var add = fn[&mut d](x: u32) {
+        *d += x;
+    };
+    add(1);
+    var late: u32;
+    if n > 2 {
+        late = 1;
+    } else {
+        late = 2;
+    }
+    return a + b + c + d + late;
+}
+
+== private items
+fn main() {
+    used();
+}
+
+fn used() {
+}
+
+fn one() { //~ LNT-4
+    two();
+}
+
+fn two() { //~ LNT-4
+    one();
+}
+
+struct Kept {
+    n: u32,
+}
+
+impl Kept {
+    fn new() -> Kept {
+        return Kept(n: 1);
+    }
+    fn never(&self) -> u32 { //~ LNT-4
+        return self.n;
+    }
+}
+
+@test
+fn a_test() {
+    assert(Kept.new().n == 1);
+}
+
+const LIMIT: u32 = 3; //~ LNT-4
+
+@allow(unused_item, "a debugger calls it")
+fn dump() {
+    from_dump();
+}
+
+fn from_dump() {
+}
+
+== effects
+pub fn calm(a: u32) effects [alloc, trap] -> u32 { //~ LNT-5
+    return a + 1;
+}
+
+pub fn right(a: u32) effects [trap] -> u32 {
+    return a + 1;
+}
+
+pub fn open_end() effects [alloc] -> u32 {
+    return todo("later"); //~ LNT-16
+}
+
+/// The parameters are in registers, and the assembly does not name them.
+@naked
+pub unsafe extern "c" fn second(_a: u64, b: u64) effects [] -> u64
+    safety "none is needed"
+{
+    unsafe("this is a whole function") {
+        asm("mov rax, rsi", "ret", options(noio, noreturn));
+    }
+}
+
+/// Only its author knows whether assembly waits.
+pub fn rest() effects [block, io] {
+    unsafe("this waits for an interrupt") {
+        asm("hlt", options(nomem, nostack));
+    }
+}
+
+pub fn given[effect E](f: fn(u32) effects [E] -> u32) effects [E] -> u32 {
+    return f(1);
+}
+
+== nothing leads here
+pub fn after(n: u32) -> u32 {
+    if n > 3 {
+        return 1;
+        assert(n > 2); //~ LNT-6
+    }
+    for i in 0..n {
+        if i + 1 == n {
+            continue;
+        }
+        break;
+    }
+    loop {
+        if n == 1 {
+            break;
+        }
+    }
+    return 2;
+}
+
+== clones
+@derive(Copy, Clone)
+pub struct Small {
+    n: u32,
+}
+
+pub fn clones(a: Small, b: &Small, c: &[u32; 2]) -> u32 {
+    let x: Small = a.clone(); //~ LNT-7
+    let y: Small = b.clone(); //~ LNT-7
+    let z: [u32; 2] = c.clone(); //~ LNT-7
+    return x.n + y.n + z[0];
+}
+
+pub fn general[T: Clone](a: &T) effects [alloc, trap] -> T {
+    return a.clone();
+}
+
+== tests that say too much
+pub fn truth(a: bool, n: u32) -> bool {
+    if a == true { //~ LNT-8
+        return (n > 1) == false; //~ LNT-8
+    }
+    while true { //~ LNT-8
+        if n > 2 {
+            break;
+        }
+    }
+    return a != a_second(n);
+}
+
+fn a_second(n: u32) -> bool {
+    return n == 1;
+}
+
+== failures
+pub enum Bad {
+    broken,
+}
+
+fn risky(n: u32) fails Bad -> u32 {
+    if n > 1 {
+        fail Bad.broken;
+    }
+    return n;
+}
+
+fn nothing(n: u32) fails Bad {
+    if n > 1 {
+        fail Bad.broken;
+    }
+}
+
+pub fn handled(n: u32) -> u32 {
+    nothing(n) catch _ { //~ LNT-9
+    };
+    nothing(n) catch _ {
+        // Nobody needs it.
+    };
+    return risky(n) catch _ => 0;
+}
+
+== the same twice
+pub fn twice(a: u32, b: u32, x: f64, s: &[u32; 3]) -> bool {
+    let d: u32 = a - a; //~ LNT-11
+    let e: bool = s[0] == s[0]; //~ LNT-11
+    let g: bool = s[0] == s[1];
+    let nan: bool = x != x;
+    let sum: u32 = a + a;
+    let one: bool = a == 1 or a == 1; //~ LNT-11
+    return one and b == d + sum and e and g and nan;
+}
+
+== branches
+pub fn branches(a: u32) -> u32 {
+    if a > 1 { //~ LNT-12
+        return a;
+    } else {
+        return a;
+    }
+}
+
+== traps
+pub fn trapping(n: u32, v: &[u32; 4]) -> u32 {
+    let i: usize = 4;
+    if n == 0 {
+        return 10 / n; //~ LNT-10
+    }
+    if n > 200 {
+        let small: u32 = 100;
+        return small - n; //~ LNT-10
+    }
+    if n > 100 {
+        return v[i]; //~ LNT-10
+    }
+    return 10 / n;
+}
+
+pub fn may_trap(n: u32, v: &[u32; 4]) -> u32 {
+    var i: usize = 0;
+    var sum: u32 = 0;
+    while i < 10 {
+        if n == 3 {
+            sum += v[i];
+        }
+        i += 1;
+    }
+    return sum;
+}
+
+pub fn too_far(a: u32) -> u32 {
+    let by: u32 = 32;
+    return a << by; //~ LNT-10
+}
+
+== recursion
+pub fn endless(n: u32) -> u32 {
+    if n == 1 {
+        return endless(2); //~ LNT-13
+    }
+    return endless(n + 1);
+}
+
+pub fn fine(n: u32) -> u32 {
+    if n == 1 {
+        return 1;
+    }
+    return fine(n - 1);
+}
+
+== conditions
+pub fn conditions(n: u32) -> u32 {
+    if n >= 0 { //~ LNT-14
+        return 1;
+    }
+    return 2;
+}
+
+pub fn again(n: u32) -> u32 {
+    if n > 10 {
+        if n > 5 { //~ LNT-14
+            return 1;
+        }
+        return 2;
+    }
+    if n > 5 {
+        return 3;
+    }
+    return 4;
+}
+
+pub fn while_it_grows(n: u32) -> u32 {
+    var i: u32 = 0;
+    while i < n {
+        if i == 100 {
+            return 4;
+        }
+        i += 1;
+    }
+    let small: u32 = n & 7;
+    if small == 8 { //~ LNT-14
+        return 5;
+    }
+    return 2;
+}
+
+pub fn changed_between(p: &mut u32) -> u32 {
+    var n: u32 = *p;
+    if n < 5 {
+        change(&mut n);
+        if n < 5 {
+            return 1;
+        }
+    }
+    return 2;
+}
+
+fn change(n: &mut u32) {
+    *n += 1;
+}
+
+const DEBUG: bool = false;
+const LEVEL: u32 = 3;
+
+pub fn switches() -> u32 {
+    if DEBUG {
+        return 1;
+    }
+    if LEVEL > 2 {
+        return 2;
+    }
+    return 3;
+}
+
+== reasons
+use core.ptr.Ptr;
+
+pub fn reasons(p: Ptr[u32]) -> u32 {
+    unsafe("fine") { //~ LNT-15
+        let a: u32 = p.read();
+        unsafe("whoever calls this has a borrow of it") {
+            return a + p.read();
+        }
+    }
+}
+
+== old things
+@deprecated("use `new_way`, which is faster")
+pub fn old_way() {
+}
+
+pub fn new_way() {
+    old_way(); //~ LNT-17
+}
+
+== off unless somebody turns them on
+pub fn floats(a: f64, b: f64) -> bool {
+    return a == b;
+}

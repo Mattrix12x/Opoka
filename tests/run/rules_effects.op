@@ -1,0 +1,315 @@
+//! What the specification says, one rule after another: chapters 06, 07, 09, 10 and 12. The name of each test begins with its rule.
+//! run: opc test rules_effects.op
+
+use core.cell.Cell;
+use core.mem.align_of;
+use core.mem.size_of;
+use core.mem.type_name;
+
+@inline(never)
+fn hidden[ref T](x: T) -> T in x {
+    return x;
+}
+
+/// EFF-2, EFF-5: none of this is an effect.
+fn without_effects(x: u32, a: [u32; 4], b: &Cell[f64]) effects [] -> u32 {
+    let y: f64 = b.get() * 2.0 / 0.0;
+    b.set(y);
+    let z: u32 = (x / 10) & 0xff;
+    return (((x << 4) ^ a[3]) | (y > 1.0 ? 1 : z)) % 71;
+}
+
+@test
+fn eff_5_operations_without_effects() {
+    let c: Cell[f64] = Cell.new(1.0);
+    assert(without_effects(3, [1, 2, 3, 4], &c) == (((3 << 4) ^ 4) | 1));
+}
+
+fn twice[F: Fn(u32) effects [trap, F] -> u32](f: F, x: u32) effects [trap, F] -> u32 {
+    return f(f(x));
+}
+
+/// EFF-7, EFF-21: a function that calls what it is given does what that does, and no more.
+fn silent(x: u32) -> u32 {
+    return twice(
+        fn (y: u32) -> u32 {
+            return y * 3;
+        },
+        x,
+    );
+}
+
+fn makes_text(x: u32) effects [alloc, trap] -> u32 {
+    return twice(
+        fn (y: u32) -> u32 {
+            return u32.truncate(String.format(f"{y}").len());
+        },
+        x,
+    );
+}
+
+@test
+fn eff_21_effects_of_what_is_given() effects [alloc, trap] {
+    assert(silent(2) == 18 and makes_text(12345) == 1);
+}
+
+trait Source {
+    fn get(&mut self) effects [alloc, trap] -> u32;
+}
+
+struct Quiet {
+    n: u32,
+}
+
+impl Source for Quiet {
+    fn get(&mut self) effects [] -> u32 {
+        return self.n;
+    }
+}
+
+/// EFF-11: an implementation may do less, and a direct call of it does less.
+fn direct(q: &mut Quiet) effects [] -> u32 {
+    return q.get();
+}
+
+fn through(s: &mut dyn Source) effects [alloc, trap] -> u32 {
+    return s.get();
+}
+
+@test
+fn eff_11_implementations_may_do_less() effects [alloc, trap] {
+    var q: Quiet = Quiet(n: 4);
+    assert(direct(&mut q) + through(&mut q) == 8);
+}
+
+struct Bad {
+    at: u32,
+}
+
+struct Worse {
+    from: Bad,
+}
+
+ref struct Note {
+    log: &Cell[u32],
+    name: u32,
+}
+
+impl Drop for Note {
+    fn drop(&mut self) effects [] {
+        self.log.set(self.log.get().wrapping_mul(10).wrapping_add(self.name));
+    }
+}
+
+fn leaves(log: &Cell[u32], how: u32) fails Bad -> u32 {
+    let _a: Note = Note(log: log, name: 1);
+    defer {
+        log.set(log.get() * 10 + 2);
+    }
+    let _b: Note = Note(log: log, name: 3);
+    if how == 0 {
+        fail Bad(at: 7);
+    }
+    if how == 1 {
+        let n: u32 = try leaves(log, 0);
+        return n;
+    }
+    return 5;
+}
+
+/// ERR-2, ERR-10: a failure leaves as `return` does: what is deferred runs and what is there ends, the last first.
+@test
+fn err_10_the_order_of_cleaning_up() {
+    let log: Cell[u32] = Cell.new(0);
+    assert((leaves(&log, 0) catch e => e.at) == 7 and log.get() == 321);
+    log.set(0);
+    assert((leaves(&log, 2) catch _ => 0) == 5 and log.get() == 321);
+    log.set(0);
+    assert((leaves(&log, 1) catch e => e.at) == 7 and log.get() == 321321);
+    log.set(0);
+    for i in 0_u32..3 {
+        let _n: Note = Note(log: &log, name: i + 1);
+        defer {
+            log.set(log.get() * 10 + 9);
+        }
+        if i == 0 {
+            continue;
+        }
+        break;
+    }
+    assert(log.get() == 9192);
+}
+
+fn converts(log: &Cell[u32]) fails Worse -> u32 {
+    return leaves(log, 0) catch e => fail Worse(from: e);
+}
+
+/// ERR-5: failures of other types are changed where one can see it.
+@test
+fn err_5_other_failures() {
+    let log: Cell[u32] = Cell.new(0);
+    assert((converts(&log) catch e => e.from.at) == 7);
+}
+
+fn passes_on(r: Result[u32, Bad]) fails Bad -> u32 {
+    return try r.get() + 1;
+}
+
+/// ERR-7: an outcome can be kept, and fail later.
+@test
+fn err_7_outcomes_are_values() {
+    let log: Cell[u32] = Cell.new(0);
+    var all: [Result[u32, Bad]; 2] = [Result.ok(1), Result.err(Bad(at: 2))];
+    all[0] = Result.catching(fn [&log] () fails Bad -> u32 {
+        return try leaves(log, 2);
+    });
+    var sum: u32 = 0;
+    for r in all {
+        sum = sum * 10 + (passes_on(r) catch e => e.at);
+    }
+    assert(sum == 62);
+}
+
+const SIDE: usize = 2 + 1;
+
+const THREE: u8 = 3;
+
+const TABLE: [u32; {SIDE * SIDE}] = squares();
+
+static FIRST: u32 = TABLE[4] + 1;
+
+fn squares() -> [u32; {SIDE * SIDE}] {
+    var all: [u32; {SIDE * SIDE}] = [0; SIDE * SIDE];
+    for i in 0..all.len() {
+        all[i] = u32.truncate(i * i);
+    }
+    return all;
+}
+
+type Six = Grid[{SIDE * 2}];
+
+struct Grid[const N: usize] {
+    cells: [u8; N],
+}
+
+@layout(tag(u8))
+enum Numbered {
+    @discriminant(THREE)
+    a,
+    @discriminant(42)
+    b,
+}
+
+/// CMP-1: what is calculated while compiling.
+@test
+fn cmp_1_constants() {
+    let g: Grid[SIDE] = Grid(cells: [7; SIDE]);
+    assert(core.mem.variant_index(&Numbered.b) == 1 and size_of[Numbered]() == 1 and half(8) == 4);
+    assert(TABLE[8] == 64 and FIRST == 17 and g.cells.len() == 3);
+    assert(size_of[Six]() == 6);
+}
+
+const NAME: static str = type_name[Option[u32]]();
+
+const LARGE: usize = size_of[[u16; 5]]() + align_of[u64]();
+
+fn named[ref T](_x: T) -> static str {
+    return type_name[T]();
+}
+
+/// CMP-9
+@test
+fn cmp_9_questions_about_types() {
+    assert(
+        LARGE == 18 and NAME == "Option[u32]" and type_name[
+            (str, &mut [i8; 3]),
+        ]() == "(str, &mut [i8; 3])",
+    );
+    assert(
+        named(1_u8) == "u8" and named("x") == "str" and named(
+            hidden("ab")[0..1],
+        ) == "str" and named(Bad(at: 1)) == "Bad",
+    );
+}
+
+fn half(x: u32) -> u32
+    requires x % 2 == 0
+    ensures result * 2 == x
+{
+    return x / 2;
+}
+
+fn picky(x: u32) fails Bad -> u32
+    requires x < 100
+    ensures result > 1000
+{
+    if x < 50 {
+        fail Bad(at: x);
+    }
+    return x + 1000;
+}
+
+/// CTR-1, CTR-6: what `ensures` says is about results only.
+@test
+fn ctr_6_failures_are_not_looked_at() {
+    assert((picky(3) catch e => e.at) == 3 and (picky(50) catch _ => 0) == 1050);
+}
+
+fn all_small(v: Span[u32]) -> usize
+    requires v.iter().all(fn (x: &u32) -> bool {
+        return *x < 10;
+    })
+{
+    return v.len();
+}
+
+/// CTR-9: a condition about all elements is a call.
+@test
+fn ctr_9_all_of_them() {
+    assert(all_small([1, 2, 9].span()) == 3);
+}
+
+fn open(x: u32) -> u32 {
+    if x > 100 {
+        return todo("large numbers");
+    }
+    let s: str = x > 50 ? todo() : "small";
+    return u32.truncate(s.len());
+}
+
+/// HOL-1: a hole stands for a value of any type, and what does not reach it works.
+@test
+fn hol_1_holes_fit_everywhere() {
+    assert(open(1) == 5);
+}
+
+/// ATT-3, ATT-11: hints change no result.
+@inline(always)
+fn hinted(x: u32) -> u32 {
+    return x * 2;
+}
+
+@cold
+fn seldom(x: u32) -> u32 {
+    return x * 2;
+}
+
+@test
+fn att_3_hints_change_nothing() {
+    assert(hinted(hidden(4)) == seldom(4));
+}
+
+@discardable
+fn counted(c: &Cell[u32]) -> u32 {
+    c.set(c.get() + 1);
+    return c.get();
+}
+
+/// ATT-15
+@test
+fn att_15_results_that_may_be_ignored() {
+    let c: Cell[u32] = Cell.new(0);
+    counted(&c);
+    counted(&c);
+    assert(c.get() == 2);
+}

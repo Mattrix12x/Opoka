@@ -1,0 +1,7 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    assert(reverse_words("the quick fox").as_str() == "fox quick the");
+    assert(reverse_words("  a   b ").as_str() == "b a");
+    assert(reverse_words("one").as_str() == "one");
+    assert(reverse_words("").as_str() == "" and reverse_words("   ").as_str() == "");
+}

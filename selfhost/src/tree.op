@@ -1,0 +1,2196 @@
+//! Written by `compiler/port` from `opoka-tree`.
+
+use alloc.vec.IntoIter;
+use core.mem;
+use core.span.Items;
+use core.str.Chars;
+use opc.support;
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)
+pub enum Kind {
+    file,
+    fn_,
+    struct_,
+    enum_,
+    union_,
+    trait_,
+    impl_,
+    type_alias,
+    assoc_type,
+    const_,
+    static_,
+    use_,
+    extern_block,
+    error,
+    attr,
+    attr_word,
+    attr_str,
+    attr_int,
+    generic_type,
+    generic_const,
+    generic_effect,
+    generic_item,
+    bound,
+    bound_sig,
+    param_self,
+    param,
+    deps,
+    effects_,
+    contract,
+    field,
+    variant,
+    payload_positional,
+    payload_named,
+    payload_field,
+    type_path,
+    segment,
+    type_ref,
+    type_static,
+    type_dyn,
+    type_fn,
+    type_extern_fn,
+    type_tuple,
+    type_array,
+    type_never,
+    type_arg_int,
+    type_arg_expr,
+    len_int,
+    len_path,
+    len_expr,
+    block,
+    let_,
+    var_,
+    assign,
+    expr_stmt,
+    if_,
+    match_,
+    arm,
+    for_,
+    while_,
+    loop_,
+    return_,
+    fail_,
+    break_,
+    continue_,
+    defer_,
+    unsafe_block,
+    asm_,
+    asm_operand,
+    lit_int,
+    lit_float,
+    lit_str,
+    lit_bytes,
+    lit_char,
+    lit_bool,
+    fstring,
+    fstr_text,
+    fstr_interp,
+    name,
+    dot,
+    call,
+    index,
+    arg,
+    unary,
+    binary,
+    cond,
+    orelse_,
+    catch_,
+    ctl_fail,
+    ctl_return,
+    ctl_break,
+    ctl_continue,
+    closure,
+    capture,
+    array,
+    array_repeat,
+    tuple,
+    todo_,
+    pat_wild,
+    pat_bind,
+    pat_path,
+    pat_ctor,
+    pat_lit,
+    pat_range,
+    pat_or,
+    pat_tuple,
+    pat_rest,
+    pat_field,
+    param_more,
+    lit_cstr,
+    is_,
+}
+
+pub const ALL_KINDS: static Span[Kind] = TABLE_TREE_1.span();
+
+pub const CAT_ARM_BODY: static Span[Kind] = TABLE_TREE_2.span();
+
+pub const CAT_ARRAY_LEN: static Span[Kind] = TABLE_TREE_3.span();
+
+pub const CAT_ATTR_ARG: static Span[Kind] = TABLE_TREE_4.span();
+
+pub const CAT_ELSE: static Span[Kind] = TABLE_TREE_5.span();
+
+pub const CAT_EXPR: static Span[Kind] = TABLE_TREE_6.span();
+
+pub const CAT_FPART: static Span[Kind] = TABLE_TREE_7.span();
+
+pub const CAT_GENERIC: static Span[Kind] = TABLE_TREE_8.span();
+
+pub const CAT_HANDLER: static Span[Kind] = TABLE_TREE_9.span();
+
+pub const CAT_INIT: static Span[Kind] = TABLE_TREE_10.span();
+
+pub const CAT_ITEM: static Span[Kind] = TABLE_TREE_11.span();
+
+pub const CAT_MEMBER: static Span[Kind] = TABLE_TREE_12.span();
+
+pub const CAT_PARAM: static Span[Kind] = TABLE_TREE_13.span();
+
+pub const CAT_PATTERN: static Span[Kind] = TABLE_TREE_14.span();
+
+pub const CAT_PAYLOAD: static Span[Kind] = TABLE_TREE_15.span();
+
+pub const CAT_RHS: static Span[Kind] = TABLE_TREE_16.span();
+
+pub const CAT_STMT: static Span[Kind] = TABLE_TREE_17.span();
+
+pub const CAT_SUBPATTERN: static Span[Kind] = TABLE_TREE_18.span();
+
+pub const CAT_TYPE: static Span[Kind] = TABLE_TREE_19.span();
+
+pub const CAT_TYPE_ARG: static Span[Kind] = TABLE_TREE_20.span();
+
+pub static KIND_INFO: static Span[KindInfo] = TABLE_TREE_202.span();
+
+static TABLE_TREE_1: [Kind; 110] = [Kind.file, Kind.fn_, Kind.struct_, Kind.enum_, Kind.union_, Kind.trait_, Kind.impl_, Kind.type_alias, Kind.assoc_type, Kind.const_, Kind.static_, Kind.use_, Kind.extern_block, Kind.error, Kind.attr, Kind.attr_word, Kind.attr_str, Kind.attr_int, Kind.generic_type, Kind.generic_const, Kind.generic_effect, Kind.generic_item, Kind.bound, Kind.bound_sig, Kind.param_self, Kind.param, Kind.deps, Kind.effects_, Kind.contract, Kind.field, Kind.variant, Kind.payload_positional, Kind.payload_named, Kind.payload_field, Kind.type_path, Kind.segment, Kind.type_ref, Kind.type_static, Kind.type_dyn, Kind.type_fn, Kind.type_extern_fn, Kind.type_tuple, Kind.type_array, Kind.type_never, Kind.type_arg_int, Kind.type_arg_expr, Kind.len_int, Kind.len_path, Kind.len_expr, Kind.block, Kind.let_, Kind.var_, Kind.assign, Kind.expr_stmt, Kind.if_, Kind.match_, Kind.arm, Kind.for_, Kind.while_, Kind.loop_, Kind.return_, Kind.fail_, Kind.break_, Kind.continue_, Kind.defer_, Kind.unsafe_block, Kind.asm_, Kind.asm_operand, Kind.lit_int, Kind.lit_float, Kind.lit_str, Kind.lit_bytes, Kind.lit_char, Kind.lit_bool, Kind.fstring, Kind.fstr_text, Kind.fstr_interp, Kind.name, Kind.dot, Kind.call, Kind.index, Kind.arg, Kind.unary, Kind.binary, Kind.cond, Kind.orelse_, Kind.catch_, Kind.ctl_fail, Kind.ctl_return, Kind.ctl_break, Kind.ctl_continue, Kind.closure, Kind.capture, Kind.array, Kind.array_repeat, Kind.tuple, Kind.todo_, Kind.pat_wild, Kind.pat_bind, Kind.pat_path, Kind.pat_ctor, Kind.pat_lit, Kind.pat_range, Kind.pat_or, Kind.pat_tuple, Kind.pat_rest, Kind.pat_field, Kind.param_more, Kind.lit_cstr, Kind.is_];
+
+static TABLE_TREE_2: [Kind; 25] = [Kind.block, Kind.match_, Kind.lit_int, Kind.lit_float, Kind.lit_str, Kind.lit_bytes, Kind.lit_cstr, Kind.lit_char, Kind.lit_bool, Kind.fstring, Kind.name, Kind.dot, Kind.call, Kind.index, Kind.unary, Kind.binary, Kind.cond, Kind.orelse_, Kind.catch_, Kind.closure, Kind.array, Kind.array_repeat, Kind.tuple, Kind.todo_, Kind.is_];
+
+static TABLE_TREE_3: [Kind; 3] = [Kind.len_int, Kind.len_path, Kind.len_expr];
+
+static TABLE_TREE_4: [Kind; 3] = [Kind.attr_word, Kind.attr_str, Kind.attr_int];
+
+static TABLE_TREE_5: [Kind; 2] = [Kind.block, Kind.if_];
+
+static TABLE_TREE_6: [Kind; 23] = [Kind.lit_int, Kind.lit_float, Kind.lit_str, Kind.lit_bytes, Kind.lit_cstr, Kind.lit_char, Kind.lit_bool, Kind.fstring, Kind.name, Kind.dot, Kind.call, Kind.index, Kind.unary, Kind.binary, Kind.cond, Kind.orelse_, Kind.catch_, Kind.closure, Kind.array, Kind.array_repeat, Kind.tuple, Kind.todo_, Kind.is_];
+
+static TABLE_TREE_7: [Kind; 2] = [Kind.fstr_text, Kind.fstr_interp];
+
+static TABLE_TREE_8: [Kind; 4] = [Kind.generic_type, Kind.generic_const, Kind.generic_effect, Kind.generic_item];
+
+static TABLE_TREE_9: [Kind; 28] = [Kind.lit_int, Kind.lit_float, Kind.lit_str, Kind.lit_bytes, Kind.lit_cstr, Kind.lit_char, Kind.lit_bool, Kind.fstring, Kind.name, Kind.dot, Kind.call, Kind.index, Kind.unary, Kind.binary, Kind.cond, Kind.orelse_, Kind.catch_, Kind.closure, Kind.array, Kind.array_repeat, Kind.tuple, Kind.todo_, Kind.is_, Kind.ctl_fail, Kind.ctl_return, Kind.ctl_break, Kind.ctl_continue, Kind.block];
+
+static TABLE_TREE_10: [Kind; 24] = [Kind.lit_int, Kind.lit_float, Kind.lit_str, Kind.lit_bytes, Kind.lit_cstr, Kind.lit_char, Kind.lit_bool, Kind.fstring, Kind.name, Kind.dot, Kind.call, Kind.index, Kind.unary, Kind.binary, Kind.cond, Kind.orelse_, Kind.catch_, Kind.closure, Kind.array, Kind.array_repeat, Kind.tuple, Kind.todo_, Kind.is_, Kind.match_];
+
+static TABLE_TREE_11: [Kind; 12] = [Kind.fn_, Kind.struct_, Kind.enum_, Kind.union_, Kind.trait_, Kind.impl_, Kind.type_alias, Kind.const_, Kind.static_, Kind.use_, Kind.extern_block, Kind.error];
+
+static TABLE_TREE_12: [Kind; 5] = [Kind.fn_, Kind.assoc_type, Kind.type_alias, Kind.const_, Kind.error];
+
+static TABLE_TREE_13: [Kind; 3] = [Kind.param_self, Kind.param, Kind.param_more];
+
+static TABLE_TREE_14: [Kind; 8] = [Kind.pat_wild, Kind.pat_bind, Kind.pat_path, Kind.pat_ctor, Kind.pat_lit, Kind.pat_range, Kind.pat_or, Kind.pat_tuple];
+
+static TABLE_TREE_15: [Kind; 2] = [Kind.payload_positional, Kind.payload_named];
+
+static TABLE_TREE_16: [Kind; 27] = [Kind.lit_int, Kind.lit_float, Kind.lit_str, Kind.lit_bytes, Kind.lit_cstr, Kind.lit_char, Kind.lit_bool, Kind.fstring, Kind.name, Kind.dot, Kind.call, Kind.index, Kind.unary, Kind.binary, Kind.cond, Kind.orelse_, Kind.catch_, Kind.closure, Kind.array, Kind.array_repeat, Kind.tuple, Kind.todo_, Kind.is_, Kind.ctl_fail, Kind.ctl_return, Kind.ctl_break, Kind.ctl_continue];
+
+static TABLE_TREE_17: [Kind; 17] = [Kind.let_, Kind.var_, Kind.assign, Kind.expr_stmt, Kind.if_, Kind.match_, Kind.for_, Kind.while_, Kind.loop_, Kind.return_, Kind.fail_, Kind.break_, Kind.continue_, Kind.defer_, Kind.unsafe_block, Kind.block, Kind.asm_];
+
+static TABLE_TREE_18: [Kind; 10] = [Kind.pat_wild, Kind.pat_bind, Kind.pat_path, Kind.pat_ctor, Kind.pat_lit, Kind.pat_range, Kind.pat_or, Kind.pat_tuple, Kind.pat_rest, Kind.pat_field];
+
+static TABLE_TREE_19: [Kind; 9] = [Kind.type_path, Kind.type_ref, Kind.type_static, Kind.type_dyn, Kind.type_fn, Kind.type_extern_fn, Kind.type_tuple, Kind.type_array, Kind.type_never];
+
+static TABLE_TREE_20: [Kind; 11] = [Kind.type_path, Kind.type_ref, Kind.type_static, Kind.type_dyn, Kind.type_fn, Kind.type_extern_fn, Kind.type_tuple, Kind.type_array, Kind.type_never, Kind.type_arg_int, Kind.type_arg_expr];
+
+static TABLE_TREE_21: [FieldInfo; 1] = [FieldInfo(name: "items", ty: FieldType.node(CAT_ITEM), list: true, optional: false)];
+
+static TABLE_TREE_22: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_23: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_24: [Kind; 1] = [Kind.type_path];
+
+static TABLE_TREE_25: [Kind; 1] = [Kind.effects_];
+
+static TABLE_TREE_26: [Kind; 1] = [Kind.deps];
+
+static TABLE_TREE_27: [Kind; 1] = [Kind.contract];
+
+static TABLE_TREE_28: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_29: [FieldInfo; 14] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_22.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_23.span()), list: false, optional: true), FieldInfo(name: "unsafe", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "abi", ty: FieldType.lexeme, list: false, optional: true), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "generics", ty: FieldType.node(CAT_GENERIC), list: true, optional: false), FieldInfo(name: "params", ty: FieldType.node(CAT_PARAM), list: true, optional: false), FieldInfo(name: "fails", ty: FieldType.node(TABLE_TREE_24.span()), list: false, optional: true), FieldInfo(name: "effects", ty: FieldType.node(TABLE_TREE_25.span()), list: false, optional: true), FieldInfo(name: "ret", ty: FieldType.node(CAT_TYPE), list: false, optional: true), FieldInfo(name: "ret_deps", ty: FieldType.node(TABLE_TREE_26.span()), list: false, optional: true), FieldInfo(name: "safety", ty: FieldType.lexeme, list: false, optional: true), FieldInfo(name: "contracts", ty: FieldType.node(TABLE_TREE_27.span()), list: true, optional: false), FieldInfo(name: "body", ty: FieldType.node(TABLE_TREE_28.span()), list: false, optional: true)];
+
+static TABLE_TREE_30: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_31: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_32: [static str; 3] = ["linear", "ref", "ref_linear"];
+
+static TABLE_TREE_33: [Kind; 1] = [Kind.field];
+
+static TABLE_TREE_34: [FieldInfo; 6] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_30.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_31.span()), list: false, optional: true), FieldInfo(name: "modifier", ty: FieldType.word(TABLE_TREE_32.span()), list: false, optional: true), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "generics", ty: FieldType.node(CAT_GENERIC), list: true, optional: false), FieldInfo(name: "fields", ty: FieldType.node(TABLE_TREE_33.span()), list: true, optional: false)];
+
+static TABLE_TREE_35: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_36: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_37: [static str; 3] = ["linear", "ref", "ref_linear"];
+
+static TABLE_TREE_38: [Kind; 1] = [Kind.variant];
+
+static TABLE_TREE_39: [FieldInfo; 6] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_35.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_36.span()), list: false, optional: true), FieldInfo(name: "modifier", ty: FieldType.word(TABLE_TREE_37.span()), list: false, optional: true), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "generics", ty: FieldType.node(CAT_GENERIC), list: true, optional: false), FieldInfo(name: "variants", ty: FieldType.node(TABLE_TREE_38.span()), list: true, optional: false)];
+
+static TABLE_TREE_40: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_41: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_42: [Kind; 1] = [Kind.field];
+
+static TABLE_TREE_43: [FieldInfo; 5] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_40.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_41.span()), list: false, optional: true), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "generics", ty: FieldType.node(CAT_GENERIC), list: true, optional: false), FieldInfo(name: "fields", ty: FieldType.node(TABLE_TREE_42.span()), list: true, optional: false)];
+
+static TABLE_TREE_44: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_45: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_46: [Kind; 1] = [Kind.bound];
+
+static TABLE_TREE_47: [FieldInfo; 8] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_44.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_45.span()), list: false, optional: true), FieldInfo(name: "unsafe", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "generics", ty: FieldType.node(CAT_GENERIC), list: true, optional: false), FieldInfo(name: "supertraits", ty: FieldType.node(TABLE_TREE_46.span()), list: true, optional: false), FieldInfo(name: "safety", ty: FieldType.lexeme, list: false, optional: true), FieldInfo(name: "members", ty: FieldType.node(CAT_MEMBER), list: true, optional: false)];
+
+static TABLE_TREE_48: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_49: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_50: [Kind; 1] = [Kind.type_path];
+
+static TABLE_TREE_51: [FieldInfo; 7] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_48.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_49.span()), list: false, optional: true), FieldInfo(name: "unsafe_reason", ty: FieldType.lexeme, list: false, optional: true), FieldInfo(name: "generics", ty: FieldType.node(CAT_GENERIC), list: true, optional: false), FieldInfo(name: "trait", ty: FieldType.node(TABLE_TREE_50.span()), list: false, optional: true), FieldInfo(name: "target", ty: FieldType.node(CAT_TYPE), list: false, optional: false), FieldInfo(name: "members", ty: FieldType.node(CAT_MEMBER), list: true, optional: false)];
+
+static TABLE_TREE_52: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_53: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_54: [FieldInfo; 5] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_52.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_53.span()), list: false, optional: true), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "generics", ty: FieldType.node(CAT_GENERIC), list: true, optional: false), FieldInfo(name: "value", ty: FieldType.node(CAT_TYPE), list: false, optional: false)];
+
+static TABLE_TREE_55: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_56: [Kind; 1] = [Kind.bound];
+
+static TABLE_TREE_57: [FieldInfo; 5] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_55.span()), list: true, optional: false), FieldInfo(name: "ref", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "linear", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "bounds", ty: FieldType.node(TABLE_TREE_56.span()), list: true, optional: false)];
+
+static TABLE_TREE_58: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_59: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_60: [FieldInfo; 5] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_58.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_59.span()), list: false, optional: true), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: false), FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: true)];
+
+static TABLE_TREE_61: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_62: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_63: [FieldInfo; 6] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_61.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_62.span()), list: false, optional: true), FieldInfo(name: "mutable", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: false), FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: true)];
+
+static TABLE_TREE_64: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_65: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_66: [FieldInfo; 4] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_64.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_65.span()), list: false, optional: true), FieldInfo(name: "path", ty: FieldType.ident, list: true, optional: false), FieldInfo(name: "alias", ty: FieldType.ident, list: false, optional: true)];
+
+static TABLE_TREE_67: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_68: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_69: [FieldInfo; 4] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_67.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_68.span()), list: false, optional: true), FieldInfo(name: "abi", ty: FieldType.lexeme, list: false, optional: false), FieldInfo(name: "members", ty: FieldType.node(CAT_ITEM), list: true, optional: false)];
+
+static TABLE_TREE_70: [FieldInfo; 1] = [FieldInfo(name: "raw", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_71: [FieldInfo; 2] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "args", ty: FieldType.node(CAT_ATTR_ARG), list: true, optional: true)];
+
+static TABLE_TREE_72: [FieldInfo; 2] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "args", ty: FieldType.node(CAT_ATTR_ARG), list: true, optional: true)];
+
+static TABLE_TREE_73: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_74: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_75: [Kind; 1] = [Kind.bound];
+
+static TABLE_TREE_76: [FieldInfo; 5] = [FieldInfo(name: "ref", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "linear", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "bounds", ty: FieldType.node(TABLE_TREE_75.span()), list: true, optional: false), FieldInfo(name: "default", ty: FieldType.node(CAT_TYPE), list: false, optional: true)];
+
+static TABLE_TREE_77: [FieldInfo; 2] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: false)];
+
+static TABLE_TREE_78: [FieldInfo; 1] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false)];
+
+static TABLE_TREE_79: [Kind; 1] = [Kind.bound];
+
+static TABLE_TREE_80: [FieldInfo; 4] = [FieldInfo(name: "base", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "bounds", ty: FieldType.node(TABLE_TREE_79.span()), list: true, optional: false), FieldInfo(name: "value", ty: FieldType.node(CAT_TYPE), list: false, optional: true)];
+
+static TABLE_TREE_81: [Kind; 1] = [Kind.type_path];
+
+static TABLE_TREE_82: [Kind; 1] = [Kind.bound_sig];
+
+static TABLE_TREE_83: [FieldInfo; 2] = [FieldInfo(name: "path", ty: FieldType.node(TABLE_TREE_81.span()), list: false, optional: false), FieldInfo(name: "sig", ty: FieldType.node(TABLE_TREE_82.span()), list: false, optional: true)];
+
+static TABLE_TREE_84: [Kind; 1] = [Kind.type_path];
+
+static TABLE_TREE_85: [Kind; 1] = [Kind.effects_];
+
+static TABLE_TREE_86: [Kind; 1] = [Kind.type_path];
+
+static TABLE_TREE_87: [FieldInfo; 4] = [FieldInfo(name: "params", ty: FieldType.node(CAT_TYPE), list: true, optional: false), FieldInfo(name: "fails", ty: FieldType.node(TABLE_TREE_84.span()), list: false, optional: true), FieldInfo(name: "effects", ty: FieldType.node(TABLE_TREE_85.span()), list: false, optional: true), FieldInfo(name: "ret", ty: FieldType.node(TABLE_TREE_86.span()), list: false, optional: true)];
+
+static TABLE_TREE_88: [static str; 3] = ["value", "ref", "ref_mut"];
+
+static TABLE_TREE_89: [Kind; 1] = [Kind.deps];
+
+static TABLE_TREE_90: [FieldInfo; 2] = [FieldInfo(name: "mode", ty: FieldType.word(TABLE_TREE_88.span()), list: false, optional: false), FieldInfo(name: "deps", ty: FieldType.node(TABLE_TREE_89.span()), list: false, optional: true)];
+
+static TABLE_TREE_91: [Kind; 1] = [Kind.deps];
+
+static TABLE_TREE_92: [FieldInfo; 3] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: false), FieldInfo(name: "deps", ty: FieldType.node(TABLE_TREE_91.span()), list: false, optional: true)];
+
+static TABLE_TREE_93: [FieldInfo; 2] = [FieldInfo(name: "names", ty: FieldType.ident, list: true, optional: false), FieldInfo(name: "through", ty: FieldType.ident, list: true, optional: false)];
+
+static TABLE_TREE_94: [FieldInfo; 1] = [FieldInfo(name: "names", ty: FieldType.ident, list: true, optional: false)];
+
+static TABLE_TREE_95: [static str; 2] = ["requires", "ensures"];
+
+static TABLE_TREE_96: [FieldInfo; 2] = [FieldInfo(name: "clause", ty: FieldType.word(TABLE_TREE_95.span()), list: false, optional: false), FieldInfo(name: "expr", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_97: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_98: [static str; 2] = ["pub", "internal"];
+
+static TABLE_TREE_99: [FieldInfo; 4] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_97.span()), list: true, optional: false), FieldInfo(name: "vis", ty: FieldType.word(TABLE_TREE_98.span()), list: false, optional: true), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: false)];
+
+static TABLE_TREE_100: [Kind; 1] = [Kind.attr];
+
+static TABLE_TREE_101: [FieldInfo; 3] = [FieldInfo(name: "attrs", ty: FieldType.node(TABLE_TREE_100.span()), list: true, optional: false), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "payload", ty: FieldType.node(CAT_PAYLOAD), list: false, optional: true)];
+
+static TABLE_TREE_102: [FieldInfo; 1] = [FieldInfo(name: "types", ty: FieldType.node(CAT_TYPE), list: true, optional: false)];
+
+static TABLE_TREE_103: [Kind; 1] = [Kind.payload_field];
+
+static TABLE_TREE_104: [FieldInfo; 1] = [FieldInfo(name: "fields", ty: FieldType.node(TABLE_TREE_103.span()), list: true, optional: false)];
+
+static TABLE_TREE_105: [FieldInfo; 2] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: false)];
+
+static TABLE_TREE_106: [Kind; 1] = [Kind.segment];
+
+static TABLE_TREE_107: [FieldInfo; 1] = [FieldInfo(name: "segments", ty: FieldType.node(TABLE_TREE_106.span()), list: true, optional: false)];
+
+static TABLE_TREE_108: [FieldInfo; 2] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "args", ty: FieldType.node(CAT_TYPE_ARG), list: true, optional: true)];
+
+static TABLE_TREE_109: [FieldInfo; 2] = [FieldInfo(name: "mut", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "inner", ty: FieldType.node(CAT_TYPE), list: false, optional: false)];
+
+static TABLE_TREE_110: [FieldInfo; 1] = [FieldInfo(name: "inner", ty: FieldType.node(CAT_TYPE), list: false, optional: false)];
+
+static TABLE_TREE_111: [Kind; 1] = [Kind.bound];
+
+static TABLE_TREE_112: [FieldInfo; 1] = [FieldInfo(name: "bounds", ty: FieldType.node(TABLE_TREE_111.span()), list: true, optional: false)];
+
+static TABLE_TREE_113: [Kind; 1] = [Kind.type_path];
+
+static TABLE_TREE_114: [Kind; 1] = [Kind.effects_];
+
+static TABLE_TREE_115: [FieldInfo; 4] = [FieldInfo(name: "params", ty: FieldType.node(CAT_TYPE), list: true, optional: false), FieldInfo(name: "fails", ty: FieldType.node(TABLE_TREE_113.span()), list: false, optional: true), FieldInfo(name: "effects", ty: FieldType.node(TABLE_TREE_114.span()), list: false, optional: true), FieldInfo(name: "ret", ty: FieldType.node(CAT_TYPE), list: false, optional: true)];
+
+static TABLE_TREE_116: [Kind; 1] = [Kind.effects_];
+
+static TABLE_TREE_117: [FieldInfo; 4] = [FieldInfo(name: "abi", ty: FieldType.lexeme, list: false, optional: false), FieldInfo(name: "params", ty: FieldType.node(CAT_TYPE), list: true, optional: false), FieldInfo(name: "effects", ty: FieldType.node(TABLE_TREE_116.span()), list: false, optional: true), FieldInfo(name: "ret", ty: FieldType.node(CAT_TYPE), list: false, optional: true)];
+
+static TABLE_TREE_118: [FieldInfo; 1] = [FieldInfo(name: "elems", ty: FieldType.node(CAT_TYPE), list: true, optional: false)];
+
+static TABLE_TREE_119: [FieldInfo; 2] = [FieldInfo(name: "elem", ty: FieldType.node(CAT_TYPE), list: false, optional: false), FieldInfo(name: "len", ty: FieldType.node(CAT_ARRAY_LEN), list: false, optional: false)];
+
+static TABLE_TREE_120: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_121: [FieldInfo; 1] = [FieldInfo(name: "expr", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_122: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_123: [FieldInfo; 1] = [FieldInfo(name: "path", ty: FieldType.ident, list: true, optional: false)];
+
+static TABLE_TREE_124: [FieldInfo; 1] = [FieldInfo(name: "expr", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_125: [FieldInfo; 1] = [FieldInfo(name: "stmts", ty: FieldType.node(CAT_STMT), list: true, optional: false)];
+
+static TABLE_TREE_126: [FieldInfo; 3] = [FieldInfo(name: "pattern", ty: FieldType.node(CAT_PATTERN), list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: true), FieldInfo(name: "init", ty: FieldType.node(CAT_INIT), list: false, optional: false)];
+
+static TABLE_TREE_127: [FieldInfo; 3] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "type", ty: FieldType.node(CAT_TYPE), list: false, optional: true), FieldInfo(name: "init", ty: FieldType.node(CAT_INIT), list: false, optional: true)];
+
+static TABLE_TREE_128: [static str; 11] = ["set", "add", "sub", "mul", "div", "rem", "and", "or", "xor", "shl", "shr"];
+
+static TABLE_TREE_129: [FieldInfo; 3] = [FieldInfo(name: "op", ty: FieldType.word(TABLE_TREE_128.span()), list: false, optional: false), FieldInfo(name: "place", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "value", ty: FieldType.node(CAT_INIT), list: false, optional: false)];
+
+static TABLE_TREE_130: [FieldInfo; 1] = [FieldInfo(name: "expr", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_131: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_132: [FieldInfo; 3] = [FieldInfo(name: "cond", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "then", ty: FieldType.node(TABLE_TREE_131.span()), list: false, optional: false), FieldInfo(name: "else", ty: FieldType.node(CAT_ELSE), list: false, optional: true)];
+
+static TABLE_TREE_133: [Kind; 1] = [Kind.arm];
+
+static TABLE_TREE_134: [FieldInfo; 2] = [FieldInfo(name: "scrutinee", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "arms", ty: FieldType.node(TABLE_TREE_133.span()), list: true, optional: false)];
+
+static TABLE_TREE_135: [FieldInfo; 3] = [FieldInfo(name: "pattern", ty: FieldType.node(CAT_PATTERN), list: false, optional: false), FieldInfo(name: "guard", ty: FieldType.node(CAT_EXPR), list: false, optional: true), FieldInfo(name: "body", ty: FieldType.node(CAT_ARM_BODY), list: false, optional: false)];
+
+static TABLE_TREE_136: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_137: [FieldInfo; 4] = [FieldInfo(name: "label", ty: FieldType.ident, list: false, optional: true), FieldInfo(name: "pattern", ty: FieldType.node(CAT_PATTERN), list: false, optional: false), FieldInfo(name: "iter", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "body", ty: FieldType.node(TABLE_TREE_136.span()), list: false, optional: false)];
+
+static TABLE_TREE_138: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_139: [FieldInfo; 3] = [FieldInfo(name: "label", ty: FieldType.ident, list: false, optional: true), FieldInfo(name: "cond", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "body", ty: FieldType.node(TABLE_TREE_138.span()), list: false, optional: false)];
+
+static TABLE_TREE_140: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_141: [FieldInfo; 2] = [FieldInfo(name: "label", ty: FieldType.ident, list: false, optional: true), FieldInfo(name: "body", ty: FieldType.node(TABLE_TREE_140.span()), list: false, optional: false)];
+
+static TABLE_TREE_142: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.node(CAT_INIT), list: false, optional: true)];
+
+static TABLE_TREE_143: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_144: [FieldInfo; 1] = [FieldInfo(name: "label", ty: FieldType.ident, list: false, optional: true)];
+
+static TABLE_TREE_145: [FieldInfo; 1] = [FieldInfo(name: "label", ty: FieldType.ident, list: false, optional: true)];
+
+static TABLE_TREE_146: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_147: [FieldInfo; 1] = [FieldInfo(name: "body", ty: FieldType.node(TABLE_TREE_146.span()), list: false, optional: false)];
+
+static TABLE_TREE_148: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_149: [FieldInfo; 2] = [FieldInfo(name: "reason", ty: FieldType.lexeme, list: false, optional: false), FieldInfo(name: "body", ty: FieldType.node(TABLE_TREE_148.span()), list: false, optional: false)];
+
+static TABLE_TREE_150: [Kind; 1] = [Kind.asm_operand];
+
+static TABLE_TREE_151: [FieldInfo; 2] = [FieldInfo(name: "lines", ty: FieldType.lexeme, list: true, optional: false), FieldInfo(name: "operands", ty: FieldType.node(TABLE_TREE_150.span()), list: true, optional: false)];
+
+static TABLE_TREE_152: [FieldInfo; 3] = [FieldInfo(name: "class", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "words", ty: FieldType.lexeme, list: true, optional: false), FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: true)];
+
+static TABLE_TREE_153: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_154: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_155: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_156: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_157: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_158: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.flag, list: false, optional: false)];
+
+static TABLE_TREE_159: [FieldInfo; 1] = [FieldInfo(name: "parts", ty: FieldType.node(CAT_FPART), list: true, optional: false)];
+
+static TABLE_TREE_160: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_161: [FieldInfo; 2] = [FieldInfo(name: "expr", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "spec", ty: FieldType.lexeme, list: false, optional: true)];
+
+static TABLE_TREE_162: [FieldInfo; 1] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false)];
+
+static TABLE_TREE_163: [FieldInfo; 2] = [FieldInfo(name: "base", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "member", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_164: [Kind; 1] = [Kind.arg];
+
+static TABLE_TREE_165: [FieldInfo; 2] = [FieldInfo(name: "callee", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "args", ty: FieldType.node(TABLE_TREE_164.span()), list: true, optional: false)];
+
+static TABLE_TREE_166: [Kind; 1] = [Kind.arg];
+
+static TABLE_TREE_167: [FieldInfo; 2] = [FieldInfo(name: "base", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "args", ty: FieldType.node(TABLE_TREE_166.span()), list: true, optional: false)];
+
+static TABLE_TREE_168: [FieldInfo; 2] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: true), FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_169: [static str; 8] = ["neg", "bitnot", "deref", "ref", "ref_mut", "try", "await", "not"];
+
+static TABLE_TREE_170: [FieldInfo; 2] = [FieldInfo(name: "op", ty: FieldType.word(TABLE_TREE_169.span()), list: false, optional: false), FieldInfo(name: "operand", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_171: [static str; 20] = ["mul", "div", "rem", "add", "sub", "bitand", "bitor", "bitxor", "shl", "shr", "eq", "ne", "lt", "le", "gt", "ge", "range", "range_incl", "and", "or"];
+
+static TABLE_TREE_172: [FieldInfo; 3] = [FieldInfo(name: "op", ty: FieldType.word(TABLE_TREE_171.span()), list: false, optional: false), FieldInfo(name: "lhs", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "rhs", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_173: [FieldInfo; 3] = [FieldInfo(name: "test", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "then", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "else", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_174: [FieldInfo; 2] = [FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "rhs", ty: FieldType.node(CAT_HANDLER), list: false, optional: false)];
+
+static TABLE_TREE_175: [FieldInfo; 3] = [FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "binder", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "handler", ty: FieldType.node(CAT_HANDLER), list: false, optional: false)];
+
+static TABLE_TREE_176: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_177: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: true)];
+
+static TABLE_TREE_178: [FieldInfo; 1] = [FieldInfo(name: "label", ty: FieldType.ident, list: false, optional: true)];
+
+static TABLE_TREE_179: [FieldInfo; 1] = [FieldInfo(name: "label", ty: FieldType.ident, list: false, optional: true)];
+
+static TABLE_TREE_180: [Kind; 1] = [Kind.capture];
+
+static TABLE_TREE_181: [Kind; 1] = [Kind.type_path];
+
+static TABLE_TREE_182: [Kind; 1] = [Kind.effects_];
+
+static TABLE_TREE_183: [Kind; 1] = [Kind.deps];
+
+static TABLE_TREE_184: [Kind; 1] = [Kind.block];
+
+static TABLE_TREE_185: [FieldInfo; 7] = [FieldInfo(name: "captures", ty: FieldType.node(TABLE_TREE_180.span()), list: true, optional: true), FieldInfo(name: "params", ty: FieldType.node(CAT_PARAM), list: true, optional: false), FieldInfo(name: "fails", ty: FieldType.node(TABLE_TREE_181.span()), list: false, optional: true), FieldInfo(name: "effects", ty: FieldType.node(TABLE_TREE_182.span()), list: false, optional: true), FieldInfo(name: "ret", ty: FieldType.node(CAT_TYPE), list: false, optional: true), FieldInfo(name: "ret_deps", ty: FieldType.node(TABLE_TREE_183.span()), list: false, optional: true), FieldInfo(name: "body", ty: FieldType.node(TABLE_TREE_184.span()), list: false, optional: false)];
+
+static TABLE_TREE_186: [static str; 3] = ["move", "ref", "ref_mut"];
+
+static TABLE_TREE_187: [FieldInfo; 2] = [FieldInfo(name: "mode", ty: FieldType.word(TABLE_TREE_186.span()), list: false, optional: false), FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false)];
+
+static TABLE_TREE_188: [FieldInfo; 1] = [FieldInfo(name: "elems", ty: FieldType.node(CAT_EXPR), list: true, optional: false)];
+
+static TABLE_TREE_189: [FieldInfo; 2] = [FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "len", ty: FieldType.node(CAT_EXPR), list: false, optional: false)];
+
+static TABLE_TREE_190: [FieldInfo; 1] = [FieldInfo(name: "elems", ty: FieldType.node(CAT_EXPR), list: true, optional: false)];
+
+static TABLE_TREE_191: [FieldInfo; 1] = [FieldInfo(name: "note", ty: FieldType.lexeme, list: false, optional: true)];
+
+static TABLE_TREE_192: [FieldInfo; 1] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false)];
+
+static TABLE_TREE_193: [FieldInfo; 1] = [FieldInfo(name: "path", ty: FieldType.ident, list: true, optional: false)];
+
+static TABLE_TREE_194: [FieldInfo; 2] = [FieldInfo(name: "path", ty: FieldType.ident, list: true, optional: false), FieldInfo(name: "subs", ty: FieldType.node(CAT_SUBPATTERN), list: true, optional: false)];
+
+static TABLE_TREE_195: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_196: [FieldInfo; 3] = [FieldInfo(name: "lo", ty: FieldType.lexeme, list: false, optional: false), FieldInfo(name: "inclusive", ty: FieldType.flag, list: false, optional: false), FieldInfo(name: "hi", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_197: [FieldInfo; 1] = [FieldInfo(name: "alts", ty: FieldType.node(CAT_PATTERN), list: true, optional: false)];
+
+static TABLE_TREE_198: [FieldInfo; 1] = [FieldInfo(name: "elems", ty: FieldType.node(CAT_PATTERN), list: true, optional: false)];
+
+static TABLE_TREE_199: [FieldInfo; 2] = [FieldInfo(name: "name", ty: FieldType.ident, list: false, optional: false), FieldInfo(name: "value", ty: FieldType.node(CAT_PATTERN), list: false, optional: false)];
+
+static TABLE_TREE_200: [FieldInfo; 1] = [FieldInfo(name: "value", ty: FieldType.lexeme, list: false, optional: false)];
+
+static TABLE_TREE_201: [FieldInfo; 2] = [FieldInfo(name: "value", ty: FieldType.node(CAT_EXPR), list: false, optional: false), FieldInfo(name: "pattern", ty: FieldType.node(CAT_PATTERN), list: false, optional: false)];
+
+static TABLE_TREE_202: [KindInfo; 110] = [KindInfo(name: "file", attachable: true, fields: TABLE_TREE_21.span()), KindInfo(name: "fn", attachable: true, fields: TABLE_TREE_29.span()), KindInfo(name: "struct", attachable: true, fields: TABLE_TREE_34.span()), KindInfo(name: "enum", attachable: true, fields: TABLE_TREE_39.span()), KindInfo(name: "union", attachable: true, fields: TABLE_TREE_43.span()), KindInfo(name: "trait", attachable: true, fields: TABLE_TREE_47.span()), KindInfo(name: "impl", attachable: true, fields: TABLE_TREE_51.span()), KindInfo(name: "type_alias", attachable: true, fields: TABLE_TREE_54.span()), KindInfo(name: "assoc_type", attachable: true, fields: TABLE_TREE_57.span()), KindInfo(name: "const", attachable: true, fields: TABLE_TREE_60.span()), KindInfo(name: "static", attachable: true, fields: TABLE_TREE_63.span()), KindInfo(name: "use", attachable: true, fields: TABLE_TREE_66.span()), KindInfo(name: "extern_block", attachable: true, fields: TABLE_TREE_69.span()), KindInfo(name: "error", attachable: true, fields: TABLE_TREE_70.span()), KindInfo(name: "attr", attachable: false, fields: TABLE_TREE_71.span()), KindInfo(name: "attr_word", attachable: false, fields: TABLE_TREE_72.span()), KindInfo(name: "attr_str", attachable: false, fields: TABLE_TREE_73.span()), KindInfo(name: "attr_int", attachable: false, fields: TABLE_TREE_74.span()), KindInfo(name: "generic_type", attachable: false, fields: TABLE_TREE_76.span()), KindInfo(name: "generic_const", attachable: false, fields: TABLE_TREE_77.span()), KindInfo(name: "generic_effect", attachable: false, fields: TABLE_TREE_78.span()), KindInfo(name: "generic_item", attachable: false, fields: TABLE_TREE_80.span()), KindInfo(name: "bound", attachable: false, fields: TABLE_TREE_83.span()), KindInfo(name: "bound_sig", attachable: false, fields: TABLE_TREE_87.span()), KindInfo(name: "param_self", attachable: true, fields: TABLE_TREE_90.span()), KindInfo(name: "param", attachable: true, fields: TABLE_TREE_92.span()), KindInfo(name: "deps", attachable: false, fields: TABLE_TREE_93.span()), KindInfo(name: "effects", attachable: false, fields: TABLE_TREE_94.span()), KindInfo(name: "contract", attachable: false, fields: TABLE_TREE_96.span()), KindInfo(name: "field", attachable: true, fields: TABLE_TREE_99.span()), KindInfo(name: "variant", attachable: true, fields: TABLE_TREE_101.span()), KindInfo(name: "payload_positional", attachable: false, fields: TABLE_TREE_102.span()), KindInfo(name: "payload_named", attachable: false, fields: TABLE_TREE_104.span()), KindInfo(name: "payload_field", attachable: true, fields: TABLE_TREE_105.span()), KindInfo(name: "type_path", attachable: false, fields: TABLE_TREE_107.span()), KindInfo(name: "segment", attachable: false, fields: TABLE_TREE_108.span()), KindInfo(name: "type_ref", attachable: false, fields: TABLE_TREE_109.span()), KindInfo(name: "type_static", attachable: false, fields: TABLE_TREE_110.span()), KindInfo(name: "type_dyn", attachable: false, fields: TABLE_TREE_112.span()), KindInfo(name: "type_fn", attachable: false, fields: TABLE_TREE_115.span()), KindInfo(name: "type_extern_fn", attachable: false, fields: TABLE_TREE_117.span()), KindInfo(name: "type_tuple", attachable: false, fields: TABLE_TREE_118.span()), KindInfo(name: "type_array", attachable: false, fields: TABLE_TREE_119.span()), KindInfo(name: "type_never", attachable: false, fields: [].span()), KindInfo(name: "type_arg_int", attachable: false, fields: TABLE_TREE_120.span()), KindInfo(name: "type_arg_expr", attachable: false, fields: TABLE_TREE_121.span()), KindInfo(name: "len_int", attachable: false, fields: TABLE_TREE_122.span()), KindInfo(name: "len_path", attachable: false, fields: TABLE_TREE_123.span()), KindInfo(name: "len_expr", attachable: false, fields: TABLE_TREE_124.span()), KindInfo(name: "block", attachable: true, fields: TABLE_TREE_125.span()), KindInfo(name: "let", attachable: true, fields: TABLE_TREE_126.span()), KindInfo(name: "var", attachable: true, fields: TABLE_TREE_127.span()), KindInfo(name: "assign", attachable: true, fields: TABLE_TREE_129.span()), KindInfo(name: "expr_stmt", attachable: true, fields: TABLE_TREE_130.span()), KindInfo(name: "if", attachable: true, fields: TABLE_TREE_132.span()), KindInfo(name: "match", attachable: true, fields: TABLE_TREE_134.span()), KindInfo(name: "arm", attachable: true, fields: TABLE_TREE_135.span()), KindInfo(name: "for", attachable: true, fields: TABLE_TREE_137.span()), KindInfo(name: "while", attachable: true, fields: TABLE_TREE_139.span()), KindInfo(name: "loop", attachable: true, fields: TABLE_TREE_141.span()), KindInfo(name: "return", attachable: true, fields: TABLE_TREE_142.span()), KindInfo(name: "fail", attachable: true, fields: TABLE_TREE_143.span()), KindInfo(name: "break", attachable: true, fields: TABLE_TREE_144.span()), KindInfo(name: "continue", attachable: true, fields: TABLE_TREE_145.span()), KindInfo(name: "defer", attachable: true, fields: TABLE_TREE_147.span()), KindInfo(name: "unsafe_block", attachable: true, fields: TABLE_TREE_149.span()), KindInfo(name: "asm", attachable: true, fields: TABLE_TREE_151.span()), KindInfo(name: "asm_operand", attachable: false, fields: TABLE_TREE_152.span()), KindInfo(name: "lit_int", attachable: false, fields: TABLE_TREE_153.span()), KindInfo(name: "lit_float", attachable: false, fields: TABLE_TREE_154.span()), KindInfo(name: "lit_str", attachable: false, fields: TABLE_TREE_155.span()), KindInfo(name: "lit_bytes", attachable: false, fields: TABLE_TREE_156.span()), KindInfo(name: "lit_char", attachable: false, fields: TABLE_TREE_157.span()), KindInfo(name: "lit_bool", attachable: false, fields: TABLE_TREE_158.span()), KindInfo(name: "fstring", attachable: false, fields: TABLE_TREE_159.span()), KindInfo(name: "fstr_text", attachable: false, fields: TABLE_TREE_160.span()), KindInfo(name: "fstr_interp", attachable: false, fields: TABLE_TREE_161.span()), KindInfo(name: "name", attachable: false, fields: TABLE_TREE_162.span()), KindInfo(name: "dot", attachable: false, fields: TABLE_TREE_163.span()), KindInfo(name: "call", attachable: false, fields: TABLE_TREE_165.span()), KindInfo(name: "index", attachable: false, fields: TABLE_TREE_167.span()), KindInfo(name: "arg", attachable: true, fields: TABLE_TREE_168.span()), KindInfo(name: "unary", attachable: false, fields: TABLE_TREE_170.span()), KindInfo(name: "binary", attachable: false, fields: TABLE_TREE_172.span()), KindInfo(name: "cond", attachable: false, fields: TABLE_TREE_173.span()), KindInfo(name: "orelse", attachable: false, fields: TABLE_TREE_174.span()), KindInfo(name: "catch", attachable: false, fields: TABLE_TREE_175.span()), KindInfo(name: "ctl_fail", attachable: false, fields: TABLE_TREE_176.span()), KindInfo(name: "ctl_return", attachable: false, fields: TABLE_TREE_177.span()), KindInfo(name: "ctl_break", attachable: false, fields: TABLE_TREE_178.span()), KindInfo(name: "ctl_continue", attachable: false, fields: TABLE_TREE_179.span()), KindInfo(name: "closure", attachable: false, fields: TABLE_TREE_185.span()), KindInfo(name: "capture", attachable: false, fields: TABLE_TREE_187.span()), KindInfo(name: "array", attachable: false, fields: TABLE_TREE_188.span()), KindInfo(name: "array_repeat", attachable: false, fields: TABLE_TREE_189.span()), KindInfo(name: "tuple", attachable: false, fields: TABLE_TREE_190.span()), KindInfo(name: "todo", attachable: false, fields: TABLE_TREE_191.span()), KindInfo(name: "pat_wild", attachable: false, fields: [].span()), KindInfo(name: "pat_bind", attachable: false, fields: TABLE_TREE_192.span()), KindInfo(name: "pat_path", attachable: false, fields: TABLE_TREE_193.span()), KindInfo(name: "pat_ctor", attachable: false, fields: TABLE_TREE_194.span()), KindInfo(name: "pat_lit", attachable: false, fields: TABLE_TREE_195.span()), KindInfo(name: "pat_range", attachable: false, fields: TABLE_TREE_196.span()), KindInfo(name: "pat_or", attachable: false, fields: TABLE_TREE_197.span()), KindInfo(name: "pat_tuple", attachable: false, fields: TABLE_TREE_198.span()), KindInfo(name: "pat_rest", attachable: false, fields: [].span()), KindInfo(name: "pat_field", attachable: false, fields: TABLE_TREE_199.span()), KindInfo(name: "param_more", attachable: true, fields: [].span()), KindInfo(name: "lit_cstr", attachable: false, fields: TABLE_TREE_200.span()), KindInfo(name: "is", attachable: false, fields: TABLE_TREE_201.span())];
+
+pub const LANGUAGE_VERSION: static str = "0.1";
+
+pub const MAX_DEPTH: usize = 256;
+
+@derive(PartialEq, Eq, Clone)
+pub struct DecodeError {
+    pub offset: usize,
+    pub message: String,
+}
+
+@derive(PartialEq, Eq, Clone, Copy)
+pub enum FieldType {
+    ident,
+    lexeme,
+    flag,
+    word(static Span[static str]),
+    node(static Span[Kind]),
+}
+
+pub struct FieldInfo {
+    pub name: static str,
+    pub ty: FieldType,
+    pub list: bool,
+    pub optional: bool,
+}
+
+pub struct KindInfo {
+    pub name: static str,
+    pub attachable: bool,
+    pub fields: static Span[FieldInfo],
+}
+
+@derive(PartialEq, Eq, Clone, Copy, Default)
+pub struct TreeSpan {
+    pub start: u32,
+    pub end: u32,
+}
+
+@derive(PartialEq, Eq, Clone, Default)
+pub struct Trivia {
+    pub leading: Vec[String],
+    pub trailing: Option[String],
+    pub end: Vec[String],
+    pub blank_before: bool,
+}
+
+@derive(PartialEq, Eq, Clone)
+pub enum Value {
+    absent,
+    node(Box[Node]),
+    list(Vec[Node]),
+    text(String),
+    texts(Vec[String]),
+    flag(bool),
+    word(u8),
+}
+
+@derive(Clone)
+pub struct Node {
+    pub kind: Kind,
+    pub fields: Vec[Value],
+    pub trivia: Trivia,
+    pub span: TreeSpan,
+}
+
+
+
+pub fn take_children(n: &mut Node, out: &mut Vec[Node]) effects [alloc, trap] {
+for v in &mut n.fields {
+match core.mem.replace(v, Value.absent) {
+Value.node(b) => {
+out.push(b.into_inner());
+}
+Value.list(items) => {
+out.extend(items);
+}
+_ => {
+
+}
+}
+}
+}
+
+impl PartialEq for Node {
+fn eq(&self, other: &Node) -> bool {
+return ((self.kind == other.kind) and (self.fields.span() == other.fields.span())) and (self.trivia == other.trivia);
+}
+
+}
+
+impl Eq for Node {
+}
+
+
+
+
+
+pub const JSON_FORMAT_VERSION: u32 = 1;
+
+pub const HEAD: static str = "{\"format\":\"op-json\",\"version\":1,\"language\":";
+
+pub fn json_encode(root: &Node) effects [alloc, trap] -> Result[String, String] {
+(root.validate().get() catch e => return Result.err(e));
+var out: String = String.from(HEAD);
+json_string(&mut out, LANGUAGE_VERSION);
+out.push_str(",\"root\":");
+json_node(&mut out, root);
+out.push('}');
+return Result.ok(out);
+}
+
+pub fn encode_node(n: &Node) effects [alloc, trap] -> Result[String, String] {
+(n.validate().get() catch e => return Result.err(e));
+var out: String = String.new();
+json_node(&mut out, n);
+return Result.ok(out);
+}
+
+pub fn json_node(out: &mut String, n: &Node) effects [alloc, trap] {
+out.push_str("{\"kind\":");
+json_string(out, n.kind.name());
+let info = n.kind.info();
+for (fi, v) in info.fields.iter().zip(n.fields.iter()) {
+if v is Value.absent {
+continue;
+}
+out.push(',');
+json_string(out, fi.name);
+out.push(':');
+match v {
+Value.node(c) => {
+json_node(out, &**c);
+}
+Value.list(items) => {
+out.push('[');
+for (i, c2) in items.iter().enumerate() {
+if i > 0 {
+out.push(',');
+}
+json_node(out, c2);
+}
+out.push(']');
+}
+Value.text(s) => {
+json_string(out, s.as_str());
+}
+Value.texts(items2) => {
+json_strings(out, items2.span());
+}
+Value.flag(b) => {
+out.push_str((*b) ? "true" : "false");
+}
+Value.word(i2) => {
+match fi.ty {
+FieldType.word(words) => {
+json_string(out, words[usize.from(*i2)]);
+}
+_ => {
+trap("internal error: entered unreachable code: {}");
+}
+}
+}
+Value.absent => {
+trap("internal error: entered unreachable code");
+}
+}
+}
+if info.attachable {
+let t = &n.trivia;
+if not t.leading.is_empty() {
+out.push_str(",\"leading\":");
+json_strings(out, t.leading.span());
+}
+match &t.trailing {
+Option.some(c3) => {
+out.push_str(",\"trailing\":");
+json_string(out, c3.as_str());
+}
+_ => {
+}
+}
+if not t.end.is_empty() {
+out.push_str(",\"end\":");
+json_strings(out, t.end.span());
+}
+if t.blank_before {
+out.push_str(",\"blank_before\":true");
+}
+}
+out.push('}');
+}
+
+pub fn json_strings(out: &mut String, items: Span[String]) effects [alloc, trap] {
+out.push('[');
+for (i, s) in items.iter().enumerate() {
+if i > 0 {
+out.push(',');
+}
+json_string(out, s.as_str());
+}
+out.push(']');
+}
+
+pub fn json_string(out: &mut String, s: str) effects [alloc, trap] {
+out.push('"');
+for c in s.chars() {
+match c {
+'"' => {
+out.push_str("\\\"");
+}
+'\\' => {
+out.push_str("\\\\");
+}
+'\n' => {
+out.push_str("\\n");
+}
+'\r' => {
+out.push_str("\\r");
+}
+'\t' => {
+out.push_str("\\t");
+}
+c2 if (u32.from(c2) < 0x20) => {
+out.push_str(String.format(f"\\u{u32.from(c2):04x}").as_str());
+}
+c3 => {
+out.push(c3);
+}
+}
+}
+out.push('"');
+}
+
+pub fn json_decode(text2: str) effects [alloc, trap] -> Result[Node, DecodeError] {
+var r: JsonReader = JsonReader(b: text2.as_bytes(), i: 0);
+(r.lit(HEAD).get() catch e => return Result.err(e));
+let at2: usize = r.i;
+if (r.string().get() catch e2 => return Result.err(e2)).as_str() != LANGUAGE_VERSION {
+return Result.err(DecodeError(offset: at2, message: String.format(f"the language version is not {LANGUAGE_VERSION}")));
+}
+(r.lit(",\"root\":").get() catch e3 => return Result.err(e3));
+let root: Box[Node] = (r.node(1).get() catch e4 => return Result.err(e4));
+(r.lit("}").get() catch e5 => return Result.err(e5));
+if r.i != r.b.len() {
+return Result.err(r.err(String.from("text after the end of the document")));
+}
+return Result.ok(root.into_inner());
+}
+
+pub fn decode_node(text2: str) effects [alloc, trap] -> Result[Node, DecodeError] {
+var r: JsonReader = JsonReader(b: text2.as_bytes(), i: 0);
+let n: Box[Node] = (r.node(1).get() catch e => return Result.err(e));
+if r.i != r.b.len() {
+return Result.err(r.err(String.from("text after the end of the node")));
+}
+return Result.ok(n.into_inner());
+}
+
+pub fn misplaced(at2: usize, fi: &FieldInfo, c: &Node) effects [alloc, trap] -> DecodeError {
+return DecodeError(offset: at2, message: String.format(f"field `{fi.name}` cannot hold a `{c.kind.name()}`"));
+}
+
+pub ref struct JsonReader {
+    pub b: Span[u8],
+    pub i: usize,
+}
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Clone)
+pub struct Step {
+    pub field: String,
+    pub index: Option[usize],
+}
+
+@derive(PartialEq, Eq, Clone, Default)
+pub struct NodePath {
+    pub n0: Vec[Step],
+}
+
+pub type At = (usize, Option[usize]);
+
+@derive(PartialEq, Eq, Clone)
+pub struct Place {
+    pub parent: Vec[At],
+    pub parent_kind: Kind,
+    pub field: usize,
+    pub index: Option[usize],
+    pub present: bool,
+}
+
+pub fn child(n: &Node, p1: At) effects [alloc, trap] -> Option[&Node] in n {
+let (field, index) = p1;
+return match (&n.fields[field], index) {
+(Value.node(c), Option.none) => Option.some(&**c),
+(Value.list(items), Option.some(i)) => items.get(i),
+_ => Option.none,
+};
+}
+
+pub fn child_mut(n: &mut Node, p1: At) effects [alloc, trap] -> Option[&mut Node] in n {
+let (field, index) = p1;
+return match (&mut n.fields[field], index) {
+(Value.node(c), Option.none) => Option.some(&mut **c),
+(Value.list(items), Option.some(i)) => items.get_mut(i),
+_ => Option.none,
+};
+}
+
+pub fn path_walk[F1: FnMut(&NodePath, &Node) effects [alloc, trap]](root: &Node, visit: &mut F1) effects [alloc, trap] {
+go(root, &mut NodePath.default(), visit);
+}
+
+pub fn go[F2: FnMut(&NodePath, &Node) effects [alloc, trap]](n: &Node, path: &mut NodePath, visit: &mut F2) effects [alloc, trap] {
+visit(&*path, n);
+label loop_ for (fi, v) in n.kind.info().fields.iter().zip(n.fields.iter()) {
+var value: (Span[Node], bool);
+match v {
+Value.node(c) => {
+value = (support.span_of(&*(*c)), false);
+}
+Value.list(items) => {
+value = (items.span(), true);
+}
+_ => {
+continue loop_;
+}
+}
+let (nodes, list2) = value;
+for (i, c2) in nodes.iter().enumerate() {
+path.push(fi.name, list2 ? Option.some(i) : Option.none);
+go(c2, path, visit);
+let _ = path.n0.pop();
+}
+}
+}
+
+pub const FILE_ITEMS: usize = 0;
+
+pub const FN_ATTRS: usize = 0;
+
+pub const FN_VIS: usize = 1;
+
+pub const FN_UNSAFE: usize = 2;
+
+pub const FN_ABI: usize = 3;
+
+pub const FN_NAME: usize = 4;
+
+pub const FN_GENERICS: usize = 5;
+
+pub const FN_PARAMS: usize = 6;
+
+pub const FN_FAILS: usize = 7;
+
+pub const FN_EFFECTS: usize = 8;
+
+pub const FN_RET: usize = 9;
+
+pub const FN_RET_DEPS: usize = 10;
+
+pub const FN_SAFETY: usize = 11;
+
+pub const FN_CONTRACTS: usize = 12;
+
+pub const FN_BODY: usize = 13;
+
+pub const STRUCT_ATTRS: usize = 0;
+
+pub const STRUCT_VIS: usize = 1;
+
+pub const STRUCT_MODIFIER: usize = 2;
+
+pub const STRUCT_NAME: usize = 3;
+
+pub const STRUCT_GENERICS: usize = 4;
+
+pub const STRUCT_FIELDS: usize = 5;
+
+pub const ENUM_ATTRS: usize = 0;
+
+pub const ENUM_VIS: usize = 1;
+
+pub const ENUM_MODIFIER: usize = 2;
+
+pub const ENUM_NAME: usize = 3;
+
+pub const ENUM_GENERICS: usize = 4;
+
+pub const ENUM_VARIANTS: usize = 5;
+
+pub const UNION_ATTRS: usize = 0;
+
+pub const UNION_VIS: usize = 1;
+
+pub const UNION_NAME: usize = 2;
+
+pub const UNION_GENERICS: usize = 3;
+
+pub const UNION_FIELDS: usize = 4;
+
+pub const TRAIT_ATTRS: usize = 0;
+
+pub const TRAIT_VIS: usize = 1;
+
+pub const TRAIT_UNSAFE: usize = 2;
+
+pub const TRAIT_NAME: usize = 3;
+
+pub const TRAIT_GENERICS: usize = 4;
+
+pub const TRAIT_SUPERTRAITS: usize = 5;
+
+pub const TRAIT_SAFETY: usize = 6;
+
+pub const TRAIT_MEMBERS: usize = 7;
+
+pub const IMPL_ATTRS: usize = 0;
+
+pub const IMPL_VIS: usize = 1;
+
+pub const IMPL_UNSAFE_REASON: usize = 2;
+
+pub const IMPL_GENERICS: usize = 3;
+
+pub const IMPL_TRAIT: usize = 4;
+
+pub const IMPL_TARGET: usize = 5;
+
+pub const IMPL_MEMBERS: usize = 6;
+
+pub const TYPE_ALIAS_ATTRS: usize = 0;
+
+pub const TYPE_ALIAS_VIS: usize = 1;
+
+pub const TYPE_ALIAS_NAME: usize = 2;
+
+pub const TYPE_ALIAS_GENERICS: usize = 3;
+
+pub const TYPE_ALIAS_VALUE: usize = 4;
+
+pub const ASSOC_TYPE_ATTRS: usize = 0;
+
+pub const ASSOC_TYPE_REF: usize = 1;
+
+pub const ASSOC_TYPE_LINEAR: usize = 2;
+
+pub const ASSOC_TYPE_NAME: usize = 3;
+
+pub const ASSOC_TYPE_BOUNDS: usize = 4;
+
+pub const CONST_ATTRS: usize = 0;
+
+pub const CONST_VIS: usize = 1;
+
+pub const CONST_NAME: usize = 2;
+
+pub const CONST_TYPE: usize = 3;
+
+pub const CONST_VALUE: usize = 4;
+
+pub const STATIC_ATTRS: usize = 0;
+
+pub const STATIC_VIS: usize = 1;
+
+pub const STATIC_MUTABLE: usize = 2;
+
+pub const STATIC_NAME: usize = 3;
+
+pub const STATIC_TYPE: usize = 4;
+
+pub const STATIC_VALUE: usize = 5;
+
+pub const USE_ATTRS: usize = 0;
+
+pub const USE_VIS: usize = 1;
+
+pub const USE_PATH: usize = 2;
+
+pub const USE_ALIAS: usize = 3;
+
+pub const EXTERN_BLOCK_ATTRS: usize = 0;
+
+pub const EXTERN_BLOCK_VIS: usize = 1;
+
+pub const EXTERN_BLOCK_ABI: usize = 2;
+
+pub const EXTERN_BLOCK_MEMBERS: usize = 3;
+
+pub const ERROR_RAW: usize = 0;
+
+pub const ATTR_NAME: usize = 0;
+
+pub const ATTR_ARGS: usize = 1;
+
+pub const ATTR_WORD_NAME: usize = 0;
+
+pub const ATTR_WORD_ARGS: usize = 1;
+
+pub const ATTR_STR_VALUE: usize = 0;
+
+pub const ATTR_INT_VALUE: usize = 0;
+
+pub const GENERIC_TYPE_REF: usize = 0;
+
+pub const GENERIC_TYPE_LINEAR: usize = 1;
+
+pub const GENERIC_TYPE_NAME: usize = 2;
+
+pub const GENERIC_TYPE_BOUNDS: usize = 3;
+
+pub const GENERIC_TYPE_DEFAULT: usize = 4;
+
+pub const GENERIC_CONST_NAME: usize = 0;
+
+pub const GENERIC_CONST_TYPE: usize = 1;
+
+pub const GENERIC_EFFECT_NAME: usize = 0;
+
+pub const GENERIC_ITEM_BASE: usize = 0;
+
+pub const GENERIC_ITEM_NAME: usize = 1;
+
+pub const GENERIC_ITEM_BOUNDS: usize = 2;
+
+pub const GENERIC_ITEM_VALUE: usize = 3;
+
+pub const BOUND_PATH: usize = 0;
+
+pub const BOUND_SIG: usize = 1;
+
+pub const BOUND_SIG_PARAMS: usize = 0;
+
+pub const BOUND_SIG_FAILS: usize = 1;
+
+pub const BOUND_SIG_EFFECTS: usize = 2;
+
+pub const BOUND_SIG_RET: usize = 3;
+
+pub const PARAM_SELF_MODE: usize = 0;
+
+pub const PARAM_SELF_DEPS: usize = 1;
+
+pub const PARAM_NAME: usize = 0;
+
+pub const PARAM_TYPE: usize = 1;
+
+pub const PARAM_DEPS: usize = 2;
+
+pub const DEPS_NAMES: usize = 0;
+
+pub const DEPS_THROUGH: usize = 1;
+
+pub const EFFECTS_NAMES: usize = 0;
+
+pub const CONTRACT_CLAUSE: usize = 0;
+
+pub const CONTRACT_EXPR: usize = 1;
+
+pub const FIELD_ATTRS: usize = 0;
+
+pub const FIELD_VIS: usize = 1;
+
+pub const FIELD_NAME: usize = 2;
+
+pub const FIELD_TYPE: usize = 3;
+
+pub const VARIANT_ATTRS: usize = 0;
+
+pub const VARIANT_NAME: usize = 1;
+
+pub const VARIANT_PAYLOAD: usize = 2;
+
+pub const PAYLOAD_POSITIONAL_TYPES: usize = 0;
+
+pub const PAYLOAD_NAMED_FIELDS: usize = 0;
+
+pub const PAYLOAD_FIELD_NAME: usize = 0;
+
+pub const PAYLOAD_FIELD_TYPE: usize = 1;
+
+pub const TYPE_PATH_SEGMENTS: usize = 0;
+
+pub const SEGMENT_NAME: usize = 0;
+
+pub const SEGMENT_ARGS: usize = 1;
+
+pub const TYPE_REF_MUT: usize = 0;
+
+pub const TYPE_REF_INNER: usize = 1;
+
+pub const TYPE_STATIC_INNER: usize = 0;
+
+pub const TYPE_DYN_BOUNDS: usize = 0;
+
+pub const TYPE_FN_PARAMS: usize = 0;
+
+pub const TYPE_FN_FAILS: usize = 1;
+
+pub const TYPE_FN_EFFECTS: usize = 2;
+
+pub const TYPE_FN_RET: usize = 3;
+
+pub const TYPE_EXTERN_FN_ABI: usize = 0;
+
+pub const TYPE_EXTERN_FN_PARAMS: usize = 1;
+
+pub const TYPE_EXTERN_FN_EFFECTS: usize = 2;
+
+pub const TYPE_EXTERN_FN_RET: usize = 3;
+
+pub const TYPE_TUPLE_ELEMS: usize = 0;
+
+pub const TYPE_ARRAY_ELEM: usize = 0;
+
+pub const TYPE_ARRAY_LEN: usize = 1;
+
+pub const TYPE_ARG_INT_VALUE: usize = 0;
+
+pub const TYPE_ARG_EXPR_EXPR: usize = 0;
+
+pub const LEN_INT_VALUE: usize = 0;
+
+pub const LEN_PATH_PATH: usize = 0;
+
+pub const LEN_EXPR_EXPR: usize = 0;
+
+pub const BLOCK_STMTS: usize = 0;
+
+pub const LET_PATTERN: usize = 0;
+
+pub const LET_TYPE: usize = 1;
+
+pub const LET_INIT: usize = 2;
+
+pub const VAR_NAME: usize = 0;
+
+pub const VAR_TYPE: usize = 1;
+
+pub const VAR_INIT: usize = 2;
+
+pub const ASSIGN_OP: usize = 0;
+
+pub const ASSIGN_PLACE: usize = 1;
+
+pub const ASSIGN_VALUE: usize = 2;
+
+pub const EXPR_STMT_EXPR: usize = 0;
+
+pub const IF_COND: usize = 0;
+
+pub const IF_THEN: usize = 1;
+
+pub const IF_ELSE: usize = 2;
+
+pub const MATCH_SCRUTINEE: usize = 0;
+
+pub const MATCH_ARMS: usize = 1;
+
+pub const ARM_PATTERN: usize = 0;
+
+pub const ARM_GUARD: usize = 1;
+
+pub const ARM_BODY: usize = 2;
+
+pub const FOR_LABEL: usize = 0;
+
+pub const FOR_PATTERN: usize = 1;
+
+pub const FOR_ITER: usize = 2;
+
+pub const FOR_BODY: usize = 3;
+
+pub const WHILE_LABEL: usize = 0;
+
+pub const WHILE_COND: usize = 1;
+
+pub const WHILE_BODY: usize = 2;
+
+pub const LOOP_LABEL: usize = 0;
+
+pub const LOOP_BODY: usize = 1;
+
+pub const RETURN_VALUE: usize = 0;
+
+pub const FAIL_VALUE: usize = 0;
+
+pub const BREAK_LABEL: usize = 0;
+
+pub const CONTINUE_LABEL: usize = 0;
+
+pub const DEFER_BODY: usize = 0;
+
+pub const UNSAFE_BLOCK_REASON: usize = 0;
+
+pub const UNSAFE_BLOCK_BODY: usize = 1;
+
+pub const ASM_LINES: usize = 0;
+
+pub const ASM_OPERANDS: usize = 1;
+
+pub const ASM_OPERAND_CLASS: usize = 0;
+
+pub const ASM_OPERAND_WORDS: usize = 1;
+
+pub const ASM_OPERAND_VALUE: usize = 2;
+
+pub const LIT_INT_VALUE: usize = 0;
+
+pub const LIT_FLOAT_VALUE: usize = 0;
+
+pub const LIT_STR_VALUE: usize = 0;
+
+pub const LIT_BYTES_VALUE: usize = 0;
+
+pub const LIT_CHAR_VALUE: usize = 0;
+
+pub const LIT_BOOL_VALUE: usize = 0;
+
+pub const FSTRING_PARTS: usize = 0;
+
+pub const FSTR_TEXT_VALUE: usize = 0;
+
+pub const FSTR_INTERP_EXPR: usize = 0;
+
+pub const FSTR_INTERP_SPEC: usize = 1;
+
+pub const NAME_NAME: usize = 0;
+
+pub const DOT_BASE: usize = 0;
+
+pub const DOT_MEMBER: usize = 1;
+
+pub const CALL_CALLEE: usize = 0;
+
+pub const CALL_ARGS: usize = 1;
+
+pub const INDEX_BASE: usize = 0;
+
+pub const INDEX_ARGS: usize = 1;
+
+pub const ARG_NAME: usize = 0;
+
+pub const ARG_VALUE: usize = 1;
+
+pub const UNARY_OP: usize = 0;
+
+pub const UNARY_OPERAND: usize = 1;
+
+pub const BINARY_OP: usize = 0;
+
+pub const BINARY_LHS: usize = 1;
+
+pub const BINARY_RHS: usize = 2;
+
+pub const COND_TEST: usize = 0;
+
+pub const COND_THEN: usize = 1;
+
+pub const COND_ELSE: usize = 2;
+
+pub const ORELSE_VALUE: usize = 0;
+
+pub const ORELSE_RHS: usize = 1;
+
+pub const CATCH_VALUE: usize = 0;
+
+pub const CATCH_BINDER: usize = 1;
+
+pub const CATCH_HANDLER: usize = 2;
+
+pub const CTL_FAIL_VALUE: usize = 0;
+
+pub const CTL_RETURN_VALUE: usize = 0;
+
+pub const CTL_BREAK_LABEL: usize = 0;
+
+pub const CTL_CONTINUE_LABEL: usize = 0;
+
+pub const CLOSURE_CAPTURES: usize = 0;
+
+pub const CLOSURE_PARAMS: usize = 1;
+
+pub const CLOSURE_FAILS: usize = 2;
+
+pub const CLOSURE_EFFECTS: usize = 3;
+
+pub const CLOSURE_RET: usize = 4;
+
+pub const CLOSURE_RET_DEPS: usize = 5;
+
+pub const CLOSURE_BODY: usize = 6;
+
+pub const CAPTURE_MODE: usize = 0;
+
+pub const CAPTURE_NAME: usize = 1;
+
+pub const ARRAY_ELEMS: usize = 0;
+
+pub const ARRAY_REPEAT_VALUE: usize = 0;
+
+pub const ARRAY_REPEAT_LEN: usize = 1;
+
+pub const TUPLE_ELEMS: usize = 0;
+
+pub const TODO_NOTE: usize = 0;
+
+pub const PAT_BIND_NAME: usize = 0;
+
+pub const PAT_PATH_PATH: usize = 0;
+
+pub const PAT_CTOR_PATH: usize = 0;
+
+pub const PAT_CTOR_SUBS: usize = 1;
+
+pub const PAT_LIT_VALUE: usize = 0;
+
+pub const PAT_RANGE_LO: usize = 0;
+
+pub const PAT_RANGE_INCLUSIVE: usize = 1;
+
+pub const PAT_RANGE_HI: usize = 2;
+
+pub const PAT_OR_ALTS: usize = 0;
+
+pub const PAT_TUPLE_ELEMS: usize = 0;
+
+pub const PAT_FIELD_NAME: usize = 0;
+
+pub const PAT_FIELD_VALUE: usize = 1;
+
+pub const LIT_CSTR_VALUE: usize = 0;
+
+pub const IS_VALUE: usize = 0;
+
+pub const IS_PATTERN: usize = 1;
+
+impl Kind {
+pub fn shown(self) -> static str {
+return match self {
+Kind.file => "File",
+Kind.fn_ => "Fn",
+Kind.struct_ => "Struct",
+Kind.enum_ => "Enum",
+Kind.union_ => "Union",
+Kind.trait_ => "Trait",
+Kind.impl_ => "Impl",
+Kind.type_alias => "TypeAlias",
+Kind.assoc_type => "AssocType",
+Kind.const_ => "Const",
+Kind.static_ => "Static",
+Kind.use_ => "Use",
+Kind.extern_block => "ExternBlock",
+Kind.error => "Error",
+Kind.attr => "Attr",
+Kind.attr_word => "AttrWord",
+Kind.attr_str => "AttrStr",
+Kind.attr_int => "AttrInt",
+Kind.generic_type => "GenericType",
+Kind.generic_const => "GenericConst",
+Kind.generic_effect => "GenericEffect",
+Kind.generic_item => "GenericItem",
+Kind.bound => "Bound",
+Kind.bound_sig => "BoundSig",
+Kind.param_self => "ParamSelf",
+Kind.param => "Param",
+Kind.deps => "Deps",
+Kind.effects_ => "Effects",
+Kind.contract => "Contract",
+Kind.field => "Field",
+Kind.variant => "Variant",
+Kind.payload_positional => "PayloadPositional",
+Kind.payload_named => "PayloadNamed",
+Kind.payload_field => "PayloadField",
+Kind.type_path => "TypePath",
+Kind.segment => "Segment",
+Kind.type_ref => "TypeRef",
+Kind.type_static => "TypeStatic",
+Kind.type_dyn => "TypeDyn",
+Kind.type_fn => "TypeFn",
+Kind.type_extern_fn => "TypeExternFn",
+Kind.type_tuple => "TypeTuple",
+Kind.type_array => "TypeArray",
+Kind.type_never => "TypeNever",
+Kind.type_arg_int => "TypeArgInt",
+Kind.type_arg_expr => "TypeArgExpr",
+Kind.len_int => "LenInt",
+Kind.len_path => "LenPath",
+Kind.len_expr => "LenExpr",
+Kind.block => "Block",
+Kind.let_ => "Let",
+Kind.var_ => "Var",
+Kind.assign => "Assign",
+Kind.expr_stmt => "ExprStmt",
+Kind.if_ => "If",
+Kind.match_ => "Match",
+Kind.arm => "Arm",
+Kind.for_ => "For",
+Kind.while_ => "While",
+Kind.loop_ => "Loop",
+Kind.return_ => "Return",
+Kind.fail_ => "Fail",
+Kind.break_ => "Break",
+Kind.continue_ => "Continue",
+Kind.defer_ => "Defer",
+Kind.unsafe_block => "UnsafeBlock",
+Kind.asm_ => "Asm",
+Kind.asm_operand => "AsmOperand",
+Kind.lit_int => "LitInt",
+Kind.lit_float => "LitFloat",
+Kind.lit_str => "LitStr",
+Kind.lit_bytes => "LitBytes",
+Kind.lit_char => "LitChar",
+Kind.lit_bool => "LitBool",
+Kind.fstring => "Fstring",
+Kind.fstr_text => "FstrText",
+Kind.fstr_interp => "FstrInterp",
+Kind.name => "Name",
+Kind.dot => "Dot",
+Kind.call => "Call",
+Kind.index => "Index",
+Kind.arg => "Arg",
+Kind.unary => "Unary",
+Kind.binary => "Binary",
+Kind.cond => "Cond",
+Kind.orelse_ => "Orelse",
+Kind.catch_ => "Catch",
+Kind.ctl_fail => "CtlFail",
+Kind.ctl_return => "CtlReturn",
+Kind.ctl_break => "CtlBreak",
+Kind.ctl_continue => "CtlContinue",
+Kind.closure => "Closure",
+Kind.capture => "Capture",
+Kind.array => "Array",
+Kind.array_repeat => "ArrayRepeat",
+Kind.tuple => "Tuple",
+Kind.todo_ => "Todo",
+Kind.pat_wild => "PatWild",
+Kind.pat_bind => "PatBind",
+Kind.pat_path => "PatPath",
+Kind.pat_ctor => "PatCtor",
+Kind.pat_lit => "PatLit",
+Kind.pat_range => "PatRange",
+Kind.pat_or => "PatOr",
+Kind.pat_tuple => "PatTuple",
+Kind.pat_rest => "PatRest",
+Kind.pat_field => "PatField",
+Kind.param_more => "ParamMore",
+Kind.lit_cstr => "LitCstr",
+Kind.is_ => "Is",
+};
+}
+
+pub fn info(self) effects [alloc, trap] -> static &KindInfo {
+return &KIND_INFO[usize.truncate(support.number_of(&self) + 1) - 1];
+}
+
+pub fn name(self) effects [alloc, trap] -> static str {
+return self.info().name;
+}
+
+pub fn number(self) effects [alloc, trap] -> u16 {
+return u16.truncate(support.number_of(&self) + 1);
+}
+
+pub fn from_number(n: u16) effects [alloc, trap] -> Option[Kind] {
+return ALL_KINDS.get((usize.from(n).checked_sub(1) orelse return Option.none)).copied();
+}
+
+pub fn from_name(name2: str) effects [alloc, trap] -> Option[Kind] {
+return ALL_KINDS.iter().copied().find(fn [name2] (k2: &Kind) -> bool {
+return k2.name() == name2;
+});
+}
+
+}
+
+impl DecodeError {
+pub fn show_in(&self, f: &mut String) effects [alloc, trap] {
+f.write(f"byte {self.offset}: {self.message}");
+}
+
+pub fn shown(&self) effects [alloc, trap] -> String {
+var out: String = String.new();
+self.show_in(&mut out);
+return out;
+}
+
+}
+
+impl Trivia {
+pub fn is_empty(&self) effects [alloc, trap] -> bool {
+return ((self.leading.is_empty() and self.trailing.is_none()) and self.end.is_empty()) and (not self.blank_before);
+}
+
+}
+
+impl Node {
+pub fn new(kind2: Kind) effects [alloc, trap] -> Node {
+let fields: Vec[Value] = kind2.info().fields.iter().map(fn (f: &FieldInfo) -> Value {
+return match (f.optional, f.list, f.ty) {
+(true, _, _) => Value.absent,
+(false, true, FieldType.ident | FieldType.lexeme) => Value.texts(Vec[String].new()),
+(false, true, _) => Value.list(Vec[Node].new()),
+(false, false, FieldType.ident | FieldType.lexeme) => Value.text(String.new()),
+(false, false, FieldType.flag) => Value.flag(false),
+(false, false, FieldType.word(_)) => Value.word(0),
+(false, false, FieldType.node(_)) => Value.absent,
+};
+}).collect[Vec[Value]]();
+return Node(kind: kind2, fields: fields, trivia: Trivia.default(), span: TreeSpan.default());
+}
+
+pub fn get(&self, field: usize) effects [alloc, trap] -> &Value in self {
+return &self.fields[field];
+}
+
+pub fn set(&mut self, field: usize, value: Value) effects [alloc, trap] {
+self.fields[field] = value;
+}
+
+pub fn text(&self, field: usize) effects [alloc, trap] -> Option[str] in self {
+return match &self.fields[field] {
+Value.text(s) => Option.some(s.as_str()),
+_ => Option.none,
+};
+}
+
+pub fn text_if(&self, kind2: Kind, field: usize) effects [alloc, trap] -> Option[str] in self {
+return (self.kind == kind2) ? self.text(field) : Option.none;
+}
+
+pub fn node(&self, field: usize) effects [alloc, trap] -> Option[&Node] in self {
+return match &self.fields[field] {
+Value.node(n) => Option.some(&**n),
+_ => Option.none,
+};
+}
+
+pub fn list(&self, field: usize) effects [alloc, trap] -> Span[Node] in self {
+return match &self.fields[field] {
+Value.list(v) => v.span(),
+_ => [].span(),
+};
+}
+
+pub fn params(&self, field: usize) effects [alloc, trap] -> IntoIter[&Node] in self {
+return self.list(field).iter().filter(fn (p: & &Node) -> bool {
+return p.kind != Kind.param_more;
+}).collect[Vec[&Node]]().into_iter();
+}
+
+pub fn texts(&self, field: usize) effects [alloc, trap] -> Span[String] in self {
+return match &self.fields[field] {
+Value.texts(v) => v.span(),
+_ => [].span(),
+};
+}
+
+pub fn flag(&self, field: usize) effects [alloc, trap] -> bool {
+return self.fields[field] is Value.flag(true);
+}
+
+pub fn word(&self, field: usize) effects [alloc, trap] -> Option[static str] {
+return match (&self.fields[field], self.kind.info().fields[field].ty) {
+(Value.word(i), FieldType.word(words)) => words.get(usize.from(*i)).copied(),
+_ => Option.none,
+};
+}
+
+pub fn children(&self) effects [alloc, trap] -> IntoIter[&Node] in self {
+var list2: Vec[&Node] = Vec.new();
+for x in self.fields.iter() {
+let value: Items[Node] = match x {
+Value.node(n) => support.span_of(&*(*n)).iter(),
+Value.list(items) => items.iter(),
+_ => support.no_items[Node](),
+};
+for x2 in value {
+list2.push(x2);
+}
+}
+return list2.into_iter();
+}
+
+pub fn depth(&self) effects [alloc, trap] -> usize {
+var deepest: usize = 0;
+var stack = Vec[(&Node, usize)].from([(self, 1_usize)]);
+loop {
+match stack.pop() {
+Option.some((n, d)) => {
+deepest = deepest.max(d);
+var list2: Vec[(&Node, usize)] = Vec.new();
+for x in n.children() {
+list2.push((x, d + 1_usize));
+}
+stack.extend(list2.into_iter());
+}
+_ => {
+break;
+}
+}
+}
+return deepest;
+}
+
+/// Whether two trees differ. Where they do is only said by the compiler in Rust, for its tests.
+pub fn difference(&self, other: &Node) effects [alloc, trap] -> Option[String] {
+return self == other ? Option.none : Option.some(String.from("something"));
+}
+
+pub fn has_errors(&self) effects [alloc, trap] -> bool {
+var stack = Vec[&Node].from([self]);
+loop {
+match stack.pop() {
+Option.some(n) => {
+if n.kind == Kind.error {
+return true;
+}
+stack.extend(n.children());
+}
+_ => {
+break;
+}
+}
+}
+return false;
+}
+
+pub fn validate(&self) effects [alloc, trap] -> Result[(), String] {
+let depth: usize = self.depth();
+if depth > MAX_DEPTH {
+return Result.err(String.format(f"the tree is {depth} nodes deep, more than the {MAX_DEPTH} allowed (REP-20)"));
+}
+return self.validate_at(&mut Vec[String].new());
+}
+
+pub fn validate_at(&self, path: &mut Vec[String]) effects [alloc, trap] -> Result[(), String] {
+let info = self.kind.info();
+let here2 = fn (path2: &Vec[String]) -> String {
+return path2.is_empty() ? String.from("(root)") : path2.join("/");
+};
+if (not info.attachable) and (not self.trivia.is_empty()) {
+return Result.err(String.format(f"{here2(&*path)}: {info.name} cannot carry comments or a blank line (REP-3)"));
+}
+if self.fields.len() != info.fields.len() {
+return Result.err(String.format(f"{here2(&*path)}: {info.name} has {self.fields.len()} fields, expected {info.fields.len()}"));
+}
+for (f, v) in info.fields.iter().zip(self.fields.iter()) {
+let check_one = fn [&here2, f, info] (n: &Node, allowed2: Span[Kind], path3: &mut Vec[String]) -> Result[(), String] {
+if not allowed2.contains(&n.kind) {
+return Result.err(String.format(f"{here2(&*path3)}: field {f.name} of {info.name} holds {n.kind.name()}, which its type does not allow"));
+}
+return n.validate_at(path3);
+};
+match (v, f.ty, f.list) {
+(Value.absent, _, _) if f.optional => {
+
+}
+(Value.absent, FieldType.node(_), false) => {
+return Result.err(String.format(f"{here2(&*path)}: required field {f.name} of {info.name} is absent"));
+}
+(Value.node(n2), FieldType.node(allowed3), false) => {
+path.push(String.from(f.name));
+(check_one(&**n2, allowed3, path).get() catch e => return Result.err(e));
+let _ = path.pop();
+}
+(Value.texts(_), FieldType.ident | FieldType.lexeme, true) => {
+
+}
+(Value.list(items), FieldType.node(allowed4), true) => {
+for (i, n3) in items.iter().enumerate() {
+path.push(String.format(f"{f.name}[{i}]"));
+(check_one(n3, allowed4, path).get() catch e2 => return Result.err(e2));
+let _ = path.pop();
+}
+}
+(Value.text(_), FieldType.ident | FieldType.lexeme, false) => {
+
+}
+(Value.flag(_), FieldType.flag, false) => {
+
+}
+(Value.word(i2), FieldType.word(words), false) if (usize.from(*i2) < words.len()) => {
+
+}
+_ => {
+return Result.err(String.format(f"{here2(&*path)}: field {f.name} of {info.name} has a value of the wrong type"));
+}
+}
+}
+return Result.ok(());
+}
+
+}
+
+impl JsonReader {
+pub fn err(&self, message: String) effects [alloc, trap] -> DecodeError {
+return DecodeError(offset: self.i, message: message);
+}
+
+pub fn at(&self, s: str) effects [alloc, trap] -> bool {
+return self.b[self.i..self.b.len()].starts_with(s.as_bytes());
+}
+
+pub fn lit(&mut self, s: str) effects [alloc, trap] -> Result[(), DecodeError] {
+if not self.at(s) {
+return Result.err(self.err(String.format(f"expected `{s}`")));
+}
+self.i += s.len();
+return Result.ok(());
+}
+
+pub fn key(&mut self, name2: str) effects [alloc, trap] -> bool {
+let n: usize = name2.len();
+let ok: bool = (((((self.b.len() >= ((self.i + n) + 4)) and (self.b[self.i] == b',')) and (self.b[self.i + 1] == b'"')) and (self.b[(self.i + 2)..((self.i + 2) + n)] == name2.as_bytes())) and (self.b[(self.i + 2) + n] == b'"')) and (self.b[(self.i + 3) + n] == b':');
+if ok {
+self.i += n + 4;
+}
+return ok;
+}
+
+pub fn string(&mut self) effects [alloc, trap] -> Result[String, DecodeError] {
+(self.lit("\"").get() catch e => return Result.err(e));
+var out: String = String.new();
+loop {
+let start2: usize = self.i;
+var c: u8;
+match self.b.get(self.i) {
+Option.some(c2) => {
+c = *c2;
+}
+_ => {
+return Result.err(self.err(String.from("unterminated string")));
+}
+}
+match c {
+b'"' => {
+self.i += 1;
+return Result.ok(out);
+}
+b'\\' => {
+let esc: Option[u8] = self.b.get(self.i + 1).copied();
+var value: (char, usize);
+match esc {
+Option.some(b'"') => {
+value = ('"', 2_usize);
+}
+Option.some(b'\\') => {
+value = ('\\', 2_usize);
+}
+Option.some(b'n') => {
+value = ('\n', 2_usize);
+}
+Option.some(b'r') => {
+value = ('\r', 2_usize);
+}
+Option.some(b't') => {
+value = ('\t', 2_usize);
+}
+Option.some(b'u') => {
+let hex: Span[u8] = support.part(self.b, (self.i + 2)..(self.i + 6)) orelse [].span();
+let lower2: bool = (hex.len() == 4) and hex.iter().all(fn (h: &u8) -> bool {
+return (*h).is_ascii_digit() or (b'a'..=b'f').contains(h);
+});
+let v: Option[u32] = lower2 ? support.parse_radix[u32]((support.tried(str.from_utf8(hex)).get() catch _ => trap("no failure is expected")), 16).ok() : Option.none;
+value = match v {
+Option.some(v2) if ((v2 < 0x20) and (not (v2 is 0x09 | 0x0a | 0x0d))) => ((char.try_from(v2) orelse trap("a value is expected")), 6_usize),
+_ => return Result.err(self.err(String.from("`\\u` is written only for control characters, as `\\u00xx` in lower case"))),
+};
+}
+_ => {
+return Result.err(self.err(String.from("this escape is not used in canonical OP-JSON")));
+}
+}
+let (ch, len) = value;
+out.push(ch);
+self.i += len;
+}
+c3 if (c3 < 0x20) => {
+return Result.err(self.err(String.from("a control character must be escaped")));
+}
+_ => {
+let end2: usize = self.b[start2..self.b.len()].iter().position(fn (x_: &u8) -> bool {
+let x = *x_;
+return ((x == b'"') or (x == b'\\')) or (x < 0x20);
+}).map(fn [start2] (p: usize) -> usize {
+return start2 + p;
+}) orelse self.b.len();
+out.push_str((support.tried(str.from_utf8(self.b[start2..end2])).get() catch _ => trap("no failure is expected")));
+self.i = end2;
+}
+}
+}
+}
+
+pub fn strings(&mut self) effects [alloc, trap] -> Result[Vec[String], DecodeError] {
+(self.lit("[").get() catch e => return Result.err(e));
+var v: Vec[String] = Vec[String].new();
+if self.at("]") {
+self.i += 1;
+return Result.ok(v);
+}
+loop {
+v.push((self.string().get() catch e2 => return Result.err(e2)));
+if self.at(",") {
+self.i += 1;
+} else {
+(self.lit("]").get() catch e3 => return Result.err(e3));
+return Result.ok(v);
+}
+}
+}
+
+pub fn node(&mut self, depth: usize) effects [alloc, trap] -> Result[Box[Node], DecodeError] {
+var n: Box[Node] = (self.start(depth).get() catch e => return Result.err(e));
+for (k2, fi) in n.kind.info().fields.iter().enumerate() {
+if (self.present(fi, n.kind).get() catch e2 => return Result.err(e2)) {
+n.fields[k2] = match fi.ty {
+FieldType.node(allowed2) if fi.list => (self.children(allowed2, fi, depth).get() catch e3 => return Result.err(e3)),
+FieldType.node(allowed3) => Value.node((self.child(allowed3, fi, depth).get() catch e4 => return Result.err(e4))),
+_ => (self.value(fi).get() catch e5 => return Result.err(e5)),
+};
+}
+}
+(self.finish(&mut *n).get() catch e6 => return Result.err(e6));
+return Result.ok(n);
+}
+
+pub fn child(&mut self, allowed2: Span[Kind], fi: &FieldInfo, depth: usize) effects [alloc, trap] -> Result[Box[Node], DecodeError] {
+let at2: usize = self.i;
+let c: Box[Node] = (self.node(depth + 1).get() catch e => return Result.err(e));
+if not allowed2.contains(&c.kind) {
+return Result.err(misplaced(at2, fi, &*c));
+}
+return Result.ok(c);
+}
+
+pub fn children(&mut self, allowed2: Span[Kind], fi: &FieldInfo, depth: usize) effects [alloc, trap] -> Result[Value, DecodeError] {
+(self.lit("[").get() catch e => return Result.err(e));
+var v: Vec[Node] = Vec[Node].new();
+if self.at("]") {
+self.i += 1;
+return Result.ok(Value.list(v));
+}
+loop {
+v.push((self.child(allowed2, fi, depth).get() catch e2 => return Result.err(e2)).into_inner());
+if self.at(",") {
+self.i += 1;
+} else {
+(self.lit("]").get() catch e3 => return Result.err(e3));
+return Result.ok(Value.list(v));
+}
+}
+}
+
+pub fn start(&mut self, depth: usize) effects [alloc, trap] -> Result[Box[Node], DecodeError] {
+if depth > MAX_DEPTH {
+return Result.err(self.err(String.format(f"the tree is more than {MAX_DEPTH} nodes deep (REP-20)")));
+}
+(self.lit("{\"kind\":").get() catch e => return Result.err(e));
+let at2: usize = self.i;
+let name2: String = (self.string().get() catch e2 => return Result.err(e2));
+return match Kind.from_name(name2.as_str()) {
+Option.some(kind2) => Result.ok(Box[Node].new(Node.new(kind2))),
+Option.none => Result.err(DecodeError(offset: at2, message: String.format(f"unknown kind `{name2}`"))),
+};
+}
+
+pub fn present(&mut self, fi: &FieldInfo, kind2: Kind) effects [alloc, trap] -> Result[bool, DecodeError] {
+if self.key(fi.name) {
+return Result.ok(true);
+}
+if fi.optional {
+return Result.ok(false);
+}
+return Result.err(self.err(String.format(f"expected field `{fi.name}` of `{kind2.name()}`")));
+}
+
+pub fn finish(&mut self, n: &mut Node) effects [alloc, trap] -> Result[(), DecodeError] {
+if n.kind.info().attachable {
+n.trivia = (self.trivia().get() catch e => return Result.err(e));
+}
+return self.lit("}");
+}
+
+pub fn value(&mut self, fi: &FieldInfo) effects [alloc, trap] -> Result[Value, DecodeError] {
+match fi.ty {
+FieldType.ident | FieldType.lexeme if fi.list => {
+return Result.ok(Value.texts((self.strings().get() catch e => return Result.err(e))));
+}
+FieldType.ident | FieldType.lexeme => {
+return Result.ok(Value.text((self.string().get() catch e2 => return Result.err(e2))));
+}
+FieldType.flag => {
+if self.at("true") {
+self.i += 4;
+return Result.ok(Value.flag(true));
+} else {
+(self.lit("false").get() catch e3 => return Result.err(e3));
+return Result.ok(Value.flag(false));
+}
+}
+FieldType.word(words) => {
+let at2: usize = self.i;
+let w: String = (self.string().get() catch e4 => return Result.err(e4));
+return match words.iter().position(fn [&w] (x: &str) -> bool {
+return (*x) == (*w).as_str();
+}) {
+Option.some(p) => Result.ok(Value.word(u8.truncate(p))),
+Option.none => Result.err(DecodeError(offset: at2, message: String.format(f"`{w}` is not one of {words.join(", ")}"))),
+};
+}
+FieldType.node(_) => {
+trap("internal error: entered unreachable code: {}");
+}
+}
+}
+
+pub fn trivia(&mut self) effects [alloc, trap] -> Result[Trivia, DecodeError] {
+var t: Trivia = Trivia.default();
+let nonempty = fn (r: &JsonReader, v: Span[String]) -> Result[(), DecodeError] {
+return v.is_empty() ? Result.err(r.err(String.from("an empty list is omitted"))) : Result.ok(());
+};
+if self.key("leading") {
+t.leading = (self.strings().get() catch e => return Result.err(e));
+(nonempty(&*self, t.leading.span()).get() catch e2 => return Result.err(e2));
+}
+if self.key("trailing") {
+t.trailing = Option.some((self.string().get() catch e3 => return Result.err(e3)));
+}
+if self.key("end") {
+t.end = (self.strings().get() catch e4 => return Result.err(e4));
+(nonempty(&*self, t.end.span()).get() catch e5 => return Result.err(e5));
+}
+if self.key("blank_before") {
+(self.lit("true").get() catch e6 => return Result.err(e6));
+t.blank_before = true;
+}
+return Result.ok(t);
+}
+
+}
+
+impl NodePath {
+pub fn show_in(&self, f: &mut String) effects [alloc, trap] {
+for (i, s) in self.n0.iter().enumerate() {
+if i > 0 {
+f.push_str("/");
+}
+f.push_str(s.field.as_str());
+match s.index {
+Option.some(k2) => {
+f.write(f"[{k2}]");
+}
+_ => {
+}
+}
+}
+}
+
+pub fn shown(&self) effects [alloc, trap] -> String {
+var out: String = String.new();
+self.show_in(&mut out);
+return out;
+}
+
+pub fn parse(s: str) effects [alloc, trap] -> Result[NodePath, String] {
+if s.is_empty() {
+return Result.ok(NodePath.default());
+}
+let step2 = fn (part: str) -> Option[Step] {
+var value: (str, Option[usize]);
+match part.split_once('[') {
+Option.some((name2, rest)) => {
+let digits2 = (rest.strip_suffix(']') orelse return Option.none);
+let canonical: bool = (digits2 == "0") or (not digits2.starts_with('0'));
+value = (name2, Option.some((support.parsed[usize](digits2).ok().filter(fn [canonical, digits2] (unused0: &usize) -> bool {
+return canonical and digits2.bytes().all(fn (b: u8) -> bool {
+return b.is_ascii_digit();
+});
+}) orelse return Option.none)));
+}
+Option.none => {
+value = (part, Option.none);
+}
+}
+let (field, index) = value;
+let named2: bool = (not field.is_empty()) and field.bytes().all(fn (b2: u8) -> bool {
+return b2.is_ascii_lowercase() or (b2 == b'_');
+});
+return named2 ? Option.some(Step(field: String.from(field), index: index)) : Option.none;
+};
+var all2: Result[Vec[Step], String];
+label once loop {
+var list2: Vec[Step] = Vec[Step].new();
+for x in s.split('/') {
+var got: Result[Step, String];
+match step2(x) {
+Option.some(x2) => {
+got = Result.ok(x2);
+}
+Option.none => {
+got = Result.err(String.format(f"`{x}` is not a step of a NodePath; steps look like `body` or `stmts[3]` (REP-10)"));
+}
+}
+match got {
+Result.ok(v) => {
+list2.push(v);
+}
+Result.err(e2) => {
+all2 = Result.err(e2);
+break once;
+}
+}
+}
+all2 = Result.ok(list2);
+break;
+}
+var got2: Result[NodePath, String];
+match all2 {
+Result.ok(x3) => {
+got2 = Result.ok(NodePath(n0: x3));
+}
+Result.err(e3) => {
+got2 = Result.err(e3);
+}
+}
+return got2;
+}
+
+pub fn push(&mut self, field: str, index: Option[usize]) effects [alloc, trap] {
+self.n0.push(Step(field: String.from(field), index: index));
+}
+
+pub fn place(&self, root: &Node) effects [alloc, trap] -> Result[Place, String] {
+var n = root;
+var parent: Vec[(usize, Option[usize])] = Vec[(usize, Option[usize])].new();
+for (k2, step2) in self.n0.iter().enumerate() {
+let at2: NodePath = NodePath(n0: self.n0.span()[0..(k2 + 1)].to_vec());
+let info = n.kind.info();
+let field: usize = info.fields.iter().position(fn [step2] (f: &FieldInfo) -> bool {
+return f.name == step2.field.as_str();
+}) orelse {
+let nodes = support.listed(info.fields.iter().filter(fn (f2: & &FieldInfo) -> bool {
+return f2.ty is FieldType.node(_);
+}).map(fn (f3: &FieldInfo) -> static str {
+return f3.name;
+}));
+let has2: String = nodes.is_empty() ? String.from("holds no nodes") : String.format(f"holds nodes in: {nodes.join(", ")}");
+return Result.err(String.format(f"`{at2.shown()}`: a `{info.name}` node has no field `{step2.field}`; it {has2}"));
+};
+let fi = &info.fields[field];
+if not (fi.ty is FieldType.node(_)) {
+return Result.err(String.format(f"`{at2.shown()}`: field `{fi.name}` of `{info.name}` holds no node; edit the node around it"));
+}
+if fi.list != step2.index.is_some() {
+let form: String = fi.list ? String.format(f"a list, so it needs an index: `{fi.name}[0]`") : String.format(f"not a list, so it takes no index: `{fi.name}`");
+return Result.err(String.format(f"`{at2.shown()}`: field `{fi.name}` of `{info.name}` is {form}"));
+}
+var child2: Option[&Node];
+match (&n.fields[field], step2.index) {
+(Value.node(c), Option.none) => {
+child2 = Option.some(&*(*c));
+}
+(Value.list(items), Option.some(i)) if (i > items.len()) => {
+return Result.err(String.format(f"`{at2.shown()}`: the list has {items.len()} elements"));
+}
+(Value.list(items2), Option.some(i2)) => {
+child2 = items2.get(i2);
+}
+(_, Option.some(_)) => {
+return Result.err(String.format(f"`{at2.shown()}`: the {info.name} has no `{fi.name}`; edit the node around it"));
+}
+(_, Option.none) => {
+child2 = Option.none;
+}
+}
+if (k2 + 1) == self.n0.len() {
+return Result.ok(Place(parent: parent, parent_kind: n.kind, field: field, index: step2.index, present: child2.is_some()));
+}
+var got: Result[&Node, String];
+match child2 {
+Option.some(x) => {
+got = Result.ok(x);
+}
+Option.none => {
+got = Result.err(String.format(f"`{at2.shown()}` is empty, so nothing is below it"));
+}
+}
+n = (got.get() catch e2 => return Result.err(e2));
+parent.push((field, step2.index));
+}
+return Result.err(String.from("the path is empty; it names the declaration itself"));
+}
+
+pub fn get(&self, root: &Node) effects [alloc, trap] -> Result[&Node, String] in root {
+if self.n0.is_empty() {
+return Result.ok(root);
+}
+let place2: Place = (self.place(root).get() catch e => return Result.err(e));
+var found: &Node = root;
+for x in place2.parent.iter() {
+found = (child(found, *x) orelse trap("place() found it"));
+}
+let parent = found;
+var got: Result[&Node, String];
+match child(parent, (place2.field, place2.index)) {
+Option.some(x2) => {
+got = Result.ok(x2);
+}
+Option.none => {
+got = Result.err(String.format(f"there is no node at `{self.shown()}`"));
+}
+}
+return got;
+}
+
+}
+
+/// A piece of a tree that was made on the way, for ever: whoever looks at trees believes that they stay.
+pub fn kept(n: &Node) effects [alloc, trap] -> static &Node {
+return Box[Node].new(n.clone()).leak();
+}
+
+/// The nodes below a node of a tree that is there for ever.
+pub fn kids(n: static &Node) effects [alloc, trap] -> IntoIter[static &Node] {
+return n.children();
+}
+

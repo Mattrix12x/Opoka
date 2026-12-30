@@ -1,0 +1,46 @@
+fn hidden_say(s: &mut Stock, text: str) effects [alloc, trap] -> alloc.string.String {
+    let total: u32 = s.order(text) catch e {
+        match e {
+            OrderError.unknown_item(name) => {
+                return alloc.string.String.format(f"unknown {name}");
+            }
+            OrderError.not_enough(item, left) => {
+                return alloc.string.String.format(f"not enough {item} {left}");
+            }
+            OrderError.bad_number => {
+                return alloc.string.String.from("number");
+            }
+        }
+    };
+    return alloc.string.String.format(f"{total}");
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    var s: Stock = Stock.new();
+    assert(s.left("apple") == Option.none);
+    s.add("apple", 5);
+    s.add("pear", 2);
+    s.add("apple", 1);
+    assert(s.left("apple") == Option.some(6) and s.left("pear") == Option.some(2));
+    assert(hidden_say(&mut s, "apple 3, pear 2").as_str() == "5");
+    assert(s.left("apple") == Option.some(3) and s.left("pear") == Option.some(0));
+    // Nothing is taken if one thing is missing.
+    assert(hidden_say(&mut s, "apple 1, pear 1").as_str() == "not enough pear 0");
+    assert(hidden_say(&mut s, "apple 2, apple 2").as_str() == "not enough apple 1");
+    assert(hidden_say(&mut s, "apple 1, plum 1").as_str() == "unknown plum");
+    assert(
+        hidden_say(&mut s, "apple").as_str() == "number" and hidden_say(
+            &mut s,
+            "apple x",
+        ).as_str() == "number",
+    );
+    assert(hidden_say(&mut s, "apple 99999999999").as_str() == "number");
+    assert(s.left("apple") == Option.some(3));
+    assert(
+        hidden_say(&mut s, " , apple  1 ,, apple 2,").as_str() == "3" and s.left(
+            "apple",
+        ) == Option.some(0),
+    );
+    assert(hidden_say(&mut s, "").as_str() == "0");
+}

@@ -1,0 +1,350 @@
+//! Written by `compiler/port` from `opoka-target`.
+
+use alloc.btree.BTreeMap;
+use alloc.btree.BTreeSet;
+use alloc.rc.Rc;
+use alloc.vec.IntoIter;
+use core.span.Items;
+use opc.support;
+use opc.support.ARCH;
+use opc.support.OS;
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)
+pub enum Arch {
+    x86_64,
+    aarch64,
+}
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)
+pub enum System {
+    none,
+    linux,
+    macos,
+    windows,
+}
+
+@derive(PartialEq, Eq)
+pub struct Target {
+    pub name: static str,
+    pub arch: Arch,
+    pub system: System,
+    pub kernel: bool,
+    pub triple: static str,
+}
+
+pub fn target(name2: static str, arch: Arch, system: System, triple: static str) -> Target {
+return Target(name: name2, arch: arch, system: system, kernel: false, triple: triple);
+}
+
+pub fn kernel(name2: static str, arch: Arch, triple: static str) -> Target {
+return Target(name: name2, arch: arch, system: System.none, kernel: true, triple: triple);
+}
+
+pub static TARGETS: static Span[Target] = TABLE_TARGET_1.span();
+
+static TABLE_TARGET_1: [Target; 10] = [target("x86_64-linux", Arch.x86_64, System.linux, "x86_64-unknown-linux-gnu"), target("aarch64-linux", Arch.aarch64, System.linux, "aarch64-unknown-linux-gnu"), target("x86_64-none", Arch.x86_64, System.none, "x86_64-unknown-none-elf"), target("aarch64-none", Arch.aarch64, System.none, "aarch64-unknown-none-elf"), kernel("x86_64-kernel", Arch.x86_64, "x86_64-unknown-none-elf"), kernel("aarch64-kernel", Arch.aarch64, "aarch64-unknown-none-elf"), target("x86_64-macos", Arch.x86_64, System.macos, "x86_64-apple-darwin"), target("aarch64-macos", Arch.aarch64, System.macos, "aarch64-apple-darwin"), target("x86_64-windows", Arch.x86_64, System.windows, "x86_64-pc-windows-msvc"), target("aarch64-windows", Arch.aarch64, System.windows, "aarch64-pc-windows-msvc")];
+
+@derive(PartialEq, Eq, Clone)
+pub struct Build {
+    pub target: static &Target,
+    pub features: Features,
+    pub test: bool,
+    pub packages: Packages,
+    pub here: Option[String],
+}
+
+impl Default for Build {
+fn default() effects [alloc, trap] -> Build {
+return Build.host(true);
+}
+
+}
+
+/// Does work for each of these, and gives the results in the same order. This compiler uses one thread.
+pub fn together[T, R, F1: Fn(usize, T) effects [alloc, trap] -> R](all: Vec[T], work: F1) effects [alloc, trap] -> Vec[R] {
+    var out: Vec[R] = Vec[R].with_capacity(all.len());
+    for (i, x) in all.into_iter().enumerate() {
+        out.push(work(i, x));
+    }
+    return out;
+}
+
+pub struct Feature {
+    pub arch: Arch,
+    pub name: static str,
+    pub llvm: static str,
+    pub cranelift: Option[static str],
+    pub implies: static Span[static str],
+    pub defines: static str,
+}
+
+pub static WITHOUT_VECTORS: [static str; 14] = ["popcnt", "cmpxchg16b", "movbe", "lzcnt", "bmi1", "bmi2", "rdrand", "rdseed", "adx", "lse", "crc", "rcpc", "paca", "bti"];
+
+pub const FEATURES: static Span[Feature] = TABLE_TARGET_20.span();
+
+static TABLE_TARGET_2: [static str; 1] = ["sse3"];
+
+static TABLE_TARGET_3: [static str; 1] = ["ssse3"];
+
+static TABLE_TARGET_4: [static str; 1] = ["sse4.1"];
+
+static TABLE_TARGET_5: [static str; 1] = ["sse4.2"];
+
+static TABLE_TARGET_6: [static str; 1] = ["avx"];
+
+static TABLE_TARGET_7: [static str; 1] = ["avx"];
+
+static TABLE_TARGET_8: [static str; 1] = ["avx"];
+
+static TABLE_TARGET_9: [static str; 3] = ["avx2", "fma", "f16c"];
+
+static TABLE_TARGET_10: [static str; 1] = ["avx512f"];
+
+static TABLE_TARGET_11: [static str; 1] = ["avx512f"];
+
+static TABLE_TARGET_12: [static str; 1] = ["avx512f"];
+
+static TABLE_TARGET_13: [static str; 1] = ["avx512f"];
+
+static TABLE_TARGET_14: [static str; 1] = ["avx512bw"];
+
+static TABLE_TARGET_15: [static str; 1] = ["avx512bw"];
+
+static TABLE_TARGET_16: [static str; 1] = ["avx512f"];
+
+static TABLE_TARGET_17: [static str; 1] = ["sha2"];
+
+static TABLE_TARGET_18: [static str; 1] = ["fp16"];
+
+static TABLE_TARGET_19: [static str; 1] = ["sve"];
+
+static TABLE_TARGET_20: [Feature; 43] = [Feature(arch: Arch.x86_64, name: "sse3", llvm: "sse3", cranelift: Option.some("has_sse3"), implies: [].span(), defines: "__SSE3__"), Feature(arch: Arch.x86_64, name: "ssse3", llvm: "ssse3", cranelift: Option.some("has_ssse3"), implies: TABLE_TARGET_2.span(), defines: "__SSSE3__"), Feature(arch: Arch.x86_64, name: "sse4.1", llvm: "sse4.1", cranelift: Option.some("has_sse41"), implies: TABLE_TARGET_3.span(), defines: "__SSE4_1__"), Feature(arch: Arch.x86_64, name: "sse4.2", llvm: "sse4.2", cranelift: Option.some("has_sse42"), implies: TABLE_TARGET_4.span(), defines: "__SSE4_2__"), Feature(arch: Arch.x86_64, name: "popcnt", llvm: "popcnt", cranelift: Option.some("has_popcnt"), implies: [].span(), defines: "__POPCNT__"), Feature(arch: Arch.x86_64, name: "cmpxchg16b", llvm: "cx16", cranelift: Option.some("has_cmpxchg16b"), implies: [].span(), defines: "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16"), Feature(arch: Arch.x86_64, name: "movbe", llvm: "movbe", cranelift: Option.none, implies: [].span(), defines: "__MOVBE__"), Feature(arch: Arch.x86_64, name: "lzcnt", llvm: "lzcnt", cranelift: Option.some("has_lzcnt"), implies: [].span(), defines: "__LZCNT__"), Feature(arch: Arch.x86_64, name: "bmi1", llvm: "bmi", cranelift: Option.some("has_bmi1"), implies: [].span(), defines: "__BMI__"), Feature(arch: Arch.x86_64, name: "bmi2", llvm: "bmi2", cranelift: Option.some("has_bmi2"), implies: [].span(), defines: "__BMI2__"), Feature(arch: Arch.x86_64, name: "aes", llvm: "aes", cranelift: Option.none, implies: [].span(), defines: "__AES__"), Feature(arch: Arch.x86_64, name: "pclmulqdq", llvm: "pclmul", cranelift: Option.none, implies: [].span(), defines: "__PCLMUL__"), Feature(arch: Arch.x86_64, name: "sha", llvm: "sha", cranelift: Option.none, implies: [].span(), defines: "__SHA__"), Feature(arch: Arch.x86_64, name: "rdrand", llvm: "rdrnd", cranelift: Option.none, implies: [].span(), defines: "__RDRND__"), Feature(arch: Arch.x86_64, name: "rdseed", llvm: "rdseed", cranelift: Option.none, implies: [].span(), defines: "__RDSEED__"), Feature(arch: Arch.x86_64, name: "adx", llvm: "adx", cranelift: Option.none, implies: [].span(), defines: "__ADX__"), Feature(arch: Arch.x86_64, name: "avx", llvm: "avx", cranelift: Option.some("has_avx"), implies: TABLE_TARGET_5.span(), defines: "__AVX__"), Feature(arch: Arch.x86_64, name: "f16c", llvm: "f16c", cranelift: Option.none, implies: TABLE_TARGET_6.span(), defines: "__F16C__"), Feature(arch: Arch.x86_64, name: "fma", llvm: "fma", cranelift: Option.some("has_fma"), implies: TABLE_TARGET_7.span(), defines: "__FMA__"), Feature(arch: Arch.x86_64, name: "avx2", llvm: "avx2", cranelift: Option.some("has_avx2"), implies: TABLE_TARGET_8.span(), defines: "__AVX2__"), Feature(arch: Arch.x86_64, name: "avx512f", llvm: "avx512f", cranelift: Option.some("has_avx512f"), implies: TABLE_TARGET_9.span(), defines: "__AVX512F__"), Feature(arch: Arch.x86_64, name: "avx512cd", llvm: "avx512cd", cranelift: Option.none, implies: TABLE_TARGET_10.span(), defines: "__AVX512CD__"), Feature(arch: Arch.x86_64, name: "avx512bw", llvm: "avx512bw", cranelift: Option.none, implies: TABLE_TARGET_11.span(), defines: "__AVX512BW__"), Feature(arch: Arch.x86_64, name: "avx512dq", llvm: "avx512dq", cranelift: Option.some("has_avx512dq"), implies: TABLE_TARGET_12.span(), defines: "__AVX512DQ__"), Feature(arch: Arch.x86_64, name: "avx512vl", llvm: "avx512vl", cranelift: Option.some("has_avx512vl"), implies: TABLE_TARGET_13.span(), defines: "__AVX512VL__"), Feature(arch: Arch.x86_64, name: "avx512vbmi", llvm: "avx512vbmi", cranelift: Option.some("has_avx512vbmi"), implies: TABLE_TARGET_14.span(), defines: "__AVX512VBMI__"), Feature(arch: Arch.x86_64, name: "avx512bitalg", llvm: "avx512bitalg", cranelift: Option.some("has_avx512bitalg"), implies: TABLE_TARGET_15.span(), defines: "__AVX512BITALG__"), Feature(arch: Arch.x86_64, name: "avx512vpopcntdq", llvm: "avx512vpopcntdq", cranelift: Option.none, implies: TABLE_TARGET_16.span(), defines: "__AVX512VPOPCNTDQ__"), Feature(arch: Arch.aarch64, name: "lse", llvm: "lse", cranelift: Option.some("has_lse"), implies: [].span(), defines: "__ARM_FEATURE_ATOMICS"), Feature(arch: Arch.aarch64, name: "crc", llvm: "crc", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_CRC32"), Feature(arch: Arch.aarch64, name: "aes", llvm: "aes", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_AES"), Feature(arch: Arch.aarch64, name: "sha2", llvm: "sha2", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_SHA2"), Feature(arch: Arch.aarch64, name: "sha3", llvm: "sha3", cranelift: Option.none, implies: TABLE_TARGET_17.span(), defines: "__ARM_FEATURE_SHA3"), Feature(arch: Arch.aarch64, name: "rdm", llvm: "rdm", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_QRDMX"), Feature(arch: Arch.aarch64, name: "dotprod", llvm: "dotprod", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_DOTPROD"), Feature(arch: Arch.aarch64, name: "fp16", llvm: "fullfp16", cranelift: Option.some("has_fp16"), implies: [].span(), defines: "__ARM_FEATURE_FP16_SCALAR_ARITHMETIC"), Feature(arch: Arch.aarch64, name: "i8mm", llvm: "i8mm", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_MATMUL_INT8"), Feature(arch: Arch.aarch64, name: "bf16", llvm: "bf16", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_BF16"), Feature(arch: Arch.aarch64, name: "rcpc", llvm: "rcpc", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_RCPC"), Feature(arch: Arch.aarch64, name: "paca", llvm: "pauth", cranelift: Option.some("has_pauth"), implies: [].span(), defines: "__ARM_FEATURE_PAUTH"), Feature(arch: Arch.aarch64, name: "bti", llvm: "bti", cranelift: Option.none, implies: [].span(), defines: "__ARM_FEATURE_BTI"), Feature(arch: Arch.aarch64, name: "sve", llvm: "sve", cranelift: Option.none, implies: TABLE_TARGET_18.span(), defines: "__ARM_FEATURE_SVE"), Feature(arch: Arch.aarch64, name: "sve2", llvm: "sve2", cranelift: Option.none, implies: TABLE_TARGET_19.span(), defines: "__ARM_FEATURE_SVE2")];
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Default)
+pub struct Features {
+    pub n0: BTreeSet[static str],
+}
+
+@derive(PartialEq, Eq, Clone, Default)
+pub struct Package {
+    pub declared: BTreeSet[String],
+    pub features: BTreeSet[String],
+    pub uses: BTreeSet[String],
+    pub safe: bool,
+    pub effects_: Option[BTreeSet[String]],
+    pub inputs: BTreeMap[String, File],
+    pub root: bool,
+    pub fuel: Option[u64],
+}
+
+@derive(PartialEq, Eq, Clone)
+pub struct File {
+    pub hash: String,
+    pub bytes: Rc[Vec[u8]],
+}
+
+pub type Packages = Rc[BTreeMap[String, Package]];
+
+pub fn package_of(module2: str) effects [alloc, trap] -> str in module2 {
+return module2.split('.').next() orelse module2;
+}
+
+impl Arch {
+pub fn name(self) effects [alloc, trap] -> static str {
+return match self {
+Arch.x86_64 => "x86_64",
+Arch.aarch64 => "aarch64",
+};
+}
+
+pub fn show_in(&self, f: &mut String) effects [alloc, trap] {
+f.push_str(self.name());
+}
+
+pub fn shown(&self) effects [alloc, trap] -> String {
+var out: String = String.new();
+self.show_in(&mut out);
+return out;
+}
+
+}
+
+impl System {
+pub fn shown(self) -> static str {
+return match self {
+System.none => "None",
+System.linux => "Linux",
+System.macos => "Macos",
+System.windows => "Windows",
+};
+}
+
+pub fn name(self) effects [alloc, trap] -> static str {
+return match self {
+System.none => "none",
+System.linux => "linux",
+System.macos => "macos",
+System.windows => "windows",
+};
+}
+
+}
+
+impl Target {
+pub fn named(name2: str) effects [alloc, trap] -> Option[static &Target] {
+return TARGETS.iter().find(fn [name2] (t: & &Target) -> bool {
+return t.name == name2;
+});
+}
+
+pub fn host() effects [alloc, trap] -> static &Target {
+let (arch, system) = (ARCH, OS);
+return TARGETS.iter().find(fn [arch, system] (t: & &Target) -> bool {
+return (t.arch.name() == arch) and (t.system.name() == system);
+}) orelse (&TARGETS[0]);
+}
+
+pub fn hosted(&self) effects [alloc, trap] -> bool {
+return self.system != System.none;
+}
+
+pub fn has_code(&self) effects [alloc, trap] -> bool {
+return self.system is System.linux | System.none;
+}
+
+pub fn widens_arguments(&self) effects [alloc, trap] -> bool {
+return (self.arch != Arch.aarch64) or (self.system == System.macos);
+}
+
+pub fn aligns(&self) effects [alloc, trap] -> bool {
+return (self.arch == Arch.aarch64) and (self.system == System.none);
+}
+
+pub fn pointer_width(&self) effects [alloc, trap] -> u32 {
+return 64;
+}
+
+pub fn show_in(&self, f: &mut String) effects [alloc, trap] {
+f.push_str(self.name);
+}
+
+pub fn shown(&self) effects [alloc, trap] -> String {
+var out: String = String.new();
+self.show_in(&mut out);
+return out;
+}
+
+}
+
+impl Build {
+pub fn new(target2: static &Target, test: bool) effects [alloc, trap] -> Build {
+return Build(target: target2, features: Features.default(), test: test, packages: Rc[BTreeMap[String, Package]].new(BTreeMap[String, Package].new()), here: Option.none);
+}
+
+pub fn host(test: bool) effects [alloc, trap] -> Build {
+return Build.new(Target.host(), test);
+}
+
+pub fn of(&self, module2: str) effects [alloc, trap] -> Build {
+let name2 = package_of(module2);
+let here2 = self.packages.get(name2);
+let field: Option[String] = here2.map(fn [name2] (unused0: &Package) -> String {
+return String.from(name2);
+});
+let field2: bool = self.test and here2.is_none_or(fn (p: &Package) -> bool {
+return p.root;
+});
+let rest: Build = self.clone();
+return Build(target: rest.target, features: rest.features, test: field2, packages: rest.packages, here: field);
+}
+
+pub fn package(&self) effects [alloc, trap] -> Option[&Package] in self {
+return self.packages.get((support.text_in(&self.here) orelse return Option.none));
+}
+
+pub fn with_tests(&self, test: bool) effects [alloc, trap] -> Build {
+let rest: Build = self.clone();
+return Build(target: rest.target, features: rest.features, test: test, packages: rest.packages, here: rest.here);
+}
+
+}
+
+impl Feature {
+pub fn named(arch: Arch, name2: str) effects [alloc, trap] -> Option[static &Feature] {
+return FEATURES.iter().find(fn [arch, name2] (f: & &Feature) -> bool {
+return (f.arch == arch) and (f.name == name2);
+});
+}
+
+pub fn number(&self) effects [alloc, trap] -> usize {
+return (FEATURES.iter().filter(fn [self] (f: & &Feature) -> bool {
+return f.arch == self.arch;
+}).position(fn [self] (f2: &Feature) -> bool {
+return f2.name == self.name;
+}) orelse trap("it is one of them"));
+}
+
+pub fn has_vectors(&self) effects [alloc, trap] -> bool {
+return not WITHOUT_VECTORS.contains(&self.name);
+}
+
+}
+
+impl Features {
+pub fn add(&mut self, target2: static &Target, name2: str) effects [alloc, trap] -> Result[(), String] {
+let arch: Arch = target2.arch;
+let f3 = Feature.named(arch, name2) orelse {
+let known2 = support.listed(FEATURES.iter().filter(fn [arch] (f: & &Feature) -> bool {
+return f.arch == arch;
+}).map(fn (f2: &Feature) -> static str {
+return f2.name;
+}));
+return Result.err(String.format(f"{arch.shown()} has no feature `{name2}`; it can have {known2.join(", ")}"));
+};
+if target2.kernel and f3.has_vectors() {
+return Result.err(String.format(f"`{name2}` uses registers for vectors, and code for {target2.shown()} leaves those alone"));
+}
+if (not target2.hosted()) and f3.name.starts_with("sve") {
+return Result.err(String.format(f"`{name2}` has registers that this compiler does not save for interrupts yet, so code for {target2.shown()} cannot use it"));
+}
+if self.n0.insert(f3.name) {
+for i in f3.implies {
+(self.add(target2, *i).get() catch e => return Result.err(e));
+}
+}
+return Result.ok(());
+}
+
+pub fn extend(&mut self, other: &Features) effects [alloc, trap] {
+self.n0.extend(other.n0.iter().copied());
+}
+
+pub fn has(&self, name2: str) effects [alloc, trap] -> bool {
+return self.n0.contains(name2);
+}
+
+pub fn include(&self, other: &Features) effects [alloc, trap] -> bool {
+return self.n0.is_superset(&other.n0);
+}
+
+pub fn is_empty(&self) effects [alloc, trap] -> bool {
+return self.n0.is_empty();
+}
+
+pub fn iter(&self) effects [alloc, trap] -> IntoIter[static str] {
+let all2: Vec[static str] = self.n0.iter().copied().collect();
+return all2.into_iter();
+}
+
+pub fn show_in(&self, f: &mut String) effects [alloc, trap] {
+f.push_str(support.listed(self.iter()).join(",").as_str());
+}
+
+pub fn shown(&self) effects [alloc, trap] -> String {
+var out: String = String.new();
+self.show_in(&mut out);
+return out;
+}
+
+}
+

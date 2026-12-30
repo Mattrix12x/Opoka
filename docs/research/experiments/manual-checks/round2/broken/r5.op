@@ -1,0 +1,33 @@
+use alloc.string.String;
+use alloc.vec.Vec;
+
+enum NumberError {
+    not_a_digit(char),
+    too_large,
+}
+
+enum ReadError {
+    bad(line: usize, why: NumberError),
+    not_three(line: usize),
+}
+
+fn number(text: str) fails NumberError -> u8 {
+    var n: u8 = 0;
+    for c in text.chars() {
+        let d: u32 = c.to_digit(10) orelse fail NumberError.not_a_digit(c);
+        n = n * 10 + d;
+    }
+    return n;
+}
+
+fn colours(text: str) fails ReadError -> Vec[String] {
+    var all: Vec[String] = Vec.new();
+    for (i, line) in text.split('\n').enumerate() {
+        let mut parts = Vec.new();
+        for p in line.split(' ') {
+            parts.push(try number(p));
+        }
+        all.push(f"#{parts[0]},{parts[1]},{parts[2]}");
+    }
+    return all;
+}

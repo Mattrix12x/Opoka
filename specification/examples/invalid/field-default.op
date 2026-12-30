@@ -1,0 +1,4 @@
+// expect: hint: a field has no default value
+struct Config {
+    retries: u32 = 3,
+}

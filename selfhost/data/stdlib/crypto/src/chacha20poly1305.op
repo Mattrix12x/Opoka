@@ -1,0 +1,275 @@
+//! ChaCha20-Poly1305 (RFC 8439): encrypts a message, and shows whether somebody has changed it. It is fast without help of
+//! the processor, and its time does not depend on the key or the message.
+//!
+//!     let box: Vec[u8] = seal(&key, &nonce, b"", message);
+//!     let message: Vec[u8] = try open(&key, &nonce, b"", box.span());
+//!
+//! A nonce is used once with a key, never again: two messages with the same one can both be read. Count them, or take
+//! `xseal`, whose nonces are so long that random ones do not meet.
+
+use crypto.digest.equal;
+
+/// Somebody has changed the message, or the key or the nonce is another one.
+@derive(Copy, Clone, PartialEq, Eq, Format)
+pub struct Forged {
+}
+
+fn word(b: Span[u8], i: usize) -> u32 {
+    return u32.from(b[i]) | (u32.from(b[i + 1]) << 8) | (u32.from(b[i + 2]) << 16) | (u32.from(
+        b[i + 3],
+    ) << 24);
+}
+
+/// Four steps on four numbers of the state.
+@inline(always)
+fn quarter(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_left(16);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_left(12);
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_left(8);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_left(7);
+}
+
+fn rounds(s: &mut [u32; 16]) {
+    for _ in 0..10 {
+        quarter(s, 0, 4, 8, 12);
+        quarter(s, 1, 5, 9, 13);
+        quarter(s, 2, 6, 10, 14);
+        quarter(s, 3, 7, 11, 15);
+        quarter(s, 0, 5, 10, 15);
+        quarter(s, 1, 6, 11, 12);
+        quarter(s, 2, 7, 8, 13);
+        quarter(s, 3, 4, 9, 14);
+    }
+}
+
+/// The state for a key, a block number and a nonce.
+fn begin(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u32; 16] {
+    var s: [u32; 16] = [0; 16];
+    s[0] = 0x6170_7865;
+    s[1] = 0x3320_646e;
+    s[2] = 0x7962_2d32;
+    s[3] = 0x6b20_6574;
+    for i in 0..8_usize {
+        s[4 + i] = word(key.span(), 4 * i);
+    }
+    s[12] = counter;
+    for i in 0..3_usize {
+        s[13 + i] = word(nonce.span(), 4 * i);
+    }
+    return s;
+}
+
+/// Combines data with the stream for a key and a nonce, from a block on. Done twice, it gives the same data again. Alone,
+/// it does not show whether somebody has changed the data.
+pub fn chacha20(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: SpanMut[u8]) {
+    var state: [u32; 16] = begin(key, counter, nonce);
+    var i: usize = 64;
+    var block: [u8; 64] = [0; 64];
+    for b in data {
+        if i == 64 {
+            var s: [u32; 16] = state;
+            rounds(&mut s);
+            for k in 0..16_usize {
+                let x: [u8; 4] = s[k].wrapping_add(state[k]).to_le_bytes();
+                block[4 * k] = x[0];
+                block[4 * k + 1] = x[1];
+                block[4 * k + 2] = x[2];
+                block[4 * k + 3] = x[3];
+            }
+            state[12] = state[12].wrapping_add(1);
+            i = 0;
+        }
+        *b ^= block[i];
+        i += 1;
+    }
+}
+
+/// A key for a longer nonce, whose first 16 bytes go into it.
+fn derived(key: &[u8; 32], nonce: &[u8; 24]) -> [u8; 32] {
+    var s: [u32; 16] = begin(key, word(nonce.span(), 0), &[0; 12]);
+    for i in 0..3_usize {
+        s[13 + i] = word(nonce.span(), 4 + 4 * i);
+    }
+    rounds(&mut s);
+    var out: [u8; 32] = [0; 32];
+    for i in 0..8_usize {
+        let x: [u8; 4] = s[i < 4 ? i : i + 8].to_le_bytes();
+        for k in 0..4_usize {
+            out[4 * i + k] = x[k];
+        }
+    }
+    return out;
+}
+
+/// The sum of the blocks of a message, each times a power of a secret number, modulo 2^130 - 5. Numbers have three parts of
+/// 44, 44 and 42 bits.
+struct Poly1305 {
+    r: [u64; 3],
+    h: [u64; 3],
+    /// It is added at the end.
+    s: u128,
+}
+
+const M44: u64 = 0xfff_ffff_ffff;
+
+const M42: u64 = 0x3ff_ffff_ffff;
+
+fn long(b: Span[u8]) -> u64 {
+    return u64.from(word(b, 0)) | (u64.from(word(b, 4)) << 32);
+}
+
+impl Poly1305 {
+    fn new(key: &[u8; 32]) -> Poly1305 {
+        let (a, b) = (
+            long(key[0..8]) & 0x0fff_fffc_0fff_ffff,
+            long(key[8..16]) & 0x0fff_fffc_0fff_fffc,
+        );
+        return Poly1305(
+            r: [a & M44, ((a >> 44) | (b << 20)) & M44, b >> 24],
+            h: [0; 3],
+            s: u128.from(long(key[16..24])) | (u128.from(long(key[24..32])) << 64),
+        );
+    }
+
+    /// Adds data, which is filled up with zeros to whole blocks of 16 bytes.
+    fn update(&mut self, data: Span[u8]) {
+        for part in data.chunks(16) {
+            var block: [u8; 16] = [0; 16];
+            for i in 0..part.len() {
+                block[i] = part[i];
+            }
+            self.block(long(block[0..8]), long(block[8..16]));
+        }
+    }
+
+    fn block(&mut self, a: u64, b: u64) {
+        let (r0, r1, r2) = (self.r[0], self.r[1], self.r[2]);
+        let (s1, s2) = (r1 * 20, r2 * 20);
+        let h0: u64 = self.h[0].wrapping_add(a & M44);
+        let h1: u64 = self.h[1].wrapping_add(((a >> 44) | (b << 20)) & M44);
+        let h2: u64 = self.h[2].wrapping_add((b >> 24) | (1 << 40));
+        let d0: u128 = times(h0, r0).wrapping_add(times(h1, s2)).wrapping_add(times(h2, s1));
+        var d1: u128 = times(h0, r1).wrapping_add(times(h1, r0)).wrapping_add(times(h2, s2));
+        var d2: u128 = times(h0, r2).wrapping_add(times(h1, r1)).wrapping_add(times(h2, r0));
+        d1 = d1.wrapping_add(d0 >> 44);
+        d2 = d2.wrapping_add(d1 >> 44);
+        let over: u64 = u64.truncate(d2 >> 42).wrapping_mul(5);
+        let low: u64 = (u64.truncate(d0) & M44).wrapping_add(over);
+        self.h = [
+            low & M44,
+            (u64.truncate(d1) & M44).wrapping_add(low >> 44),
+            u64.truncate(d2) & M42,
+        ];
+    }
+
+    fn finish(self) -> [u8; 16] {
+        var h0: u64 = self.h[0];
+        var h1: u64 = self.h[1];
+        var h2: u64 = self.h[2];
+        for _ in 0..2 {
+            h1 = h1.wrapping_add(h0 >> 44);
+            h0 &= M44;
+            h2 = h2.wrapping_add(h1 >> 44);
+            h1 &= M44;
+            h0 = h0.wrapping_add((h2 >> 42).wrapping_mul(5));
+            h2 &= M42;
+        }
+        h1 = h1.wrapping_add(h0 >> 44);
+        h0 &= M44;
+        // If the number is not below 2^130 - 5, that is taken away: without a branch, because nobody may see it.
+        var g0: u64 = h0.wrapping_add(5);
+        var g1: u64 = h1.wrapping_add(g0 >> 44);
+        let g2: u64 = h2.wrapping_add(g1 >> 44).wrapping_sub(1 << 42);
+        g0 &= M44;
+        g1 &= M44;
+        let keep: u64 = u64.truncate(i64.truncate(g2) >> 63);
+        h0 = (h0 & keep) | (g0 & ~keep);
+        h1 = (h1 & keep) | (g1 & ~keep);
+        h2 = (h2 & keep) | (g2 & ~keep);
+        let all: u128 = u128.from(h0) | (u128.from(h1) << 44) | (u128.from(h2) << 88);
+        return all.wrapping_add(self.s).to_le_bytes();
+    }
+}
+
+@inline(always)
+fn times(a: u64, b: u64) effects [] -> u128 {
+    return u128.from(a).wrapping_mul(u128.from(b));
+}
+
+fn tag(key: &[u8; 32], nonce: &[u8; 12], known: Span[u8], data: Span[u8]) -> [u8; 16] {
+    var one: [u8; 32] = [0; 32];
+    chacha20(key, 0, nonce, one.span_mut());
+    var p: Poly1305 = Poly1305.new(&one);
+    p.update(known);
+    p.update(data);
+    p.block(u64.from(known.len()), u64.from(data.len()));
+    return p.finish();
+}
+
+/// Encrypts a message. The result is 16 bytes longer. `known` is not encrypted and not part of the result, but nobody can
+/// change it either: whoever opens the message has to give the same.
+pub fn seal(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    known: Span[u8],
+    message: Span[u8],
+) effects [alloc, trap] -> Vec[u8] {
+    var out: Vec[u8] = Vec.with_capacity(message.len() + 16);
+    out.extend_from_span(message);
+    chacha20(key, 1, nonce, out.span_mut());
+    let t: [u8; 16] = tag(key, nonce, known, out.span());
+    out.extend_from_span(t.span());
+    return out;
+}
+
+/// Decrypts what `seal` has made, or fails if anything is different.
+pub fn open(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    known: Span[u8],
+    sealed: Span[u8],
+) fails Forged effects [alloc, trap] -> Vec[u8] {
+    if sealed.len() < 16 {
+        fail Forged();
+    }
+    let (data, t) = sealed.split_at(sealed.len() - 16);
+    if not equal(tag(key, nonce, known, data).span(), t) {
+        fail Forged();
+    }
+    var out: Vec[u8] = Vec.from(data);
+    chacha20(key, 1, nonce, out.span_mut());
+    return out;
+}
+
+/// The same as `seal` with a nonce of 24 bytes (XChaCha20-Poly1305), which can be random.
+pub fn xseal(
+    key: &[u8; 32],
+    nonce: &[u8; 24],
+    known: Span[u8],
+    message: Span[u8],
+) effects [alloc, trap] -> Vec[u8] {
+    return seal(&derived(key, nonce), &rest(nonce), known, message);
+}
+
+/// Decrypts what `xseal` has made.
+pub fn xopen(
+    key: &[u8; 32],
+    nonce: &[u8; 24],
+    known: Span[u8],
+    sealed: Span[u8],
+) fails Forged effects [alloc, trap] -> Vec[u8] {
+    return try open(&derived(key, nonce), &rest(nonce), known, sealed);
+}
+
+/// The last 8 bytes of a long nonce, after four zeros.
+fn rest(nonce: &[u8; 24]) -> [u8; 12] {
+    var out: [u8; 12] = [0; 12];
+    for i in 0..8_usize {
+        out[4 + i] = nonce[16 + i];
+    }
+    return out;
+}

@@ -1,0 +1,4 @@
+// expect: hint: float literals have digits on both sides of the point
+fn half() -> f64 {
+    return 1. / 2.0;
+}

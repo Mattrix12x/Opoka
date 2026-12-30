@@ -1,0 +1,350 @@
+//! Written by `compiler/port` from `opoka-diag`.
+
+use alloc.btree.BTreeSet;
+use alloc.vec.IntoIter;
+use core.cmp.Ordering;
+use core.span.Items;
+use core.str.CharIndices;
+use core.str.Chars;
+use opc.support;
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)
+pub enum Severity {
+    error,
+    warning,
+}
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)
+pub enum Grade {
+    auto,
+    review,
+}
+
+@derive(PartialEq, Eq, Clone)
+pub struct Replacement {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+@derive(PartialEq, Eq, Clone)
+pub struct Fix {
+    pub title: String,
+    pub grade: Grade,
+    pub replace: Vec[Replacement],
+}
+
+@derive(PartialEq, Eq, Clone)
+pub struct Diagnostic {
+    pub code: static str,
+    pub severity: Severity,
+    pub message: String,
+    pub start: usize,
+    pub end: usize,
+    pub found: Option[String],
+    pub expected: Vec[String],
+    pub hint: Option[String],
+    pub decl: Option[String],
+    pub node: Option[String],
+    pub fixes: Vec[Fix],
+}
+
+pub fn category(code: str) effects [alloc, trap] -> static str {
+return match code.split('-').next() orelse "" {
+"LEX" => "lexical",
+"SYN" => "syntax",
+"CAN" => "form",
+"TYP" => "types",
+"MEM" => "ownership",
+"EFF" => "effects",
+"ERR" => "failures",
+"CON" => "concurrency",
+"MOD" => "modules",
+"CMP" | "ATT" => "compile_time",
+"UNS" | "FFI" | "HW" => "unsafe",
+"CTR" => "contracts",
+"HOL" => "holes",
+"REP" => "representation",
+"LNT" => "lint",
+_ => "limit",
+};
+}
+
+pub fn stage(code: str) effects [alloc, trap] -> usize {
+return match category(code) {
+"lexical" | "syntax" | "form" => 0,
+"modules" => 1,
+"effects" => 3,
+"ownership" | "concurrency" => 4,
+"lint" => 5,
+_ => 2,
+};
+}
+
+pub fn sort(diagnostics_: SpanMut[Diagnostic]) effects [alloc, trap] {
+var diagnostics: SpanMut[Diagnostic] = diagnostics_;
+diagnostics.sort_by(fn (a: &Diagnostic, b: &Diagnostic) -> Ordering {
+return (a.start, a.end, a.code, &a.message).cmp(&(b.start, b.end, b.code, &b.message));
+});
+}
+
+pub ref struct DiagLines {
+    pub text: str,
+    pub starts: Vec[usize],
+}
+
+@derive(PartialEq, Eq, Clone, Copy)
+pub enum Level {
+    off,
+    warning,
+    error,
+}
+
+pub struct Lint {
+    pub code: static str,
+    pub name: static str,
+    pub level: Level,
+    pub what: static str,
+}
+
+pub fn lint(code: static str, name2: static str, level2: Level, what: static str) -> Lint {
+return Lint(code: code, name: name2, level: level2, what: what);
+}
+
+pub const LINTS: static Span[Lint] = TABLE_DIAG_1.span();
+
+static TABLE_DIAG_1: [Lint; 19] = [lint("LNT-1", "unused_import", Level.warning, "an import that nothing uses"), lint("LNT-2", "unused_variable", Level.warning, "a variable or a parameter that nothing reads"), lint("LNT-3", "needless_var", Level.warning, "a `var` that never changes"), lint("LNT-4", "unused_item", Level.warning, "a private declaration that nothing leads to"), lint("LNT-5", "needless_effect", Level.warning, "an effect that a function declares and does not have"), lint("LNT-6", "unreachable_code", Level.warning, "statements that nothing leads to"), lint("LNT-7", "needless_clone", Level.warning, "a clone of something that is copied anyway"), lint("LNT-8", "needless_test", Level.warning, "`x == true`, or `while true`"), lint("LNT-9", "ignored_failure", Level.warning, "a handler that does nothing about a failure"), lint("LNT-10", "always_traps", Level.warning, "a check that fails whenever it is reached"), lint("LNT-11", "same_operands", Level.warning, "an operator with the same thing on both sides"), lint("LNT-12", "same_branches", Level.warning, "an `if` that does the same either way"), lint("LNT-13", "endless_recursion", Level.warning, "a function that calls itself whatever happens"), lint("LNT-14", "known_condition", Level.warning, "a condition that is always true, or never"), lint("LNT-15", "weak_reason", Level.warning, "unsafe code that does not say why it is sound"), lint("LNT-16", "hole", Level.warning, "a `todo` that is left"), lint("LNT-17", "deprecated", Level.warning, "a use of something that has a better replacement"), lint("LNT-18", "float_equality", Level.off, "`==` between floats"), lint("LNT-19", "missing_docs", Level.off, "a public declaration without a comment")];
+
+pub fn human(d: &Diagnostic, file: str, lines: &DiagLines) effects [alloc, trap] -> String {
+let (line, col) = lines.position(d.start);
+let source = lines.line(line);
+let gutter: String = " ".repeat(String.format(f"{line}").len());
+let width: usize = (source.chars().count() + 1) - (col - 1);
+let marks: usize = lines.text[d.start..d.end].chars().take_while(fn (c_: &char) -> bool {
+let c = *c_;
+return c != '\n';
+}).count().clamp(1, width.max(1));
+let pad: String = source.chars().take(col - 1).map(fn (c2: char) -> char {
+return (c2 == '\t') ? '\t' : ' ';
+}).collect[String]();
+var out: String = String.format(f"{d.severity.name()}[{d.code}]: {d.message}\n");
+let _ = out.write(f"{gutter}--> {file}:{line}:{col}\n");
+let _ = out.write(f"{gutter} |\n{line} | {source}\n{gutter} | {pad}{"^".repeat(marks)}\n");
+match &d.hint {
+Option.some(h) => {
+let _ = out.write(f"{gutter} = hint: {h}\n");
+}
+_ => {
+}
+}
+for f in &d.fixes {
+let _ = out.write(f"{gutter} = fix ({f.grade.name()}): {f.title}\n");
+}
+match address(d) {
+Option.some(p) => {
+let _ = out.write(f"{gutter} = in: {p}\n");
+}
+_ => {
+}
+}
+return out;
+}
+
+pub fn model(d: &Diagnostic, file: str, lines: &DiagLines) effects [alloc, trap] -> String {
+let (line, col) = lines.position(d.start);
+var out: String = String.format(f"{file}:{line}:{col}: {d.severity.name()} {d.code}: {d.message}\n");
+match address(d) {
+Option.some(p) => {
+let _ = out.write(f"in: {p}\n");
+}
+_ => {
+}
+}
+let _ = out.write(f"{line}| {lines.line(line)}\n");
+match &d.hint {
+Option.some(h) => {
+let _ = out.write(f"hint: {h}\n");
+}
+_ => {
+}
+}
+for f in &d.fixes {
+let _ = out.write(f"fix ({f.grade.name()}): {f.title}\n");
+for (n, text2) in changed_lines(f, lines) {
+let _ = out.write(f"{n}| {text2}\n");
+}
+}
+return out;
+}
+
+pub fn address(d: &Diagnostic) effects [alloc, trap] -> Option[String] {
+let decl = (d.decl.as_ref() orelse return Option.none);
+let value: String = match &d.node {
+Option.some(n) if (not n.is_empty()) => String.format(f"{decl} {n}"),
+_ => decl.clone(),
+};
+return Option.some(value);
+}
+
+pub fn changed_lines(f: &Fix, lines: &DiagLines) effects [alloc, trap] -> Vec[(usize, String)] {
+let fixed: String = f.apply(lines.text);
+let after2: DiagLines = DiagLines.new(fixed.as_str());
+var numbers2: BTreeSet[usize] = BTreeSet[usize].new();
+var shift: isize = 0_isize;
+for r in &f.replace {
+let start2: usize = usize.truncate(isize.truncate(r.start) + shift);
+let (first, last): (usize, usize) = (after2.position(start2).0, after2.position(start2 + r.text.len()).0);
+numbers2.extend(first..=last);
+shift += isize.truncate(r.text.len()) - isize.truncate(r.end - r.start);
+}
+return numbers2.into_iter().map(fn [&after2] (n: usize) -> (usize, String) {
+return (n, String.from(after2.line(n)));
+}).collect[Vec[(usize, String)]]();
+}
+
+impl Severity {
+pub fn shown(self) -> static str {
+return match self {
+Severity.error => "Error",
+Severity.warning => "Warning",
+};
+}
+
+pub fn name(self) effects [alloc, trap] -> static str {
+return match self {
+Severity.error => "error",
+Severity.warning => "warning",
+};
+}
+
+}
+
+impl Grade {
+pub fn shown(self) -> static str {
+return match self {
+Grade.auto => "Auto",
+Grade.review => "Review",
+};
+}
+
+pub fn name(self) effects [alloc, trap] -> static str {
+return match self {
+Grade.auto => "auto",
+Grade.review => "review",
+};
+}
+
+}
+
+impl Fix {
+pub fn is_ordered(&self) effects [alloc, trap] -> bool {
+return self.replace.iter().all(fn (r: &Replacement) -> bool {
+return r.start <= r.end;
+}) and self.replace.windows(2).all(fn (w: Span[Replacement]) -> bool {
+return w[0].end <= w[1].start;
+});
+}
+
+pub fn apply(&self, text2: str) effects [alloc, trap] -> String {
+var out: String = String.with_capacity(text2.len() + 16);
+var at2: usize = 0;
+for r in &self.replace {
+out.push_str(text2[at2..r.start]);
+out.push_str(r.text.as_str());
+at2 = r.end;
+}
+out.push_str(text2[at2..text2.len()]);
+return out;
+}
+
+}
+
+impl Diagnostic {
+pub fn error(code: static str, start2: usize, end2: usize, message: String) effects [alloc, trap] -> Diagnostic {
+return Diagnostic(code: code, severity: Severity.error, message: message, start: start2, end: end2, found: Option.none, expected: Vec[String].new(), hint: Option.none, decl: Option.none, node: Option.none, fixes: Vec[Fix].new());
+}
+
+pub fn hint(&mut self, hint: String) effects [alloc, trap] {
+self.hint = Option.some(hint);
+}
+
+
+
+}
+
+impl DiagLines {
+pub fn new(text2: str) effects [alloc, trap] -> DiagLines in text2 {
+var starts: Vec[usize] = Vec[usize].from([0]);
+starts.extend(support.match_indices(text2, '\n').map(fn (p0: (usize, str)) -> usize {
+let (i, _) = p0;
+return i + 1;
+}));
+return DiagLines(text: text2, starts: starts);
+}
+
+pub fn position(&self, offset: usize) effects [alloc, trap] -> (usize, usize) {
+let line: usize = self.starts.partition_point(fn [offset] (s_: &usize) -> bool {
+let s = *s_;
+return s <= offset;
+});
+return (line, self.text[self.starts[line - 1]..offset].chars().count() + 1_usize);
+}
+
+pub fn line(&self, number2: usize) effects [alloc, trap] -> str in *self {
+let start2: usize = self.starts[number2 - 1];
+let end2: usize = self.starts.get(number2).map(fn (s_: &usize) -> usize {
+let s = *s_;
+return s - 1;
+}) orelse self.text.len();
+return self.text[start2..end2];
+}
+
+pub fn count(&self) effects [alloc, trap] -> usize {
+return self.starts.len();
+}
+
+pub fn offset(&self, line: usize, col: usize) effects [alloc, trap] -> Option[usize] {
+let start2: usize = *(self.starts.get((line.checked_sub(1) orelse return Option.none)) orelse return Option.none);
+let text2 = self.line(line);
+let col2: usize = (col.checked_sub(1) orelse return Option.none);
+return text2.char_indices().map(fn (p0: (usize, char)) -> usize {
+let (i, _) = p0;
+return i;
+}).chain([text2.len()].into_iter()).nth(col2).map(fn [start2] (i2: usize) -> usize {
+return start2 + i2;
+});
+}
+
+
+
+}
+
+impl Level {
+pub fn shown(self) -> static str {
+return match self {
+Level.off => "Off",
+Level.warning => "Warning",
+Level.error => "Error",
+};
+}
+
+pub fn named(name2: str) effects [alloc, trap] -> Option[Level] {
+let value: Level = match name2 {
+"off" => Level.off,
+"warning" => Level.warning,
+"error" => Level.error,
+_ => return Option.none,
+};
+return Option.some(value);
+}
+
+pub fn name(self) effects [alloc, trap] -> static str {
+return match self {
+Level.off => "off",
+Level.warning => "warning",
+Level.error => "error",
+};
+}
+
+}
+

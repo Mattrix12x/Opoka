@@ -1,0 +1,108 @@
+//! Concurrency: scoped threads borrow safely, atomics name their ordering, channels move values, tasks wait together.
+
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.time.Duration;
+use std.sync.Mutex;
+use std.sync.MutexGuard;
+use std.sync.channel;
+use std.task;
+use std.thread.JoinHandle;
+use std.thread.Scope;
+
+fn sum_all(values: Span[u64]) -> u64 {
+    var total: u64 = 0;
+    for v in values {
+        total += *v;
+    }
+    return total;
+}
+
+/// Both halves are summed in parallel. The scope ends only with `wait`, after its threads,
+/// so the threads may borrow `data` and write the two totals.
+pub fn parallel_sum(data: Span[u64]) effects [alloc, block, trap] -> u64 {
+    let (left, right) = data.split_at(data.len() / 2);
+    var total_left: u64 = 0;
+    var total_right: u64 = 0;
+    var s: Scope = Scope.new();
+    s.spawn(fn [left, &mut total_left] () {
+        *total_left = sum_all(left);
+    });
+    s.spawn(fn [right, &mut total_right] () {
+        *total_right = sum_all(right);
+    });
+    s.wait();
+    return total_left + total_right;
+}
+
+/// Shared mutable state goes through a type that synchronises: here a mutex.
+pub fn count_in_parallel(n: usize) effects [alloc, block, trap] -> u64 {
+    let counter: Mutex[u64] = Mutex.new(0);
+    var s: Scope = Scope.new();
+    for _ in 0..n {
+        s.spawn(fn [&counter] () {
+            var guard: MutexGuard[u64] = counter.lock();
+            *guard += 1;
+        });
+    }
+    s.wait();
+    return counter.into_inner();
+}
+
+/// Lock-free counting: every atomic operation states its memory ordering.
+pub fn hits(counter: &Atomic[u64]) effects [] -> u64 {
+    return counter.load(Ordering.acquire);
+}
+
+/// Message passing: values are moved into the channel and out on the other side.
+pub fn pipeline(items: Vec[u32]) effects [alloc, block, trap] -> u64 {
+    let (tx, rx) = channel[u32](16);
+    var s: Scope = Scope.new();
+    s.spawn(fn [items, tx] () {
+        for item in items {
+            if not tx.send(item) {
+                break;
+            }
+        }
+    });
+    let total: JoinHandle[u64] = s.spawn_with_result(fn [rx] () -> u64 {
+        var sum: u64 = 0;
+        loop {
+            let item: u32 = rx.receive() orelse break;
+            sum += u64.from(item);
+        }
+        return sum;
+    });
+    let result: u64 = total.join();
+    s.wait();
+    return result;
+}
+
+/// Waiting for many things on one thread: `a` and `b` sleep at the same time.
+pub fn both(a: u64, b: u64) effects [alloc, io, suspend, trap] -> u64 {
+    var s: task.Scope = await task.Scope.new();
+    let first: task.JoinHandle[u64] = s.spawn_with_result(fn [a] () -> u64 {
+        await task.sleep(Duration.from_millis(a));
+        return a;
+    });
+    await task.sleep(Duration.from_millis(b));
+    let sum: u64 = b + await first.join();
+    await s.wait();
+    return sum;
+}
+
+@test
+fn everything_adds_up() effects [alloc, block, io, trap] {
+    var items: Vec[u32] = Vec.new();
+    for i in 0..100_u32 {
+        items.push(i);
+    }
+    assert(parallel_sum([1_u64, 2, 3, 4, 5].span()) == 15);
+    assert(count_in_parallel(3) == 3);
+    assert(pipeline(items) == 4950);
+    assert(hits(&Atomic.new(7)) == 7);
+    let sum: u64 = task.run(fn () -> u64 {
+        return await both(3, 4);
+    });
+    assert(sum == 7);
+}

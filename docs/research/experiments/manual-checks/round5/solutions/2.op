@@ -1,0 +1,153 @@
+use alloc.btree.BTreeMap;
+use alloc.map.HashMap;
+use std.io;
+
+struct Groups[T] {
+    index: HashMap[T, usize],
+    things: Vec[T],
+    parent: Vec[usize],
+    size: Vec[usize],
+    joins: Vec[usize],
+}
+
+impl[T: Hash + Ord + Clone] Groups[T] {
+    fn new() -> Groups[T] {
+        return Groups(
+            index: HashMap.new(),
+            things: Vec.new(),
+            parent: Vec.new(),
+            size: Vec.new(),
+            joins: Vec.new(),
+        );
+    }
+
+    fn root(&self, start: usize) -> usize {
+        var i: usize = start;
+        while self.parent[i] != i {
+            i = self.parent[i];
+        }
+        return i;
+    }
+
+    fn find(&self, a: &T) -> Option[usize] {
+        let i: &usize = self.index.get(a) orelse return Option.none;
+        return Option.some(self.root(*i));
+    }
+
+    fn add(&mut self, a: &T) effects [alloc, trap] -> usize {
+        let old: Option[usize] = self.find(a);
+        if old.is_some() {
+            return old orelse 0;
+        }
+        let i: usize = self.things.len();
+        self.index.insert(a.clone(), i);
+        self.things.push(a.clone());
+        self.parent.push(i);
+        self.size.push(1);
+        return i;
+    }
+
+    fn join(&mut self, a: &T, b: &T) effects [alloc, trap] -> Option[usize] {
+        var x: usize = self.add(a);
+        var y: usize = self.add(b);
+        if x == y {
+            return Option.none;
+        }
+        if self.size[x] < self.size[y] {
+            core.mem.swap(&mut x, &mut y);
+        }
+        self.parent[y] = x;
+        self.size[x] += self.size[y];
+        self.joins.push(y);
+        return Option.some(self.size[x]);
+    }
+
+    fn same(&self, a: &T, b: &T) -> bool {
+        if *a == *b {
+            return true;
+        }
+        let x: usize = self.find(a) orelse return false;
+        return self.find(b) == Option.some(x);
+    }
+
+    fn count(&self, a: &T) -> usize {
+        let x: usize = self.find(a) orelse return 1;
+        return self.size[x];
+    }
+
+    fn undo(&mut self) -> bool {
+        let y: usize = self.joins.pop() orelse return false;
+        let x: usize = self.parent[y];
+        self.size[x] -= self.size[y];
+        self.parent[y] = y;
+        return true;
+    }
+
+    fn list(&self) effects [alloc, trap] -> Vec[Vec[T]] {
+        var all: BTreeMap[usize, Vec[T]] = BTreeMap.new();
+        for (i, t) in self.things.iter().enumerate() {
+            all.entry(self.root(i)).or_default().push(t.clone());
+        }
+        var out: Vec[Vec[T]] = Vec.new();
+        for (_, g) in all {
+            if g.len() > 1 {
+                var sorted: Vec[T] = g;
+                sorted.sort();
+                out.push(sorted);
+            }
+        }
+        out.sort();
+        return out;
+    }
+}
+
+fn run[T: Hash + Ord + Clone + Format, F: Fn(str) effects [E] -> T, effect E](
+    lines: Span[str],
+    read: F,
+) effects [alloc, io, trap, E] {
+    var g: Groups[T] = Groups.new();
+    for l in lines {
+        let w: Vec[str] = l.split_whitespace().collect();
+        if w.is_empty() {
+            continue;
+        }
+        match w[0] {
+            "join" => {
+                match g.join(&read(w[1]), &read(w[2])) {
+                    Option.some(n) => io.println(n),
+                    Option.none => io.println("already"),
+                }
+            }
+            "same" => io.println(g.same(&read(w[1]), &read(w[2])) ? "yes" : "no"),
+            "size" => io.println(g.count(&read(w[1]))),
+            "undo" => io.println(g.undo() ? "undone" : "nothing to undo"),
+            _ => {
+                let all: Vec[Vec[T]] = g.list();
+                for x in &all {
+                    var line: String = String.new();
+                    for (i, t) in x.iter().enumerate() {
+                        line.write(f"{i > 0 ? " " : ""}{t}");
+                    }
+                    io.println(line);
+                }
+                if all.is_empty() {
+                    io.println("none");
+                }
+            }
+        }
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no text");
+    let lines: Vec[str] = text.lines().collect();
+    if lines[0] == "numbers" {
+        run(lines[1..lines.len()], fn (x: str) -> i64 {
+            return x.parse() catch _ => 0;
+        });
+    } else {
+        run(lines[1..lines.len()], fn (x: str) -> String {
+            return String.from(x);
+        });
+    }
+}

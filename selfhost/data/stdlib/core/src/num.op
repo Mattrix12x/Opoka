@@ -1,0 +1,718 @@
+//! Numbers: powers, reading them from text, and what generic functions can do with them.
+
+use core.fmt.Formatter;
+
+/// `base` multiplied with itself `exponent` times, or `none` if that is too large.
+pub fn signed_power(base: i128, exponent: u32) effects [] -> Option[i128] {
+    var result: i128 = 1;
+    var square: i128 = base;
+    var rest: u32 = exponent;
+    while rest > 0 {
+        if (rest & 1) == 1 {
+            result = result.checked_mul(square) orelse return Option.none;
+        }
+        rest = rest >> 1;
+        if rest > 0 {
+            square = square.checked_mul(square) orelse return Option.none;
+        }
+    }
+    return Option.some(result);
+}
+
+/// `base` multiplied with itself `exponent` times, or `none` if that is too large.
+pub fn unsigned_power(base: u128, exponent: u32) effects [] -> Option[u128] {
+    var result: u128 = 1;
+    var square: u128 = base;
+    var rest: u32 = exponent;
+    while rest > 0 {
+        if (rest & 1) == 1 {
+            result = result.checked_mul(square) orelse return Option.none;
+        }
+        rest = rest >> 1;
+        if rest > 0 {
+            square = square.checked_mul(square) orelse return Option.none;
+        }
+    }
+    return Option.some(result);
+}
+
+/// `base` multiplied with itself `exponent` times, modulo 2^128.
+pub fn wrapping_power(base: u128, exponent: u32) effects [] -> u128 {
+    var result: u128 = 1;
+    var square: u128 = base;
+    var rest: u32 = exponent;
+    while rest > 0 {
+        if (rest & 1) == 1 {
+            result = result.wrapping_mul(square);
+        }
+        rest = rest >> 1;
+        square = square.wrapping_mul(square);
+    }
+    return result;
+}
+
+/// Why a text is not a value of a type.
+@derive(Copy, Clone, PartialEq, Eq)
+pub enum ParseError {
+    empty,
+    /// What is at this position, in bytes, does not belong there.
+    bad_digit(position: usize),
+    too_large,
+}
+
+impl Format for ParseError {
+    fn format(&self, out: &mut Formatter) {
+        match self {
+            ParseError.empty => out.write_str("there is nothing to read"),
+            ParseError.bad_digit(position) => out.write(f"position {position} cannot be read"),
+            ParseError.too_large => out.write_str("the number is too large"),
+        }
+    }
+}
+
+/// What `text.parse()` can read. A number can have a sign and no spaces.
+pub trait Parse {
+    fn parse(text: str) fails ParseError -> static Self;
+}
+
+/// The size of a whole number and whether it is negative.
+fn read(text: str, radix: u32) fails ParseError -> (bool, u128) {
+    assert(radix >= 2 and radix <= 36);
+    let bytes: Span[u8] = text.as_bytes();
+    let first: u8 = *(bytes.first() orelse fail ParseError.empty);
+    let signed: bool = first == b'-' or first == b'+';
+    var i: usize = signed ? 1 : 0;
+    if i == bytes.len() {
+        fail ParseError.empty;
+    }
+    var small: u64 = 0;
+    // So many digits fit into 64 bits in every base.
+    while i < bytes.len() and i < 12 {
+        let digit: u32 = char.from(bytes[i]).to_digit(radix) orelse fail ParseError.bad_digit(
+            position: i,
+        );
+        small = small * u64.from(radix) + u64.from(digit);
+        i += 1;
+    }
+    var value: u128 = u128.from(small);
+    while i < bytes.len() {
+        let digit: u32 = char.from(bytes[i]).to_digit(radix) orelse fail ParseError.bad_digit(
+            position: i,
+        );
+        value = value.checked_mul(u128.from(radix)) orelse fail ParseError.too_large;
+        value = value.checked_add(u128.from(digit)) orelse fail ParseError.too_large;
+        i += 1;
+    }
+    return (first == b'-', value);
+}
+
+fn read_signed(text: str, radix: u32) fails ParseError -> i128 {
+    let (negative, size) = try read(text, radix);
+    if negative and size == i128.MIN.unsigned_abs() {
+        return i128.MIN;
+    }
+    let value: i128 = i128.try_from(size) orelse fail ParseError.too_large;
+    return negative ? -value : value;
+}
+
+fn read_unsigned(text: str, radix: u32) fails ParseError -> u128 {
+    let (negative, size) = try read(text, radix);
+    if negative {
+        fail ParseError.bad_digit(position: 0);
+    }
+    return size;
+}
+
+impl Parse for f64 {
+    fn parse(text: str) fails ParseError -> f64 {
+        return f64.from_bits(try core.float.read(text, 53, 1023));
+    }
+}
+
+impl Parse for f32 {
+    fn parse(text: str) fails ParseError -> f32 {
+        return f32.from_bits(u32.truncate(try core.float.read(text, 24, 127)));
+    }
+}
+
+impl Parse for bool {
+    fn parse(text: str) fails ParseError -> bool {
+        if text != "true" and text != "false" {
+            fail text.is_empty() ? ParseError.empty : ParseError.bad_digit(position: 0);
+        }
+        return text == "true";
+    }
+}
+
+impl Parse for char {
+    fn parse(text: str) fails ParseError -> char {
+        let c: char = text.chars().next() orelse fail ParseError.empty;
+        if text.len() > c.len_utf8() {
+            fail ParseError.bad_digit(position: c.len_utf8());
+        }
+        return c;
+    }
+}
+
+/// Numbers that a generic function can calculate with: `T: Number` allows `+`, `-`, `*`, `/` and `%` on values of `T`.
+pub trait Number: Copy + PartialOrd {
+    const ZERO: static Self;
+    const ONE: static Self;
+
+    fn plus(self, other: Self) -> static Self;
+    fn minus(self, other: Self) -> static Self;
+    fn times(self, other: Self) -> static Self;
+    fn divided(self, other: Self) -> static Self;
+    fn remainder(self, other: Self) -> static Self;
+}
+
+/// Whole numbers.
+pub trait Integer: Number + Ord {
+    /// How many numbers there are from this one up to `end`, without `end`. At most `usize.MAX`.
+    fn up_to(self, end: Self) effects [] -> usize;
+
+    /// Reads a number with digits of a base from 2 to 36.
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> static Self;
+}
+
+impl Number for i8 {
+    const ZERO: i8 = 0;
+    const ONE: i8 = 1;
+
+    fn plus(self, other: i8) -> i8 {
+        return self + other;
+    }
+
+    fn minus(self, other: i8) -> i8 {
+        return self - other;
+    }
+
+    fn times(self, other: i8) -> i8 {
+        return self * other;
+    }
+
+    fn divided(self, other: i8) -> i8 {
+        return self / other;
+    }
+
+    fn remainder(self, other: i8) -> i8 {
+        return self % other;
+    }
+}
+
+impl Integer for i8 {
+    fn up_to(self, end: i8) effects [] -> usize {
+        return self < end ? usize.saturate(u8.truncate(end.wrapping_sub(self))) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> i8 {
+        return i8.try_from(try read_signed(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for i8 {
+    fn parse(text: str) fails ParseError -> i8 {
+        return try i8.from_str_radix(text, 10);
+    }
+}
+
+impl Number for i16 {
+    const ZERO: i16 = 0;
+    const ONE: i16 = 1;
+
+    fn plus(self, other: i16) -> i16 {
+        return self + other;
+    }
+
+    fn minus(self, other: i16) -> i16 {
+        return self - other;
+    }
+
+    fn times(self, other: i16) -> i16 {
+        return self * other;
+    }
+
+    fn divided(self, other: i16) -> i16 {
+        return self / other;
+    }
+
+    fn remainder(self, other: i16) -> i16 {
+        return self % other;
+    }
+}
+
+impl Integer for i16 {
+    fn up_to(self, end: i16) effects [] -> usize {
+        return self < end ? usize.saturate(u16.truncate(end.wrapping_sub(self))) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> i16 {
+        return i16.try_from(try read_signed(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for i16 {
+    fn parse(text: str) fails ParseError -> i16 {
+        return try i16.from_str_radix(text, 10);
+    }
+}
+
+impl Number for i32 {
+    const ZERO: i32 = 0;
+    const ONE: i32 = 1;
+
+    fn plus(self, other: i32) -> i32 {
+        return self + other;
+    }
+
+    fn minus(self, other: i32) -> i32 {
+        return self - other;
+    }
+
+    fn times(self, other: i32) -> i32 {
+        return self * other;
+    }
+
+    fn divided(self, other: i32) -> i32 {
+        return self / other;
+    }
+
+    fn remainder(self, other: i32) -> i32 {
+        return self % other;
+    }
+}
+
+impl Integer for i32 {
+    fn up_to(self, end: i32) effects [] -> usize {
+        return self < end ? usize.saturate(u32.truncate(end.wrapping_sub(self))) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> i32 {
+        return i32.try_from(try read_signed(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for i32 {
+    fn parse(text: str) fails ParseError -> i32 {
+        return try i32.from_str_radix(text, 10);
+    }
+}
+
+impl Number for i64 {
+    const ZERO: i64 = 0;
+    const ONE: i64 = 1;
+
+    fn plus(self, other: i64) -> i64 {
+        return self + other;
+    }
+
+    fn minus(self, other: i64) -> i64 {
+        return self - other;
+    }
+
+    fn times(self, other: i64) -> i64 {
+        return self * other;
+    }
+
+    fn divided(self, other: i64) -> i64 {
+        return self / other;
+    }
+
+    fn remainder(self, other: i64) -> i64 {
+        return self % other;
+    }
+}
+
+impl Integer for i64 {
+    fn up_to(self, end: i64) effects [] -> usize {
+        return self < end ? usize.saturate(u64.truncate(end.wrapping_sub(self))) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> i64 {
+        return i64.try_from(try read_signed(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for i64 {
+    fn parse(text: str) fails ParseError -> i64 {
+        return try i64.from_str_radix(text, 10);
+    }
+}
+
+impl Number for i128 {
+    const ZERO: i128 = 0;
+    const ONE: i128 = 1;
+
+    fn plus(self, other: i128) -> i128 {
+        return self + other;
+    }
+
+    fn minus(self, other: i128) -> i128 {
+        return self - other;
+    }
+
+    fn times(self, other: i128) -> i128 {
+        return self * other;
+    }
+
+    fn divided(self, other: i128) -> i128 {
+        return self / other;
+    }
+
+    fn remainder(self, other: i128) -> i128 {
+        return self % other;
+    }
+}
+
+impl Integer for i128 {
+    fn up_to(self, end: i128) effects [] -> usize {
+        return self < end ? usize.saturate(u128.truncate(end.wrapping_sub(self))) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> i128 {
+        return try read_signed(text, radix);
+    }
+}
+
+impl Parse for i128 {
+    fn parse(text: str) fails ParseError -> i128 {
+        return try i128.from_str_radix(text, 10);
+    }
+}
+
+impl Number for u8 {
+    const ZERO: u8 = 0;
+    const ONE: u8 = 1;
+
+    fn plus(self, other: u8) -> u8 {
+        return self + other;
+    }
+
+    fn minus(self, other: u8) -> u8 {
+        return self - other;
+    }
+
+    fn times(self, other: u8) -> u8 {
+        return self * other;
+    }
+
+    fn divided(self, other: u8) -> u8 {
+        return self / other;
+    }
+
+    fn remainder(self, other: u8) -> u8 {
+        return self % other;
+    }
+}
+
+impl Integer for u8 {
+    fn up_to(self, end: u8) effects [] -> usize {
+        return self < end ? usize.saturate(end.wrapping_sub(self)) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> u8 {
+        return u8.try_from(try read_unsigned(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for u8 {
+    fn parse(text: str) fails ParseError -> u8 {
+        return try u8.from_str_radix(text, 10);
+    }
+}
+
+impl Number for u16 {
+    const ZERO: u16 = 0;
+    const ONE: u16 = 1;
+
+    fn plus(self, other: u16) -> u16 {
+        return self + other;
+    }
+
+    fn minus(self, other: u16) -> u16 {
+        return self - other;
+    }
+
+    fn times(self, other: u16) -> u16 {
+        return self * other;
+    }
+
+    fn divided(self, other: u16) -> u16 {
+        return self / other;
+    }
+
+    fn remainder(self, other: u16) -> u16 {
+        return self % other;
+    }
+}
+
+impl Integer for u16 {
+    fn up_to(self, end: u16) effects [] -> usize {
+        return self < end ? usize.saturate(end.wrapping_sub(self)) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> u16 {
+        return u16.try_from(try read_unsigned(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for u16 {
+    fn parse(text: str) fails ParseError -> u16 {
+        return try u16.from_str_radix(text, 10);
+    }
+}
+
+impl Number for u32 {
+    const ZERO: u32 = 0;
+    const ONE: u32 = 1;
+
+    fn plus(self, other: u32) -> u32 {
+        return self + other;
+    }
+
+    fn minus(self, other: u32) -> u32 {
+        return self - other;
+    }
+
+    fn times(self, other: u32) -> u32 {
+        return self * other;
+    }
+
+    fn divided(self, other: u32) -> u32 {
+        return self / other;
+    }
+
+    fn remainder(self, other: u32) -> u32 {
+        return self % other;
+    }
+}
+
+impl Integer for u32 {
+    fn up_to(self, end: u32) effects [] -> usize {
+        return self < end ? usize.saturate(end.wrapping_sub(self)) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> u32 {
+        return u32.try_from(try read_unsigned(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for u32 {
+    fn parse(text: str) fails ParseError -> u32 {
+        return try u32.from_str_radix(text, 10);
+    }
+}
+
+impl Number for u64 {
+    const ZERO: u64 = 0;
+    const ONE: u64 = 1;
+
+    fn plus(self, other: u64) -> u64 {
+        return self + other;
+    }
+
+    fn minus(self, other: u64) -> u64 {
+        return self - other;
+    }
+
+    fn times(self, other: u64) -> u64 {
+        return self * other;
+    }
+
+    fn divided(self, other: u64) -> u64 {
+        return self / other;
+    }
+
+    fn remainder(self, other: u64) -> u64 {
+        return self % other;
+    }
+}
+
+impl Integer for u64 {
+    fn up_to(self, end: u64) effects [] -> usize {
+        return self < end ? usize.saturate(end.wrapping_sub(self)) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> u64 {
+        return u64.try_from(try read_unsigned(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for u64 {
+    fn parse(text: str) fails ParseError -> u64 {
+        return try u64.from_str_radix(text, 10);
+    }
+}
+
+impl Number for u128 {
+    const ZERO: u128 = 0;
+    const ONE: u128 = 1;
+
+    fn plus(self, other: u128) -> u128 {
+        return self + other;
+    }
+
+    fn minus(self, other: u128) -> u128 {
+        return self - other;
+    }
+
+    fn times(self, other: u128) -> u128 {
+        return self * other;
+    }
+
+    fn divided(self, other: u128) -> u128 {
+        return self / other;
+    }
+
+    fn remainder(self, other: u128) -> u128 {
+        return self % other;
+    }
+}
+
+impl Integer for u128 {
+    fn up_to(self, end: u128) effects [] -> usize {
+        return self < end ? usize.saturate(end.wrapping_sub(self)) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> u128 {
+        return try read_unsigned(text, radix);
+    }
+}
+
+impl Parse for u128 {
+    fn parse(text: str) fails ParseError -> u128 {
+        return try u128.from_str_radix(text, 10);
+    }
+}
+
+impl Number for isize {
+    const ZERO: isize = 0;
+    const ONE: isize = 1;
+
+    fn plus(self, other: isize) -> isize {
+        return self + other;
+    }
+
+    fn minus(self, other: isize) -> isize {
+        return self - other;
+    }
+
+    fn times(self, other: isize) -> isize {
+        return self * other;
+    }
+
+    fn divided(self, other: isize) -> isize {
+        return self / other;
+    }
+
+    fn remainder(self, other: isize) -> isize {
+        return self % other;
+    }
+}
+
+impl Integer for isize {
+    fn up_to(self, end: isize) effects [] -> usize {
+        return self < end ? usize.saturate(usize.truncate(end.wrapping_sub(self))) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> isize {
+        return isize.try_from(try read_signed(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for isize {
+    fn parse(text: str) fails ParseError -> isize {
+        return try isize.from_str_radix(text, 10);
+    }
+}
+
+impl Number for usize {
+    const ZERO: usize = 0;
+    const ONE: usize = 1;
+
+    fn plus(self, other: usize) -> usize {
+        return self + other;
+    }
+
+    fn minus(self, other: usize) -> usize {
+        return self - other;
+    }
+
+    fn times(self, other: usize) -> usize {
+        return self * other;
+    }
+
+    fn divided(self, other: usize) -> usize {
+        return self / other;
+    }
+
+    fn remainder(self, other: usize) -> usize {
+        return self % other;
+    }
+}
+
+impl Integer for usize {
+    fn up_to(self, end: usize) effects [] -> usize {
+        return self < end ? end.wrapping_sub(self) : 0;
+    }
+
+    fn from_str_radix(text: str, radix: u32) fails ParseError -> usize {
+        return usize.try_from(try read_unsigned(text, radix)) orelse fail ParseError.too_large;
+    }
+}
+
+impl Parse for usize {
+    fn parse(text: str) fails ParseError -> usize {
+        return try usize.from_str_radix(text, 10);
+    }
+}
+
+impl Number for f32 {
+    const ZERO: f32 = 0.0;
+    const ONE: f32 = 1.0;
+
+    fn plus(self, other: f32) -> f32 {
+        return self + other;
+    }
+
+    fn minus(self, other: f32) -> f32 {
+        return self - other;
+    }
+
+    fn times(self, other: f32) -> f32 {
+        return self * other;
+    }
+
+    fn divided(self, other: f32) -> f32 {
+        return self / other;
+    }
+
+    fn remainder(self, other: f32) -> f32 {
+        return self % other;
+    }
+}
+
+impl Number for f64 {
+    const ZERO: f64 = 0.0;
+    const ONE: f64 = 1.0;
+
+    fn plus(self, other: f64) -> f64 {
+        return self + other;
+    }
+
+    fn minus(self, other: f64) -> f64 {
+        return self - other;
+    }
+
+    fn times(self, other: f64) -> f64 {
+        return self * other;
+    }
+
+    fn divided(self, other: f64) -> f64 {
+        return self / other;
+    }
+
+    fn remainder(self, other: f64) -> f64 {
+        return self % other;
+    }
+}

@@ -1,0 +1,186 @@
+Below there are 6 tasks. Write one complete Rust program for each of them.
+
+- Each program reads the whole standard input and writes its result to the standard output.
+- Use Rust 1.97 with edition 2024, only the standard library, no other crates, and no `unsafe`. Nothing of `std::fs`, `std::net`,
+  `std::env` and `std::process::Command` is needed, and programs with them are not run.
+- You cannot run or compile anything, and please do not search the web. Before you answer, read each program once more and look for
+  mistakes that the compiler would report, and for inputs that would give a wrong result.
+- Give the whole answer in ONE single code block, so that it can be copied at once. In front of each program, write a line with four
+  slashes, its number and its name: `//// 1 visits`, `//// 2 cache` and so on. Each program is complete and stands alone.
+- No explanations. But at the very end, in the same code block after a line `//// notes`, write at most ten lines: where are you not sure?
+
+================ THE TASKS ================
+
+The output has to be exactly as it is described, and each line of it ends with a line break. Where nothing is said about wrong
+input, the input is right.
+
+1 visits
+Each line is `TIME USER PAGE MS`, with one space between the parts. TIME and MS consist of digits only and are below 2^32.
+Skip empty lines. Count lines that are not like that as bad, and skip them too. The lines are not in the order of their times.
+Print for each page `PAGE visits=N users=U average=A slowest=S`: how many visits it had, how many different users, and the
+average (rounded down) and the largest of its MS. The page with the most visits comes first, and pages with the same number
+are in alphabetical order. Then print for each user, in alphabetical order, `USER sessions=N`: a new session begins with a visit
+that comes more than 1800 after the one before it of the same user. At the end print `bad=N`.
+Input:
+5000 ann /home 30
+100 bob /home 10
+1900 ann /cart 7
+200 ann /home 21
+12 bob /home fast
+Output:
+/home visits=3 users=2 average=20 slowest=30
+/cart visits=1 users=1 average=7 slowest=7
+ann sessions=2
+bob sessions=1
+bad=1
+
+2 cache
+Write a generic type `Cache` for keys and values of any types, which holds at most a given number of entries. When it is full
+and a new key comes, the entry leaves that has not been used for the longest time. `put` and a `get` that finds something are
+uses. No operation but `list` may go through all entries. The first line of the input is the largest number of entries, at
+least 1. The others are commands, for which the keys are texts and the values i64:
+- `put KEY NUMBER` prints `new`, or `was OLD` if the key was there, or `new, KEY left` if another key had to leave.
+- `get KEY` prints the value, or `none`.
+- `drop KEY` removes an entry and prints its value, or `none`.
+- `list` prints all entries as `KEY=VALUE` with spaces between them, the one that was used last first, or `empty`.
+Input:
+2
+put a 1
+put b 2
+get a
+put c 3
+get b
+put a -5
+list
+drop c
+list
+Output:
+new
+new
+1
+new, b left
+none
+was 1
+a=-5 c=3
+3
+a=-5
+
+3 lisp
+Each line is an expression. Empty lines are skipped. An expression is one of these, where names consist of small letters, and
+`def`, `let`, `if` and `fn` are not names:
+- a whole number (i64) such as `12` or `-3`, or a name
+- `(+ A B)`, `(- A B)`, `(* A B)`, and `(< A B)`, which is 1 or 0
+- `(if C A B)`: B if C is 0, and A otherwise. Only one of A and B is calculated.
+- `(let NAME A B)`: B, in which NAME is the value of A
+- `(fn NAME A)`: a function with one parameter. It remembers the variables that are around it.
+- `(F A)`: calls a function. F can be any expression that is not one of the words above.
+- `(def NAME A)`, only for a whole line: sets a global variable, which later lines and functions can use, and prints NAME. A name
+  is looked up in the variables around it first, from the inside to the outside, and then in the global ones as they are at that
+  moment. So functions can call themselves.
+Print the value of each line; a function is printed as `function`. The parts of an expression are calculated first,
+from left to right, and only then it is checked whether they are numbers, or a function. After a mistake print `error: syntax` (the whole
+line is read before anything is calculated), or for the first thing that goes wrong
+`error: unknown NAME`, `error: not a number`, `error: not a function` or `error: overflow`, and go on with the next line.
+Input:
+(def fact (fn n (if (< n 2) 1 (* n (fact (- n 1))))))
+(fact 10)
+(let add (fn a (fn b (+ a b))) ((add 3) 4))
+(fact 30)
+(+ 1 fact)
+(5 6)
+(+ 1
+fact
+Output:
+fact
+3628800
+7
+error: overflow
+error: not a number
+error: not a function
+error: syntax
+function
+
+4 editor
+A text is changed by commands, one in each line. It is empty at first. Positions count characters from 0, and texts can have any
+characters, such as `ż`. TEXT is everything after the space, up to the end of the line, and can have spaces.
+- `add TEXT` puts a text at the end. `insert POSITION TEXT` puts it before the character at that position; the position can also
+  be the length of the text.
+- `delete POSITION COUNT` removes so many characters.
+- `replace OLD NEW` replaces each OLD by NEW, from left to right; both are words without spaces. It prints how many there were.
+- `undo` takes the last change back that has not been taken back, and `redo` makes the last change again that was taken back. After
+  a new change there is nothing to redo. A `replace` that finds nothing is no change.
+- `show` prints the text in brackets, `[..]`.
+If a part of an `insert` or `delete` would be outside of the text, print `error: position` and change nothing. If there is nothing to
+undo or redo, print `error: nothing to undo` or `error: nothing to redo`. The other commands print nothing.
+Input:
+add żółty kot
+insert 5  duży
+show
+replace o oo
+undo
+undo
+show
+redo
+show
+redo
+delete 8 9
+undo
+redo
+redo
+show
+Output:
+[żółty duży kot]
+1
+[żółty kot]
+[żółty duży kot]
+error: position
+error: nothing to redo
+[żółty duży koot]
+
+5 plan
+The first line is the number of workers, at least 1. Each other line is a job, `NAME MINUTES: NEEDED NEEDED ..`, with the names of the
+jobs that have to be finished before; there can be none. MINUTES is at least 1. Workers have numbers from 1. At time 0, and whenever
+jobs are finished, all jobs of that moment are finished first, and then the free workers take jobs that are ready: the free worker
+with the lowest number takes the first one in alphabetical order, and so on. Print for each job, in the order in which they are
+taken, `TIME WORKER NAME`, and at the end `done at TIME`.
+If a job needs one that is not there, print only `error: NAME needs OTHER`, for the first such line and the first such name in it.
+If there are jobs that can never be taken because they wait for each other, print only `error: never ready:` and the names of all jobs
+that can never be taken, in alphabetical order, each after a space.
+Input:
+2
+link 3: compile assets
+compile 5:
+assets 2:
+test 4: link
+docs 1:
+Output:
+0 1 assets
+0 2 compile
+2 1 docs
+5 1 link
+8 1 test
+done at 12
+
+6 packets
+The input is bytes as hexadecimal digits, small or large, with spaces and line breaks anywhere. If there is something else, or the number
+of digits is odd, print only `error: not hexadecimal`. The bytes are records, one after the other. A record is one byte for its kind, a
+number for the length of its content, and the content. Numbers have 7 bits in each byte, the lowest bits first, and the highest bit
+of a byte says that another byte follows. They have at most 10 bytes and are below 2^64. The kinds are:
+- 1, a whole number (i64): the content is one number N and nothing else. It stands for N / 2 if N is even, and for -(N + 1) / 2
+  if N is odd.
+- 2, a text in UTF-8.
+- 3, a list: the content is records.
+- 4, a sum: the content is 4 bytes, the highest first. They have to be the sum of all bytes that come before this record in the same
+  list, or in the input if it is not in a list. The sum is 0 at first, and each byte makes `sum * 31 + byte` of it, modulo 2^32.
+Print each record that is not in a list on a line of its own: numbers as they are, texts in quotes, `".."`, and lists as `[A, B]`.
+Sums are not printed, in lists neither. If something is wrong, print only `error at POSITION: REASON`, where POSITION is where the
+innermost record with the mistake begins, counted in bytes from the start of the input, from 0. Check the records in their order, and
+each one for these reasons, in this order: `unknown kind K` (K as a number in base 10), `bad length` (the length has more than 10 bytes or is
+2^64 or more), `cut off` (the record would go on after the end of its list or of the input), and then its content: `bad number`,
+`bad text`, `bad sum`.
+Input:
+01 01 07  03 0a 02 02 c5 bc 01 02
+ac 02 03 00
+Output:
+-4
+["ż", 150, []]

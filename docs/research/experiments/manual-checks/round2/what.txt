@@ -1,0 +1,5 @@
+r1: `count` is only used here. After `read_all`, `read` is the number of messages that are not empty, and `letters` is how many bytes they have together.
+r2: `rename` puts the new name in place and returns the old one. `called` returns the nick if there is one, or else the name.
+r3: `stats` returns the largest number, how many numbers there are, and how many are larger than `limit`.
+r4: `position` says where `x` stands in numbers that are sorted. It compiles, but it is wrong; below is what a test says that looks for 1 in the numbers 2, 5, 9.
+r5: Each line of the text has three numbers from 0 to 255 with one space between them. `"1 2 3\n255 0 7"` gives the texts `#1,2,3` and `#255,0,7`. A line that does not have three numbers fails with `not_three`, and one with a number that is wrong fails with `bad`. Lines count from 0.

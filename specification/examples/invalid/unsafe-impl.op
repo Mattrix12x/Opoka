@@ -1,0 +1,9 @@
+// expect: hint: an unsafe implementation states why it is sound: `unsafe("reason") impl ...`
+use core.ptr.Ptr;
+
+struct Table {
+    name: Ptr[u8],
+}
+
+unsafe impl Sync for Table {
+}

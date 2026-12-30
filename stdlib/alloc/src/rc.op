@@ -1,0 +1,267 @@
+//! `Rc`: one value that several owners on one thread share, and `Weak`, which only knows it.
+
+use alloc.boxed.Box;
+use core.cell.Cell;
+use core.fmt.Formatter;
+use core.hash.Hasher;
+use core.mem.ManuallyDrop;
+use core.mem.forget;
+use core.ptr.PtrMut;
+
+struct Shared[ref T] {
+    owners: Cell[usize],
+    /// How many `Weak` there are, and one more as long as there is an owner. The last of them frees the memory.
+    weak: Cell[usize],
+    /// It is destroyed or moved out when there is no owner any more.
+    value: ManuallyDrop[T],
+}
+
+/// Shares a value with others that have an `Rc` of it, on the same thread; `Arc` is for several. `*a` is that value,
+/// which nobody changes while it is shared: put a `Cell` or a `RefCell` inside for that. The last owner destroys it.
+///
+/// A function that is not about the value is called as `Rc.ptr_eq(&a, &b)`, because `a.name()` is for the value.
+pub struct Rc[ref T] {
+    ptr: PtrMut[Shared[T]],
+}
+
+impl[ref T] Rc[T] {
+    pub fn new(value: T) effects [alloc, trap] -> Rc[T] in value {
+        let shared: Shared[T] = Shared(
+            owners: Cell.new(1),
+            weak: Cell.new(1),
+            value: ManuallyDrop.new(value),
+        );
+        return Rc(ptr: Box.new(shared).into_raw());
+    }
+
+    /// How many owners there are.
+    pub fn strong_count(this: &Rc[T]) effects [] -> usize {
+        return this.shared().owners.get();
+    }
+
+    /// How many `Weak` there are.
+    pub fn weak_count(this: &Rc[T]) effects [] -> usize {
+        return this.shared().weak.get().wrapping_sub(1);
+    }
+
+    /// Whether two of them share one value, and not only equal ones.
+    pub fn ptr_eq(a: &Rc[T], b: &Rc[T]) effects [] -> bool {
+        return a.ptr == b.ptr;
+    }
+
+    /// Something that knows the value and does not own it.
+    pub fn downgrade(this: &Rc[T]) effects [] -> Weak[T] in *this {
+        let weak: &Cell[usize] = &this.shared().weak;
+        weak.set(weak.get().wrapping_add(1));
+        return Weak(ptr: this.ptr);
+    }
+
+    /// The value for changing it, if nobody else has it or knows it.
+    pub fn get_mut(this: &mut Rc[T]) effects [] -> Option[&mut T] in this {
+        if this.shared().owners.get() != 1 or this.shared().weak.get() != 1 {
+            return Option.none;
+        }
+        unsafe("this is the only owner, and it is borrowed exclusively") {
+            return Option.some(this.ptr.to_mut().value.ptr().to_mut());
+        }
+    }
+
+    /// The value, if nobody else has it.
+    pub fn into_inner(this: Rc[T]) effects [] -> Option[T] in this {
+        let p: PtrMut[Shared[T]] = this.ptr;
+        let last: bool = this.leave();
+        unsafe("the count is right already, and the last owner takes the value") {
+            forget(this);
+            if not last {
+                return Option.none;
+            }
+            let value: T = p.to_mut().value.ptr().read();
+            forgotten(p);
+            return Option.some(value);
+        }
+    }
+
+    fn shared(&self) effects [] -> &Shared[T] in self {
+        unsafe("the value lives as long as it has an owner") {
+            return self.ptr.as_ref();
+        }
+    }
+
+    /// Counts one owner less, and says whether it was the last.
+    fn leave(&self) effects [] -> bool {
+        let owners: &Cell[usize] = &self.shared().owners;
+        let left: usize = owners.get().wrapping_sub(1);
+        owners.set(left);
+        return left == 0;
+    }
+}
+
+impl[T: Clone] Rc[T] {
+    /// The value for changing it. If others have it or know it, this gets a clone of its own first.
+    pub fn make_mut(this: &mut Rc[T]) effects [alloc, trap] -> &mut T in this {
+        if this.shared().owners.get() != 1 or this.shared().weak.get() != 1 {
+            *this = Rc.new((**this).clone());
+        }
+        unsafe("this is the only owner, and it is borrowed exclusively") {
+            return this.ptr.to_mut().value.ptr().to_mut();
+        }
+    }
+}
+
+/// Counts one less that knows a value, and frees the memory after the last one.
+fn forgotten[ref T](p: PtrMut[Shared[T]]) effects [] {
+    unsafe("whoever calls this is counted, and does not use the memory any more") {
+        let weak: &Cell[usize] = &p.to_ref().weak;
+        let left: usize = weak.get().wrapping_sub(1);
+        weak.set(left);
+        if left == 0 {
+            let _ = Box.from_raw(p);
+        }
+    }
+}
+
+impl[ref T] Clone for Rc[T] {
+    /// Another owner of the same value.
+    fn clone(&self) effects [] -> Rc[T] in *self {
+        // There cannot be more owners than memory has room for, so the count never wraps.
+        let owners: &Cell[usize] = &self.shared().owners;
+        owners.set(owners.get().wrapping_add(1));
+        return Rc(ptr: self.ptr);
+    }
+}
+
+impl[ref T] Drop for Rc[T] {
+    fn drop(&mut self) effects [] {
+        if self.leave() {
+            unsafe("nobody else has the value any more, and `upgrade` gives no new owner") {
+                self.ptr.to_mut().value.ptr().destroy();
+            }
+            forgotten(self.ptr);
+        }
+    }
+}
+
+impl[ref T] core.ops.Deref for Rc[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        return self.shared().value.get();
+    }
+}
+
+impl[ref T: Format] Format for Rc[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+impl[ref T: PartialEq] PartialEq for Rc[T] {
+    /// Whether the values are equal.
+    fn eq(&self, other: &Rc[T]) -> bool {
+        return **self == **other;
+    }
+}
+
+impl[ref T: Eq] Eq for Rc[T] {
+}
+
+impl[ref T: PartialOrd] PartialOrd for Rc[T] {
+    fn partial_cmp(&self, other: &Rc[T]) -> Option[core.cmp.Ordering] {
+        return (**self).partial_cmp(&**other);
+    }
+}
+
+impl[ref T: Ord] Ord for Rc[T] {
+    fn cmp(&self, other: &Rc[T]) -> core.cmp.Ordering {
+        return (**self).cmp(&**other);
+    }
+}
+
+impl[ref T: Hash] Hash for Rc[T] {
+    fn hash[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+impl[T: Default] Default for Rc[T] {
+    fn default() effects [alloc, trap] -> Rc[T] {
+        return Rc.new(T.default());
+    }
+}
+
+/// Knows a value that `Rc`s own, and does not keep it. This is for a link back to an owner, such as from a child to its
+/// parent: with an `Rc` in both directions, neither would ever end.
+pub struct Weak[ref T] {
+    /// Null if there has never been a value.
+    ptr: PtrMut[Shared[T]],
+}
+
+impl[ref T] Weak[T] {
+    /// One that knows nothing yet.
+    pub fn new() effects [] -> Weak[T] {
+        return Weak(ptr: PtrMut.null());
+    }
+
+    /// Another owner of the value, or `none` if it has ended.
+    pub fn upgrade(&self) effects [] -> Option[Rc[T]] in *self {
+        if self.ptr.is_null() {
+            return Option.none;
+        }
+        unsafe("the counts are there as long as there is a `Weak`") {
+            let owners: &Cell[usize] = &self.ptr.to_ref().owners;
+            if owners.get() == 0 {
+                return Option.none;
+            }
+            owners.set(owners.get().wrapping_add(1));
+        }
+        return Option.some(Rc(ptr: self.ptr));
+    }
+
+    /// How many owners the value has.
+    pub fn strong_count(&self) effects [] -> usize {
+        if self.ptr.is_null() {
+            return 0;
+        }
+        unsafe("the counts are there as long as there is a `Weak`") {
+            return self.ptr.to_ref().owners.get();
+        }
+    }
+
+    /// Whether two of them know the same value.
+    pub fn ptr_eq(&self, other: &Weak[T]) effects [] -> bool {
+        return self.ptr == other.ptr;
+    }
+}
+
+impl[ref T] Clone for Weak[T] {
+    fn clone(&self) effects [] -> Weak[T] in *self {
+        if not self.ptr.is_null() {
+            unsafe("the counts are there as long as there is a `Weak`") {
+                let weak: &Cell[usize] = &self.ptr.to_ref().weak;
+                weak.set(weak.get().wrapping_add(1));
+            }
+        }
+        return Weak(ptr: self.ptr);
+    }
+}
+
+impl[ref T] Drop for Weak[T] {
+    fn drop(&mut self) effects [] {
+        if not self.ptr.is_null() {
+            forgotten(self.ptr);
+        }
+    }
+}
+
+impl[ref T] Default for Weak[T] {
+    fn default() effects [] -> Weak[T] {
+        return Weak.new();
+    }
+}
+
+impl[ref T] Format for Weak[T] {
+    /// The value may lead back here, so it is not shown.
+    fn format(&self, out: &mut Formatter) {
+        out.write_str("(weak)");
+    }
+}

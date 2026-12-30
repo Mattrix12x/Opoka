@@ -1,0 +1,315 @@
+use alloc.btree.BTreeMap;
+use alloc.map.HashMap;
+use alloc.map.HashSet;
+use std.io;
+
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+struct Cell {
+    letter: u8,
+    number: u8,
+}
+
+enum Formula {
+    number(i64),
+    cell(Cell),
+    sum(a: Cell, b: Cell),
+    two(how: u8, a: Box[Formula], b: Box[Formula]),
+}
+
+struct Syntax {
+}
+
+@derive(Copy, Clone)
+enum Mistake {
+    syntax,
+    circle,
+    overflow,
+    division,
+    needs(Cell),
+}
+
+struct Parser {
+    s: Vec[u8],
+    at: usize,
+}
+
+impl Parser {
+    fn here(&mut self) -> u8 {
+        while self.at < self.s.len() and self.s[self.at] == b' ' {
+            self.at += 1;
+        }
+        return self.at < self.s.len() ? self.s[self.at] : 0;
+    }
+
+    fn take(&mut self, c: u8) fails Syntax {
+        if self.here() != c {
+            fail Syntax();
+        }
+        self.at += 1;
+    }
+
+    fn digits(&mut self) effects [alloc, trap] -> String {
+        var out: String = String.new();
+        while self.at < self.s.len() and self.s[self.at] >= b'0' and self.s[self.at] <= b'9' {
+            out.push(char.from(self.s[self.at]));
+            self.at += 1;
+        }
+        return out;
+    }
+
+    fn cell(&mut self) fails Syntax effects [alloc, trap] -> Cell {
+        let c: u8 = self.here();
+        if c < b'A' or c > b'Z' {
+            fail Syntax();
+        }
+        self.at += 1;
+        let n: String = self.digits();
+        if n.is_empty() or n.len() > 2 or n.starts_with('0') {
+            fail Syntax();
+        }
+        return Cell(letter: c, number: n.parse() catch _ => fail Syntax());
+    }
+
+    fn value(&mut self) fails Syntax effects [alloc, trap] -> Formula {
+        let c: u8 = self.here();
+        if c >= b'0' and c <= b'9' {
+            let n: i64 = self.digits().parse() catch _ => fail Syntax();
+            return Formula.number(n);
+        }
+        if c == b'(' {
+            self.at += 1;
+            let x: Formula = try self.added();
+            try self.take(b')');
+            return x;
+        }
+        if c == b's' {
+            for w in "sum".bytes() {
+                if self.at >= self.s.len() or self.s[self.at] != w {
+                    fail Syntax();
+                }
+                self.at += 1;
+            }
+            try self.take(b'(');
+            let a: Cell = try self.cell();
+            try self.take(b':');
+            let b: Cell = try self.cell();
+            try self.take(b')');
+            if a.letter > b.letter or a.number > b.number {
+                fail Syntax();
+            }
+            return Formula.sum(a: a, b: b);
+        }
+        return Formula.cell(try self.cell());
+    }
+
+    fn times(&mut self) fails Syntax effects [alloc, trap] -> Formula {
+        var x: Formula = try self.value();
+        loop {
+            let c: u8 = self.here();
+            if c != b'*' and c != b'/' {
+                return x;
+            }
+            self.at += 1;
+            x = Formula.two(how: c, a: Box.new(x), b: Box.new(try self.value()));
+        }
+    }
+
+    fn added(&mut self) fails Syntax effects [alloc, trap] -> Formula {
+        var x: Formula = try self.times();
+        loop {
+            let c: u8 = self.here();
+            if c != b'+' and c != b'-' {
+                return x;
+            }
+            self.at += 1;
+            x = Formula.two(how: c, a: Box.new(x), b: Box.new(try self.times()));
+        }
+    }
+}
+
+fn parse(f: str) fails Syntax effects [alloc, trap] -> Formula {
+    var p: Parser = Parser(s: f.as_bytes().to_vec(), at: 0);
+    let x: Formula = try p.added();
+    if p.here() != 0 {
+        fail Syntax();
+    }
+    return x;
+}
+
+fn square(a: Cell, b: Cell) effects [alloc, trap] -> Vec[Cell] {
+    var out: Vec[Cell] = Vec.new();
+    for c in a.letter..=b.letter {
+        for n in a.number..=b.number {
+            out.push(Cell(letter: c, number: n));
+        }
+    }
+    return out;
+}
+
+fn leads(f: &Formula, to: &mut Vec[Cell]) effects [alloc, trap] {
+    match f {
+        Formula.number(_) => {
+        }
+        Formula.cell(c) => to.push(*c),
+        Formula.sum(a, b) => to.extend(square(*a, *b)),
+        Formula.two(how: _, a, b) => {
+            leads(a, to);
+            leads(b, to);
+        }
+    }
+}
+
+struct Sheet {
+    cells: BTreeMap[Cell, Option[Formula]],
+}
+
+impl Sheet {
+    fn more(&self, c: Cell, open: &mut Vec[Cell]) effects [alloc, trap] {
+        match self.cells.get(c) {
+            Option.some(Option.some(f)) => leads(f, open),
+            _ => {
+            }
+        }
+    }
+
+    fn circle(&self, c: Cell) effects [alloc, trap] -> bool {
+        var seen: HashSet[Cell] = HashSet.new();
+        var open: Vec[Cell] = Vec.new();
+        self.more(c, &mut open);
+        loop {
+            let x: Cell = open.pop() orelse return false;
+            if x == c {
+                return true;
+            }
+            if seen.insert(x) {
+                self.more(x, &mut open);
+            }
+        }
+    }
+
+    fn value(
+        &self,
+        c: Cell,
+        done: &mut HashMap[Cell, Result[i64, Mistake]],
+    ) effects [alloc, trap] -> Result[i64, Mistake] {
+        match done.get(c) {
+            Option.some(v) => {
+                return *v;
+            }
+            Option.none => {
+            }
+        }
+        var v: Result[i64, Mistake] = Result.ok(0);
+        match self.cells.get(c) {
+            Option.none => {
+            }
+            Option.some(Option.none) => {
+                v = Result.err(Mistake.syntax);
+            }
+            Option.some(Option.some(f)) => {
+                if self.circle(c) {
+                    v = Result.err(Mistake.circle);
+                } else {
+                    v = Result.catching(
+                        fn [&self, f, &mut done] () fails Mistake effects [alloc, trap] -> i64 {
+                            return try self.run(f, &mut *done);
+                        },
+                    );
+                }
+            }
+        }
+        done.insert(c, v);
+        return v;
+    }
+
+    fn fetch(
+        &self,
+        c: Cell,
+        done: &mut HashMap[Cell, Result[i64, Mistake]],
+    ) fails Mistake effects [alloc, trap] -> i64 {
+        match self.value(c, done) {
+            Result.ok(n) => {
+                return n;
+            }
+            Result.err(_) => {
+                fail Mistake.needs(c);
+            }
+        }
+    }
+
+    fn run(
+        &self,
+        f: &Formula,
+        done: &mut HashMap[Cell, Result[i64, Mistake]],
+    ) fails Mistake effects [alloc, trap] -> i64 {
+        match f {
+            Formula.number(n) => {
+                return *n;
+            }
+            Formula.cell(c) => {
+                return try self.fetch(*c, done);
+            }
+            Formula.sum(a, b) => {
+                var n: i64 = 0;
+                for c in square(*a, *b) {
+                    n = n.checked_add(try self.fetch(c, done)) orelse fail Mistake.overflow;
+                }
+                return n;
+            }
+            Formula.two(how, a, b) => {
+                let x: i64 = try self.run(a, done);
+                let y: i64 = try self.run(b, done);
+                match *how {
+                    b'+' => {
+                        return x.checked_add(y) orelse fail Mistake.overflow;
+                    }
+                    b'-' => {
+                        return x.checked_sub(y) orelse fail Mistake.overflow;
+                    }
+                    b'*' => {
+                        return x.checked_mul(y) orelse fail Mistake.overflow;
+                    }
+                    _ => {
+                        if y == 0 {
+                            fail Mistake.division;
+                        }
+                        return x.checked_div(y) orelse fail Mistake.overflow;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no text");
+    var s: Sheet = Sheet(cells: BTreeMap.new());
+    for l in text.lines() {
+        if l.is_empty() {
+            continue;
+        }
+        let (name, f) = l.split_once('=') orelse trap("no formula");
+        let c: str = name.trim();
+        let number: u8 = c[1..c.len()].parse() catch _ => trap("no cell");
+        s.cells.insert(
+            Cell(letter: c.as_bytes()[0], number: number),
+            Result.catching(fn [f] () fails Syntax effects [alloc, trap] -> Formula {
+                return try parse(f);
+            }).ok(),
+        );
+    }
+    var done: HashMap[Cell, Result[i64, Mistake]] = HashMap.new();
+    for c in s.cells.keys() {
+        io.print(f"{char.from(c.letter)}{c.number} ");
+        match s.value(*c, &mut done) {
+            Result.ok(n) => io.println(f"= {n}"),
+            Result.err(Mistake.syntax) => io.println("error: syntax"),
+            Result.err(Mistake.circle) => io.println("error: circle"),
+            Result.err(Mistake.overflow) => io.println("error: overflow"),
+            Result.err(Mistake.division) => io.println("error: division by zero"),
+            Result.err(Mistake.needs(x)) => io.println(
+                f"error: needs {char.from(x.letter)}{x.number}",
+            ),
+        }
+    }
+}

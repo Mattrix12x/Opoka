@@ -1,0 +1,2713 @@
+Programs with their verdicts. A line `#### RULE name` or `#### accept name` starts one.
+
+#### MEM-5 moved in every round
+use alloc.string.String;
+fn take(s: String) {
+}
+fn f(s: String) {
+    loop {
+        take(s);
+    }
+}
+
+#### MEM-5 moved on one way
+use alloc.string.String;
+fn take(s: String) {
+}
+fn f(s: String, c: bool) -> usize {
+    if c {
+        take(s);
+    }
+    return s.len();
+}
+
+#### accept moved on a way that leaves
+use alloc.string.String;
+fn take(s: String) {
+}
+fn f(s: String, c: bool) -> usize {
+    if c {
+        take(s);
+        return 0;
+    }
+    return s.len();
+}
+
+#### MEM-5 never given a value
+fn f() -> u32 {
+    var x: u32;
+    return x;
+}
+
+#### MEM-5 given a value on one way
+fn f(c: bool) -> u32 {
+    var x: u32;
+    if c {
+        x = 1;
+    }
+    return x;
+}
+
+#### accept given a value on every way
+fn f(c: bool) -> u32 {
+    var x: u32;
+    if c {
+        x = 1;
+    } else {
+        x = 2;
+    }
+    return x;
+}
+
+#### accept moved and given a new value
+use alloc.string.String;
+fn take(s: String) {
+}
+fn f(first: String) -> usize {
+    var s: String = first;
+    take(s);
+    s = String.new();
+    return s.len();
+}
+
+#### MEM-5 a part is gone
+use alloc.string.String;
+struct Pair {
+    a: String,
+    b: String,
+}
+fn take(s: String) {
+}
+fn whole(p: &Pair) {
+}
+fn f(p: Pair) {
+    take(p.a);
+    whole(&p);
+}
+
+#### accept the other part is there
+use alloc.string.String;
+struct Pair {
+    a: String,
+    b: String,
+}
+fn take(s: String) {
+}
+fn f(p: Pair) -> usize {
+    take(p.a);
+    return p.b.len();
+}
+
+#### accept the part is given back
+use alloc.string.String;
+struct Pair {
+    a: String,
+    b: String,
+}
+fn take(s: String) {
+}
+fn whole(p: &Pair) {
+}
+fn f(first: Pair) {
+    var p: Pair = first;
+    take(p.a);
+    p.a = String.new();
+    whole(&p);
+}
+
+#### MEM-5 a part of nothing
+use alloc.string.String;
+struct Pair {
+    a: String,
+    b: String,
+}
+fn take(p: Pair) {
+}
+fn f(first: Pair) {
+    var p: Pair = first;
+    take(p);
+    p.a = String.new();
+}
+
+#### MEM-5 moved twice in one call
+use alloc.string.String;
+fn two(a: String, b: String) {
+}
+fn f(s: String) {
+    two(s, s);
+}
+
+#### MEM-5 moved before a deferred block needs it
+use alloc.string.String;
+fn take(s: String) {
+}
+fn look(s: &String) {
+}
+fn f(s: String) {
+    defer {
+        look(&s);
+    }
+    take(s);
+}
+
+#### MEM-5 captured by value and used
+use alloc.string.String;
+fn f(s: String) -> usize {
+    let g = fn [s] () -> usize {
+        return s.len();
+    };
+    return g() + s.len();
+}
+
+#### MEM-3 out of a borrow
+use alloc.string.String;
+struct Named {
+    name: String,
+}
+fn f(n: &Named) -> String {
+    return n.name;
+}
+
+#### MEM-3 out of an exclusive borrow
+use alloc.string.String;
+fn f(s: &mut String) -> String {
+    return *s;
+}
+
+#### accept exchanged through an exclusive borrow
+use alloc.string.String;
+fn f(s: &mut String) -> String {
+    return core.mem.replace(s, String.new());
+}
+
+#### MEM-3 out of a vector
+use alloc.string.String;
+use alloc.vec.Vec;
+fn f(v: Vec[String]) -> String {
+    return v[0];
+}
+
+#### MEM-3 out of an array
+use alloc.string.String;
+fn f(a: [String; 2], i: usize) -> String {
+    return a[i];
+}
+
+#### MEM-3 out of a box
+use alloc.boxed.Box;
+use alloc.string.String;
+fn f(b: Box[String]) -> String {
+    return *b;
+}
+
+#### MEM-3 out of a type with a destructor
+use alloc.string.String;
+struct Guard {
+    name: String,
+}
+impl Drop for Guard {
+    fn drop(&mut self) effects [] {
+    }
+}
+fn f(g: Guard) -> String {
+    return g.name;
+}
+
+#### MEM-3 out of a pattern through a borrow
+use alloc.string.String;
+fn f(o: &Option[String]) -> String {
+    match *o {
+        Option.some(s) => {
+            return s;
+        }
+        Option.none => {
+            return String.new();
+        }
+    }
+}
+
+#### MEM-11 outlives a block
+fn f() -> u32 {
+    let a: u32 = 1;
+    var r: &u32 = &a;
+    {
+        let b: u32 = 2;
+        r = &b;
+    }
+    return *r;
+}
+
+#### accept given back before the block ends
+fn f() -> u32 {
+    let a: u32 = 1;
+    var r: &u32 = &a;
+    {
+        let b: u32 = 2;
+        r = &b;
+        r = &a;
+    }
+    return *r;
+}
+
+#### MEM-11 carried into the next round
+fn f(n: u32) -> u32 {
+    let a: u32 = 1;
+    var r: &u32 = &a;
+    var sum: u32 = 0;
+    for i in 0..n {
+        sum += *r;
+        let b: u32 = i;
+        r = &b;
+    }
+    return sum;
+}
+
+#### MEM-11 looked at by a destructor
+use core.cell.Cell;
+ref struct Noisy {
+    log: &Cell[u32],
+}
+impl Drop for Noisy {
+    fn drop(&mut self) effects [] {
+        self.log.set(1);
+    }
+}
+fn f() {
+    var n: Option[Noisy] = Option.none;
+    let log: Cell[u32] = Cell.new(0);
+    n = Option.some(Noisy(log: &log));
+}
+
+#### accept nothing looks at it at the end
+ref struct Quiet {
+    value: &u32,
+}
+fn f() {
+    var n: Option[Quiet] = Option.none;
+    let x: u32 = 0;
+    n = Option.some(Quiet(value: &x));
+}
+
+#### MEM-19 a view of a parameter that is owned
+use alloc.vec.Vec;
+fn f(v: Vec[u8]) -> Span[u8] in v {
+    return v.span();
+}
+
+#### MEM-19 through a variable
+fn f(a: &u32, b: &u32, c: bool) -> &u32 in a {
+    var r: &u32 = a;
+    if c {
+        r = b;
+    }
+    return r;
+}
+
+#### accept named twice
+fn f(a: &u32, b: &u32, c: bool) -> &u32 in [a, b] {
+    var r: &u32 = a;
+    if c {
+        r = b;
+    }
+    return r;
+}
+
+#### MEM-19 through a call that passes it on
+fn same[ref T](x: T) -> T in x {
+    return x;
+}
+fn f(g: &u32) -> &u32 in g {
+    let x: u32 = 1;
+    return same(&x);
+}
+
+#### accept returned on one way and changed on the other
+use alloc.vec.Vec;
+fn first_or_push(v: &mut Vec[u32]) effects [alloc, trap] -> &u32 in v {
+    match v.get(0) {
+        Option.some(x) => {
+            return x;
+        }
+        Option.none => {
+        }
+    }
+    v.push(1);
+    return &v[0];
+}
+
+#### accept walking a list
+use alloc.boxed.Box;
+struct Node {
+    value: u32,
+    next: Option[Box[Node]],
+}
+fn last(head: &mut Node) -> &mut u32 in head {
+    var at: &mut Node = head;
+    loop {
+        if at.next.is_none() {
+            return &mut at.value;
+        }
+        match &mut at.next {
+            Option.some(n) => {
+                at = &mut **n;
+            }
+            Option.none => trap("checked"),
+        }
+    }
+}
+
+#### MEM-12 assigned while lent
+fn f() -> u32 {
+    var x: u32 = 1;
+    let r: &u32 = &x;
+    x = 2;
+    return *r;
+}
+
+#### accept assigned after the last use
+fn f() -> u32 {
+    var x: u32 = 1;
+    let r: &u32 = &x;
+    let y: u32 = *r;
+    x = 2;
+    return x + y;
+}
+
+#### MEM-12 moved while lent
+use alloc.string.String;
+fn take(s: String) {
+}
+fn f(s: String) -> usize {
+    let r: str = s.as_str();
+    take(s);
+    return r.len();
+}
+
+#### MEM-13 read while lent exclusively
+fn f() -> u32 {
+    var x: u32 = 1;
+    let r: &mut u32 = &mut x;
+    let y: u32 = x;
+    *r = 2;
+    return y;
+}
+
+#### MEM-12 the box is replaced
+use alloc.boxed.Box;
+fn f() effects [alloc, trap] -> u32 {
+    var b: Box[u32] = Box.new(1);
+    let r: &u32 = &*b;
+    b = Box.new(2);
+    return *r;
+}
+
+#### accept methods on different fields
+use alloc.vec.Vec;
+struct Two {
+    a: Vec[u32],
+    b: Vec[u32],
+}
+impl Two {
+    fn copy(&mut self) effects [alloc, trap] {
+        for x in self.a.span() {
+            self.b.push(*x);
+        }
+    }
+}
+
+#### MEM-13 a method on the whole
+use alloc.vec.Vec;
+struct Two {
+    a: Vec[u32],
+    b: Vec[u32],
+}
+impl Two {
+    fn grow(&mut self) effects [alloc, trap] {
+        self.b.push(1);
+    }
+    fn copy(&mut self) effects [alloc, trap] {
+        for x in self.a.span_mut() {
+            self.grow();
+            *x += 1;
+        }
+    }
+}
+
+#### MEM-13 two elements at once
+fn f(a: &mut [u32; 4], i: usize, j: usize) {
+    let x: &mut u32 = &mut a[i];
+    let y: &mut u32 = &mut a[j];
+    *x = 1;
+    *y = 2;
+}
+
+#### accept two views that do not meet
+fn f(v: SpanMut[u32]) {
+    let (a, b) = v.split_at_mut(2);
+    var x: SpanMut[u32] = a;
+    var y: SpanMut[u32] = b;
+    x[0] = 1;
+    y[0] = 2;
+    x[1] = 3;
+}
+
+#### MEM-13 parts of an exclusive view that meet
+fn f(v: SpanMut[u32]) {
+    var w: SpanMut[u32] = v;
+    var a: SpanMut[u32] = w[0..2];
+    var b: SpanMut[u32] = w[1..3];
+    a[0] = 1;
+    b[0] = 2;
+}
+
+#### accept each element of a loop is its own
+fn largest(v: SpanMut[u32], first: &mut u32) {
+    var best: &mut u32 = first;
+    for x in v {
+        if *x > *best {
+            best = x;
+        }
+    }
+    *best = 0;
+}
+
+#### MEM-13 the same element in every round
+fn f(v: SpanMut[u32], first: &mut u32) {
+    var w: SpanMut[u32] = v;
+    var best: &mut u32 = first;
+    for i in 0..3_u32 {
+        let x: &mut u32 = &mut w[0];
+        *best = i;
+        best = x;
+    }
+}
+
+#### MEM-12 a closure has it
+fn call(f: &mut fn()) {
+    f();
+}
+fn f() -> u32 {
+    var n: u32 = 1;
+    let g = fn [&n] () -> u32 {
+        return *n;
+    };
+    n = 2;
+    return g();
+}
+
+#### accept a closure that is done
+fn f() -> u32 {
+    var n: u32 = 1;
+    var add = fn [&mut n] () {
+        *n += 1;
+    };
+    add();
+    add();
+    n += 1;
+    return n;
+}
+
+#### accept two calls of a closure that only reads
+fn f() -> u32 {
+    let n: u32 = 1;
+    let g = fn [&n] () -> u32 {
+        return *n;
+    };
+    let h = &g;
+    return g() + h() + g();
+}
+
+#### MEM-24 a closure keeps its argument
+fn f() {
+    var best: str = "";
+    var keep = fn [&mut best] (s: str) {
+        *best = s;
+    };
+    keep("x");
+}
+
+#### MEM-11 a closure stores a capture in a capture
+use alloc.string.String;
+fn f() effects [alloc, trap] -> usize {
+    var best: str = "";
+    {
+        let s: String = String.from("long");
+        let t: str = s.as_str();
+        var keep = fn [&mut best, t] () {
+            *best = t;
+        };
+        keep();
+    }
+    return best.len();
+}
+
+#### accept a closure that stores nothing leaves the variable alone
+fn f() -> usize {
+    var best: str = "";
+    {
+        let n: usize = 3;
+        var keep = fn [&mut best, &n] () {
+            if best.len() < *n {
+                *best = "";
+            }
+        };
+        keep();
+    }
+    return best.len();
+}
+
+#### MEM-11 stored through a clause
+ref struct Slot {
+    value: &u32,
+}
+fn fill(slot: &mut Slot in v, v: &u32) {
+    slot.value = v;
+}
+fn f() -> u32 {
+    let a: u32 = 1;
+    var s: Slot = Slot(value: &a);
+    {
+        let b: u32 = 2;
+        fill(&mut s, &b);
+    }
+    return *s.value;
+}
+
+#### MEM-11 stored through a function pointer
+ref struct Slot {
+    value: &u32,
+}
+fn fill(slot: &mut Slot in v, v: &u32) {
+    slot.value = v;
+}
+fn f() -> u32 {
+    let a: u32 = 1;
+    var s: Slot = Slot(value: &a);
+    let g: fn(&mut Slot, &u32) = fill;
+    {
+        let b: u32 = 2;
+        g(&mut s, &b);
+    }
+    return *s.value;
+}
+
+#### MEM-11 stored through a borrow of a borrow
+ref struct Slot {
+    value: &u32,
+}
+fn f() -> u32 {
+    let a: u32 = 1;
+    var s: Slot = Slot(value: &a);
+    {
+        let b: u32 = 2;
+        let r: &mut Slot = &mut s;
+        let q: &mut Slot = &mut *r;
+        q.value = &b;
+    }
+    return *s.value;
+}
+
+#### MEM-24 what another parameter refers to
+ref struct Slot {
+    value: &u32,
+}
+fn copy(to: &mut Slot, from: &Slot) {
+    to.value = from.value;
+}
+
+#### accept what another parameter refers to, named
+ref struct Slot {
+    value: &u32,
+}
+fn copy(to: &mut Slot in *from, from: &Slot) {
+    to.value = from.value;
+}
+
+#### MEM-24 a borrow of itself
+ref struct Own {
+    bytes: [u8; 4],
+    view: Span[u8],
+}
+impl Own {
+    fn tie(&mut self) {
+        self.view = self.bytes.span();
+    }
+}
+
+#### MEM-24 a borrow of a local
+ref struct Slot {
+    value: &u32,
+}
+fn f(s: &mut Slot) {
+    let x: u32 = 1;
+    s.value = &x;
+}
+
+#### accept exchanged with a clause for each
+fn exchange(a: &mut str in *b, b: &mut str in *a) {
+    core.mem.swap(a, b);
+}
+
+#### MEM-1 a temporary is gone
+use alloc.string.String;
+fn make() effects [alloc, trap] -> String {
+    return String.from("x");
+}
+fn f() effects [alloc, trap] -> usize {
+    let s: str = make().as_str();
+    return s.len();
+}
+
+#### accept a temporary inside a statement
+use alloc.string.String;
+fn make() effects [alloc, trap] -> String {
+    return String.from("x");
+}
+fn f() effects [alloc, trap] -> usize {
+    return make().as_str().len();
+}
+
+#### MEM-1 an f-string that is kept
+fn f(x: u32) effects [trap] {
+    let a = f"{x}";
+    let b: u32 = x;
+    use_it(a);
+}
+fn use_it[effect E](a: core.fmt.Args[E]) {
+}
+
+#### MEM-12 a guard changes what is matched
+fn clear(o: &mut Option[u32]) -> bool {
+    *o = Option.none;
+    return true;
+}
+fn f(first: Option[u32]) -> u32 {
+    var o: Option[u32] = first;
+    match o {
+        Option.some(x) if clear(&mut o) => {
+            return x;
+        }
+        _ => {
+            return 0;
+        }
+    }
+}
+
+#### accept a guard looks at what is matched
+fn even(o: &Option[u32]) -> bool {
+    return o.is_some();
+}
+fn f(first: Option[u32]) -> u32 {
+    var o: Option[u32] = first;
+    match o {
+        Option.some(x) if even(&o) => {
+            return x;
+        }
+        _ => {
+            return 0;
+        }
+    }
+}
+
+#### accept the receiver is borrowed last
+use alloc.vec.Vec;
+fn f(v: &mut Vec[usize]) effects [alloc, trap] {
+    v.push(v.len());
+    v.insert(v.len() - 1, v[0]);
+}
+
+#### accept given to a function that gives it back
+fn next(x: &mut u32) -> u32 {
+    *x += 1;
+    return *x;
+}
+fn f() -> u32 {
+    var x: u32 = 1;
+    x = next(&mut x);
+    x = next(&mut x) + next(&mut x);
+    return x;
+}
+
+#### MEM-13 two results of one owner
+struct Cells {
+    a: u32,
+}
+impl Cells {
+    fn at(&mut self) -> &mut u32 in self {
+        return &mut self.a;
+    }
+}
+fn f(c: &mut Cells) {
+    let x: &mut u32 = c.at();
+    let y: &mut u32 = c.at();
+    *x = 1;
+    *y = 1;
+}
+
+#### MEM-13 a trait object keeps the borrow
+trait Source {
+    fn part(&mut self) -> &mut u32 in self;
+}
+fn f(s: &mut dyn Source) {
+    let x: &mut u32 = s.part();
+    let y: &mut u32 = s.part();
+    *x = 1;
+    *y = 1;
+}
+
+#### accept fields of an exclusive borrow, one by one
+struct Pair {
+    a: u32,
+    b: u32,
+}
+fn both(p: &mut Pair) -> (&mut u32, &mut u32) in p {
+    return (&mut p.a, &mut p.b);
+}
+
+#### MEM-13 an exclusive borrow moves into a struct
+ref struct Holder {
+    x: &mut u32,
+}
+fn f() {
+    var n: u32 = 0;
+    let h: Holder = Holder(x: &mut n);
+    n = 1;
+    *h.x = 2;
+}
+
+#### MEM-5 an exclusive borrow is not copied
+ref struct Holder {
+    x: &mut u32,
+}
+fn f(h: Holder) {
+    let a: Holder = h;
+    *h.x = 2;
+}
+
+#### TYP-31 one arm forgets it
+linear struct Token {
+    id: u32,
+}
+fn finish(t: Token) {
+    let Token(id) = t;
+}
+fn f(o: Option[Token]) {
+    match o {
+        Option.some(_) => {
+        }
+        Option.none => {
+        }
+    }
+}
+
+#### accept every arm takes it
+linear struct Token {
+    id: u32,
+}
+fn finish(t: Token) {
+    let Token(id) = t;
+}
+fn f(o: Option[Token]) {
+    match o {
+        Option.some(t) => {
+            finish(t);
+        }
+        Option.none => {
+        }
+    }
+}
+
+#### TYP-31 half of a pair
+linear struct Token {
+    id: u32,
+}
+fn finish(t: Token) {
+    let Token(id) = t;
+}
+fn f(p: (Token, Token)) {
+    let (a, _) = p;
+    finish(a);
+}
+
+#### TYP-31 replaced
+linear struct Token {
+    id: u32,
+}
+fn finish(t: Token) {
+    let Token(id) = t;
+}
+fn f() {
+    var t: Token = Token(id: 1);
+    t = Token(id: 2);
+    finish(t);
+}
+
+#### TYP-31 thrown away
+linear struct Token {
+    id: u32,
+}
+fn make() -> Token {
+    return Token(id: 1);
+}
+fn f() {
+    let _ = make();
+}
+
+#### TYP-32 left by a return
+linear struct Token {
+    id: u32,
+}
+fn finish(t: Token) {
+    let Token(id) = t;
+}
+fn f(c: bool) {
+    let t: Token = Token(id: 1);
+    if c {
+        return;
+    }
+    finish(t);
+}
+
+#### TYP-32 left by a break
+linear struct Token {
+    id: u32,
+}
+fn finish(t: Token) {
+    let Token(id) = t;
+}
+fn f(c: bool) {
+    loop {
+        let t: Token = Token(id: 1);
+        if c {
+            break;
+        }
+        finish(t);
+    }
+}
+
+#### accept consumed on every way
+linear struct Token {
+    id: u32,
+}
+fn finish(t: Token) {
+    let Token(id) = t;
+}
+fn f(c: bool) -> Token {
+    let t: Token = Token(id: 1);
+    if c {
+        finish(t);
+        return Token(id: 2);
+    }
+    return t;
+}
+
+#### TYP-31 in a generic function
+fn lose[linear T](x: T) {
+}
+
+#### accept the end of a program is no loss
+linear struct Token {
+    id: u32,
+}
+fn f() {
+    let t: Token = Token(id: 1);
+    trap("stop");
+}
+
+#### MEM-25 a closure returns what it has captured
+use alloc.string.String;
+fn f(s: String) -> usize {
+    let g = fn [s] (x: str) -> str in x {
+        return s.as_str();
+    };
+    return g("").len();
+}
+
+#### accept a closure returns its argument
+fn f() -> usize {
+    let g = fn (x: str) -> str in x {
+        return x.trim();
+    };
+    return g(" a ").len();
+}
+
+#### MEM-11 a closure returns its argument, which ends
+use alloc.string.String;
+fn f() effects [alloc, trap] -> usize {
+    let g = fn (x: str) -> str in x {
+        return x.trim();
+    };
+    var r: str = "";
+    {
+        let s: String = String.from(" a ");
+        r = g(s.as_str());
+    }
+    return r.len();
+}
+
+#### MEM-11 through a generic function that calls a closure
+use alloc.string.String;
+fn apply[ref F: Fn(str) -> str](f: &F, x: str) -> str in x {
+    return f(x);
+}
+fn f() effects [alloc, trap] -> usize {
+    var r: str = "";
+    {
+        let s: String = String.from(" a ");
+        r = apply(&fn (x: str) -> str in x {
+            return x.trim();
+        }, s.as_str());
+    }
+    return r.len();
+}
+
+#### MEM-12 the arena is used
+use alloc.arena.Arena;
+use alloc.boxed.Box;
+fn take(a: Arena) {
+}
+fn f() effects [alloc, trap] -> u32 {
+    let a: Arena = Arena.new();
+    let b: Box[u32, &Arena] = Box.new_in(1, &a);
+    take(a);
+    return *b;
+}
+
+#### accept static data outlives everything
+fn f(c: bool) -> static str {
+    var s: static str = "a";
+    if c {
+        s = "b";
+    }
+    let r: &static str = &s;
+    return *r;
+}
+
+#### MEM-5 a variable of a loop has no value on some of the ways
+fn take(s: Option[String]) {}
+fn f(n: u32) effects [alloc, trap] {
+    for i in 0..n {
+        var x: Option[String];
+        if i > 3 {
+            x = Option.some(String.from("a"));
+        }
+        take(x);
+    }
+}
+
+#### accept a view of static data is static
+struct Feature {
+    name: static str,
+    implies: static Span[static str],
+}
+static BOTH: [static str; 2] = ["a", "b"];
+static ALL: [Feature; 2] = [
+    Feature(name: "x", implies: BOTH.span()),
+    Feature(name: "y", implies: BOTH.span()[1..2]),
+];
+static VIEW: static Span[Feature] = ALL.span();
+ref struct Two {
+    a: &Feature,
+    b: str,
+}
+fn same[ref T](x: T) -> T in x {
+    return x;
+}
+fn two() -> static Two {
+    return Two(a: &ALL[0], b: ALL[0].name);
+}
+fn one(c: bool) -> static &Feature {
+    let v: static Span[Feature] = same(ALL.span());
+    if c {
+        return &VIEW[0];
+    }
+    return &v[1];
+}
+
+#### TYP-3 a view of a local is not static
+fn f() -> static Span[u32] {
+    let x: [u32; 2] = [1, 2];
+    return x.span();
+}
+
+#### TYP-3 what a function borrows from its caller is not static
+fn f(x: &[u32; 2]) -> static Span[u32] {
+    return x.span();
+}
+
+#### TYP-3 a part of an exclusive borrow is not static, because the borrow can be used again
+fn f(m: static &mut (u32, u32)) -> static &u32 {
+    let r: static &u32 = &m.0;
+    m.0 = 2;
+    return r;
+}
+
+#### TYP-3 a view made from an exclusive one is not static
+fn part(m: &mut [u32; 2]) -> Span[u32] in m {
+    return m.span();
+}
+fn f(m: static &mut [u32; 2]) -> static Span[u32] {
+    let r: static Span[u32] = part(m);
+    m[0] = 2;
+    return r;
+}
+
+#### TYP-3 a borrow of a static that changes is not static
+static var COUNT: [u32; 2] = [1, 2];
+fn f() -> static &u32 {
+    unsafe("nobody else uses it") {
+        return &COUNT[0];
+    }
+}
+
+#### TYP-14 an exclusive borrow is not copied by being static
+fn f(m: static &mut u32) -> [static &mut u32; 2] {
+    return [m; 2];
+}
+
+#### TYP-34 an implementation borrows from more than its trait says
+trait Pick {
+    fn pick(&self, a: &u32, b: &u32) -> &u32 in a;
+}
+struct Second {
+}
+impl Pick for Second {
+    fn pick(&self, a: &u32, b: &u32) -> &u32 in b {
+        return b;
+    }
+}
+
+#### TYP-34 an implementation stores what its trait does not say
+ref struct Slot {
+    value: &u32,
+}
+trait Fill {
+    fn fill(&self, s: &mut Slot, v: &u32);
+}
+struct Filler {
+}
+impl Fill for Filler {
+    fn fill(&self, s: &mut Slot in v, v: &u32) {
+        s.value = v;
+    }
+}
+
+#### accept an implementation borrows from less
+trait Pick {
+    fn pick(&self, a: &u32, b: &u32) -> &u32 in [a, b];
+}
+struct Second {
+}
+impl Pick for Second {
+    fn pick(&self, a: &u32, b: &u32) -> &u32 in b {
+        return b;
+    }
+}
+
+#### accept a value is assigned to itself
+struct Owner {
+    id: u32,
+}
+impl Drop for Owner {
+    fn drop(&mut self) effects [] {
+    }
+}
+fn same(a: Owner) effects [] {
+    var v: Owner = a;
+    v = v;
+    let _ = v.id;
+}
+
+#### accept a place is assigned from a borrow of it that ends there
+struct Pair {
+    a: u32,
+    b: u32,
+}
+fn copy(p: &mut Pair) effects [] {
+    let a: &u32 = &p.a;
+    p.b = *a;
+    p.a = *a;
+}
+
+#### MEM-12 a place is assigned from a borrow of it that is used again
+struct Pair {
+    a: u32,
+    b: u32,
+}
+fn copy(p: &mut Pair) effects [] {
+    let a: &u32 = &p.a;
+    p.a = *a;
+    p.b = *a;
+}
+
+#### accept what a moved value borrowed is free again
+struct Pair {
+    a: u32,
+}
+ref struct Look {
+    at: &Pair,
+}
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+    }
+}
+fn end(l: Look) effects [] {
+}
+fn use_(p: &mut Pair, now: bool) effects [] {
+    let l: Look = Look(at: &*p);
+    if now {
+        end(l);
+        p.a = 1;
+    }
+}
+
+#### MEM-5 one value is both elements of an array
+struct Owner {
+    id: u32,
+}
+fn twice(a: Owner) effects [] {
+    let _ = [a, a];
+}
+
+#### MEM-5 one value is both fields of a struct
+struct Owner {
+    id: u32,
+}
+struct Two {
+    x: Owner,
+    y: Owner,
+}
+fn twice(a: Owner) effects [] {
+    let _ = Two(x: a, y: a);
+}
+
+#### MEM-5 a value is moved into a tuple that also reads it
+struct Owner {
+    id: u32,
+}
+fn twice(a: Owner) effects [] {
+    let _ = (a, a.id);
+}
+
+#### accept a value is read by a tuple before it moves in
+struct Owner {
+    id: u32,
+}
+fn once(a: Owner) effects [] {
+    let _ = (a.id, a);
+}
+
+#### MEM-13 a variable that borrows from itself is used again
+ref struct Out {
+    to: &mut u32,
+}
+fn inner(o: &mut Out) effects [] -> &mut u32 in o {
+    return &mut *o.to;
+}
+fn use_(n: &mut u32) effects [] {
+    var o: Out = Out(to: &mut *n);
+    o = Out(to: inner(&mut o));
+    *o.to = 1;
+}
+
+#### MEM-13 a borrow is used while a closure has what it leads to
+fn f(total: &mut u32) {
+    var add = fn [&mut total] () {
+        *total += 1;
+    };
+    *total = 5;
+    add();
+}
+
+#### accept a borrow is used before and after a closure has what it leads to
+fn f(total: &mut u32) {
+    *total = 1;
+    var add = fn [&mut total] () {
+        *total += 1;
+    };
+    add();
+    add();
+    *total += 1;
+}
+
+#### MEM-12 what a closure reads through a borrow is changed
+fn f(total: &mut u32) -> u32 {
+    let get = fn [&total] () -> u32 {
+        return *total;
+    };
+    *total = 5;
+    return get();
+}
+
+#### accept a shared borrow is captured and stays usable
+fn f(total: &u32) -> u32 {
+    let get = fn [&total] () -> u32 {
+        return *total;
+    };
+    return *total + get();
+}
+
+#### MEM-10 what a shared borrow leads to is captured to be changed
+fn f(total: &u32) {
+    var add = fn [&mut total] () {
+        *total += 1;
+    };
+    add();
+}
+
+#### accept a callable that borrows nothing is kept
+struct Keep[F] {
+    f: F,
+}
+fn keep[F: Fn() -> u32](f: static F) -> Keep[static F] {
+    return Keep(f: f);
+}
+fn f(n: u32) -> u32 {
+    let k = keep(fn [n] () -> u32 {
+        return n;
+    });
+    return k.f();
+}
+
+#### TYP-3 a callable that borrows is given to a function that keeps it
+struct Keep[F] {
+    f: F,
+}
+fn keep[F: Fn() -> u32](f: static F) -> Keep[static F] {
+    return Keep(f: f);
+}
+fn f(n: u32) -> u32 {
+    let k = keep(fn [&n] () -> u32 {
+        return *n;
+    });
+    return k.f();
+}
+
+#### MEM-13 a callable that borrows lives as long as what it is given to
+ref struct Keep[ref F] {
+    f: F,
+}
+fn keep[F: FnMut()](f: F) -> Keep[F] in f {
+    return Keep(f: f);
+}
+fn f() -> u32 {
+    var n: u32 = 0;
+    var k = keep(fn [&mut n] () {
+        *n += 1;
+    });
+    n = 5;
+    k.f();
+    return n;
+}
+
+#### MEM-11 a store through a struct that holds an exclusive borrow
+struct S {
+    a: u32,
+}
+ref struct R {
+    r: &S,
+}
+ref struct Sink {
+    out: &mut R,
+}
+fn feed(s: &mut Sink in x, x: &S) effects [] {
+    s.out.r = x;
+}
+fn f() -> u32 {
+    let s0: S = S(a: 1);
+    var r: R = R(r: &s0);
+    {
+        let s1: S = S(a: 2);
+        var sink: Sink = Sink(out: &mut r);
+        feed(&mut sink, &s1);
+    }
+    return r.r.a;
+}
+
+#### MEM-24 a store through a struct that came in by value
+ref struct R {
+    r: &u32,
+}
+ref struct Sink {
+    out: &mut R,
+}
+fn feed(s: &mut Sink in x, x: &u32) effects [] {
+    s.out.r = x;
+}
+fn through(s: Sink, x: &u32) effects [] {
+    var t: Sink = s;
+    feed(&mut t, x);
+}
+
+#### MEM-11 a store through a borrow of the struct
+ref struct R {
+    r: &u32,
+}
+ref struct Sink {
+    out: &mut R,
+}
+fn f() -> u32 {
+    let a: u32 = 1;
+    var r: R = R(r: &a);
+    var sink: Sink = Sink(out: &mut r);
+    {
+        let b: u32 = 2;
+        let q: &mut Sink = &mut sink;
+        q.out.r = &b;
+    }
+    return *sink.out.r;
+}
+
+#### MEM-11 a store through two exclusive borrows
+ref struct R {
+    r: &u32,
+}
+fn put(to: &mut &mut R in x, x: &u32) effects [] {
+    to.r = x;
+}
+fn f() -> u32 {
+    let a: u32 = 1;
+    var r: R = R(r: &a);
+    {
+        let b: u32 = 2;
+        var m: &mut R = &mut r;
+        put(&mut m, &b);
+    }
+    return *r.r;
+}
+
+#### MEM-24 a function value stores one argument in another
+fn go[ref T, ref U, F: FnMut(T, U)](t: T, u: U, f: F) {
+    var g: F = f;
+    g(t, u);
+}
+
+#### accept a function value stores one argument in another, and the signature says so
+ref struct R {
+    r: &u32,
+}
+fn go[ref T, ref U, F: FnMut(T, U)](t: T in u, u: U in t, f: F) {
+    var g: F = f;
+    g(t, u);
+}
+fn f(a: &u32, b: &u32) -> u32 {
+    var r: R = R(r: a);
+    go(&mut r, b, fn (x: &mut R in y, y: &u32) {
+        x.r = y;
+    });
+    return *r.r;
+}
+
+#### MEM-11 what a trait object borrows
+trait Named {
+    fn name(&self) -> &u32 in *self;
+}
+ref struct R {
+    r: &u32,
+}
+impl Named for R {
+    fn name(&self) -> &u32 in *self {
+        return self.r;
+    }
+}
+fn f(a: &u32) -> u32 {
+    var n: &u32 = a;
+    {
+        let b: u32 = 2;
+        let r: R = R(r: &b);
+        let d: &dyn Named = &r;
+        n = d.name();
+    }
+    return *n;
+}
+
+#### TYP-30 a method of an impl that is for types without borrows
+struct Holder[ref T] {
+    x: T,
+}
+impl[T: Copy] Holder[T] {
+    fn get(&self) -> T {
+        return self.x;
+    }
+}
+fn f(a: &u32) -> u32 {
+    let h: Holder[&u32] = Holder(x: a);
+    return *h.get();
+}
+
+#### TYP-36 a trait of an impl that is for types without borrows
+struct Holder[ref T] {
+    x: T,
+}
+trait Get {
+    fn get(&self) -> u32;
+}
+impl[T: Copy] Get for Holder[T] {
+    fn get(&self) -> u32 {
+        return 1;
+    }
+}
+fn call[ref G: Get](g: &G) -> u32 {
+    return g.get();
+}
+fn f(a: &u32) -> u32 {
+    let h: Holder[&u32] = Holder(x: a);
+    return call(&h);
+}
+
+#### accept a text out of a list outlives the list and its changes
+fn f(text: str) effects [alloc, trap] -> str in text {
+    var words: Vec[str] = Vec.new();
+    words.push(text);
+    let first: str = words[0];
+    words.push("more");
+    let second: str = words.get(1).copied() orelse first;
+    var best: str = first;
+    for (i, w) in words.span().iter().enumerate() {
+        if i > 0 and w.len() > best.len() {
+            best = *w;
+        }
+    }
+    words.clear();
+    return second.len() > best.len() ? second : best;
+}
+
+#### MEM-12 an element that is still borrowed when the list changes
+fn f(text: str) effects [alloc, trap] -> usize {
+    var words: Vec[str] = Vec.new();
+    words.push(text);
+    let first: &str = &words[0];
+    words.push("more");
+    return first.len();
+}
+
+#### MEM-24 a list that is given gets a text without a word
+fn note(log: &mut Vec[str], line: str) effects [alloc, trap] {
+    log.push(line);
+}
+
+#### MEM-24 two parts of one type change places
+fn turn(p: &mut (str, str)) {
+    p.0 = p.1;
+}
+
+#### accept two parts of one type change places, and the signature says so
+fn turn(p: &mut (str, str) in *p) {
+    p.0 = p.1;
+}
+
+#### accept values of one type parameter change places
+fn turn[ref T: Copy](p: &mut (T, T)) {
+    p.0 = p.1;
+}
+
+#### MEM-11 values of one type parameter have changed places
+fn turn[ref T: Copy](p: &mut (T, T)) {
+    p.0 = p.1;
+}
+fn f(a: &u32) -> u32 {
+    var pair: (&u32, &u32) = (a, a);
+    {
+        let b: u32 = 2;
+        pair.1 = &b;
+        turn(&mut pair);
+        pair.1 = a;
+    }
+    return *pair.0;
+}
+
+#### MEM-19 a method moves a borrow to another part of `Self`
+struct Two[ref T] {
+    x: T,
+}
+trait Again {
+    fn again(&self) -> Self in *self;
+}
+impl Again for Two[(&u32, &u32)] {
+    fn again(&self) -> Two[(&u32, &u32)] in *self {
+        return Two(x: (self.x.1, self.x.1));
+    }
+}
+
+#### accept boxes and trees that borrow
+ref enum Tree {
+    leaf(str),
+    pair(Box[Tree], Box[Tree]),
+    list(Vec[Tree]),
+}
+fn first(t: &Tree) effects [trap] -> str in *t {
+    match t {
+        Tree.leaf(s) => {
+            return *s;
+        }
+        Tree.pair(a, _) => {
+            return first(a);
+        }
+        Tree.list(all) => {
+            return all.is_empty() ? "" : first(&all[0]);
+        }
+    }
+}
+fn f(text: str) effects [alloc, trap] -> str in text {
+    var all: Vec[Tree] = Vec.new();
+    all.push(Tree.leaf(text));
+    let t: Tree = Tree.pair(Box.new(Tree.list(all)), Box.new(Tree.leaf("x")));
+    return first(&t);
+}
+
+#### TYP-41 a box hides a borrow
+trait Shout {
+    fn shout(&self) -> usize;
+}
+ref struct Word {
+    text: str,
+}
+impl Shout for Word {
+    fn shout(&self) -> usize {
+        return self.text.len();
+    }
+}
+fn f(text: str) effects [alloc, trap] -> usize {
+    let b: Box[dyn Shout] = Box.new(Word(text: text));
+    return b.shout();
+}
+
+#### accept an exclusive borrow is passed on after the other arguments
+fn put[ref T](to: &mut Vec[T] in x, x: T) effects [alloc, trap] {
+    to.push(x);
+}
+fn f(v: &mut Vec[str]) effects [alloc, trap] {
+    put(v, v[0]);
+    v.push(v[0]);
+}
+
+#### accept a list ends after what it shows, and `drop` does not look
+fn f() effects [alloc, trap] -> usize {
+    var words: Vec[str] = Vec.new();
+    let text: String = String.from("a b");
+    words.push(text.as_str());
+    return words[0].len();
+}
+
+#### MEM-11 a list ends after what it shows, and `drop` looks
+ref struct Loud {
+    text: str,
+}
+impl Drop for Loud {
+    fn drop(&mut self) effects [] {
+        let _ = self.text.len();
+    }
+}
+fn f() effects [alloc, trap] {
+    var words: Vec[Loud] = Vec.new();
+    let text: String = String.from("a b");
+    words.push(Loud(text: text.as_str()));
+}
+
+#### accept a callable that is kept with what it was given
+fn f(names: Span[str]) effects [alloc, trap] -> usize {
+    var out: Vec[str] = Vec.new();
+    var add = fn [&mut out, names] (i: usize) effects [alloc, trap] {
+        out.push(names[i]);
+    };
+    add(0);
+    add(1);
+    return out.len();
+}
+
+#### MEM-24 a closure keeps what it is given
+fn f() effects [alloc, trap] {
+    var out: Vec[str] = Vec.new();
+    let add = fn [&mut out] (s: str) effects [alloc, trap] {
+        out.push(s);
+    };
+    let _ = add;
+}
+
+#### MEM-11 a function value exchanges parts behind a borrow that a call returned
+fn apply[ref T, F: FnMut(T)](t: T, f: F) {
+    var g: F = f;
+    g(t);
+}
+fn f(a: &u32) effects [alloc, trap] -> u32 {
+    var pairs: Vec[(&u32, &u32)] = Vec.new();
+    pairs.push((a, a));
+    {
+        let b: u32 = 2;
+        pairs[0].1 = &b;
+        let first: &mut (&u32, &u32) = &mut pairs[0];
+        apply(first, fn (p: &mut (&u32, &u32) in *p) {
+            p.0 = p.1;
+        });
+        pairs[0].1 = a;
+    }
+    return *pairs[0].0;
+}
+
+#### MEM-12 a store through a trait object
+trait Feed {
+    fn feed(&mut self in x, x: &u32) effects [];
+}
+ref struct R {
+    r: &u32,
+}
+impl Feed for R {
+    fn feed(&mut self in x, x: &u32) effects [] {
+        self.r = x;
+    }
+}
+fn feed_any(to: &mut dyn Feed in x, x: &u32) effects [] {
+    to.feed(x);
+}
+fn f(a: &u32) -> u32 {
+    var n: u32 = 1;
+    var r: R = R(r: a);
+    feed_any(&mut r, &n);
+    n = 2;
+    return *r.r;
+}
+
+#### TYP-31 an ordinary struct cannot hold a linear value
+linear struct Frame {
+    at: u32,
+}
+struct Holder {
+    frame: Frame,
+}
+
+#### TYP-31 a linear value that borrows is not used up
+ref linear struct Change {
+    of: &mut u32,
+    to: u32,
+}
+fn f(n: &mut u32) {
+    let c: Change = Change(of: n, to: 3);
+}
+
+#### accept a linear value that borrows is used up
+ref linear struct Change {
+    of: &mut u32,
+    to: u32,
+}
+impl Change {
+    fn commit(self) {
+        let Change(of: n, to: v) = self;
+        *n = v;
+    }
+}
+fn f(n: &mut u32) {
+    let c: Change = Change(of: &mut *n, to: 3);
+    c.commit();
+    *n += 1;
+}
+
+#### MEM-13 what a linear value borrows is lent until it is used up
+ref linear struct Change {
+    of: &mut u32,
+}
+impl Change {
+    fn commit(self) {
+        let Change(of: n) = self;
+        *n = 1;
+    }
+}
+fn f(n: &mut u32) {
+    let c: Change = Change(of: &mut *n);
+    *n += 1;
+    c.commit();
+}
+
+#### MEM-11 a struct moves something from one thing that it borrows to another
+ref struct R {
+    r: &u32,
+}
+ref struct Two {
+    a: &mut R,
+    b: &mut R,
+}
+fn take_over(t: &mut Two) effects [] {
+    t.a.r = t.b.r;
+}
+fn f(x: &u32) -> u32 {
+    var r1: R = R(r: x);
+    {
+        let y: u32 = 2;
+        var r2: R = R(r: &y);
+        var t: Two = Two(a: &mut r1, b: &mut r2);
+        take_over(&mut t);
+    }
+    return *r1.r;
+}
+
+#### accept what a generic function gets by exclusive borrow is free afterwards
+trait Feed {
+    fn feed(&mut self in x, x: &u32) effects [alloc, trap];
+}
+ref struct List[ref T] {
+    of: &mut Vec[T],
+}
+impl Feed for List[&u32] {
+    fn feed(&mut self in x, x: &u32) effects [alloc, trap] {
+        self.of.push(x);
+    }
+}
+fn feed_any[ref T: Feed](to: &mut T in x, x: &u32) effects [alloc, trap] {
+    to.feed(x);
+}
+fn f(a: &u32) effects [alloc, trap] -> usize {
+    var all: Vec[&u32] = Vec.new();
+    var list: List[&u32] = List(of: &mut all);
+    feed_any(&mut list, a);
+    feed_any(&mut list, a);
+    all.push(a);
+    return all.len();
+}
+
+#### MEM-13 a struct borrows from itself through a borrow
+ref struct N {
+    value: u32,
+    slot: Option[&mut u32],
+}
+fn f() -> bool {
+    var r: N = N(value: 1, slot: Option.none);
+    {
+        let q: &mut N = &mut r;
+        q.slot = Option.some(&mut q.value);
+    }
+    r.value = 5;
+    return r.slot.is_some();
+}
+
+#### MEM-24 what a parameter leads to borrows from itself
+ref struct N {
+    value: u32,
+    slot: Option[&mut u32],
+}
+fn f(n: &mut N) {
+    n.slot = Option.some(&mut n.value);
+}
+
+#### MEM-12 an iterator keeps the list borrowed
+fn f(v: &mut Vec[u32]) effects [alloc, trap] -> usize {
+    let it: core.iter.Take[core.span.Items[u32]] = v.iter().take(2);
+    v.push(1);
+    return it.count();
+}
+
+#### MEM-12 what `collect` gives borrows from the list
+fn f(v: &mut Vec[String]) effects [alloc, trap] -> usize {
+    let names: Vec[str] = v.iter().map(fn (s: &String) -> str in s {
+        return s.as_str();
+    }).collect();
+    v.push(String.new());
+    return names.len();
+}
+
+#### accept what `collect` gives may own its data
+fn f(v: &mut Vec[u32]) effects [alloc, trap] -> usize {
+    let twice: Vec[u32] = v.iter().map(fn (x: &u32) -> u32 {
+        return *x * 2;
+    }).collect();
+    v.push(1);
+    return twice.len();
+}
+
+#### MEM-11 a map of borrowed keys outlives them
+use alloc.map.HashMap;
+fn f() effects [alloc, trap] -> usize {
+    var m: HashMap[str, u32] = HashMap.new();
+    {
+        let s: String = String.from("a b");
+        for w in s.split(' ') {
+            *m.entry(w).or_insert(0) += 1;
+        }
+    }
+    return m.len();
+}
+
+#### MEM-12 a value of a map is borrowed while the map changes
+use alloc.map.HashMap;
+fn f(m: &mut HashMap[u32, String]) effects [alloc, trap] -> usize {
+    let s: &String = m.get(1) orelse return 0;
+    m.insert(2, String.new());
+    return s.len();
+}
+
+#### accept a map is asked with a key that ends
+use alloc.map.HashMap;
+fn f[ref V](m: &HashMap[String, V]) effects [alloc, trap] -> Option[&V] in m {
+    let k: String = String.from("a");
+    return m.get(&k);
+}
+
+#### MEM-13 the next element is shown and then taken
+fn f(s: str) -> char {
+    var it: core.iter.Peekable[core.str.Chars] = s.chars().peekable();
+    let c: &char = it.peek() orelse return 'x';
+    let _ = it.next();
+    return *c;
+}
+
+#### MEM-12 the largest element is borrowed from the list
+fn f(v: &mut Vec[u32]) effects [alloc, trap] -> u32 {
+    let m: &u32 = v.iter().max() orelse return 0;
+    v.clear();
+    return *m;
+}
+
+#### MEM-11 a generic function stores what an iterator gives
+fn keep[ref I: Iterator, ref T, I.Item = T](out: &mut Vec[T] in it, it: I) effects [alloc, trap, I] {
+    var rest: I = it;
+    for x in &mut rest {
+        out.push(x);
+    }
+}
+fn f() effects [alloc, trap] -> usize {
+    var out: Vec[&u32] = Vec.new();
+    {
+        let a: [u32; 2] = [1, 2];
+        keep(&mut out, a.iter());
+    }
+    return out.len();
+}
+
+#### MEM-24 a generic function hides that it stores what an iterator gives
+fn keep[ref I: Iterator, ref T, I.Item = T](out: &mut Vec[T], it: I) effects [alloc, trap, I] {
+    var rest: I = it;
+    for x in &mut rest {
+        out.push(x);
+    }
+}
+
+#### MEM-20 a generic function hides that its result comes from an iterator
+fn first[ref I: Iterator, ref T, I.Item = T](it: I) effects [trap, I] -> Option[T] {
+    var rest: I = it;
+    return rest.next();
+}
+
+#### MEM-11 iterators of iterators borrow from what gives them
+fn f() effects [alloc, trap] -> usize {
+    var all: Vec[&u32] = Vec.new();
+    {
+        let rows: Vec[Vec[u32]] = Vec.from([Vec.from([1]), Vec.from([2])]);
+        all = rows.iter().flat_map(fn (r: &Vec[u32]) -> core.span.Items[u32] in r {
+            return r.iter();
+        }).collect();
+    }
+    return all.len();
+}
+
+#### MEM-12 both sides of `zip` stay borrowed
+fn f(a: &mut Vec[u32], b: &mut Vec[u32]) effects [alloc, trap] -> usize {
+    let pairs: Vec[(&u32, &u32)] = a.iter().zip(b.iter()).collect();
+    b.push(1);
+    return pairs.len();
+}
+
+#### MEM-12 a text is split and then changed
+fn f(s: &mut String) effects [alloc, trap] -> usize {
+    let parts: Vec[str] = s.split(',').collect();
+    s.push('x');
+    return parts.len();
+}
+
+#### MEM-19 the parts of a text also borrow from what it is split at
+fn f(s: str) effects [alloc, trap] -> Vec[str] in s {
+    let by: String = String.from(", ");
+    return s.split(by.as_str()).collect();
+}
+
+#### MEM-12 a loop changes the list that it goes over
+fn f(v: &mut Vec[u32]) effects [alloc, trap] {
+    for x in &*v {
+        v.push(*x);
+    }
+}
+
+#### MEM-13 an entry holds the map
+use alloc.map.HashMap;
+fn f(m: &mut HashMap[u32, u32]) effects [alloc, trap] {
+    let e: &mut u32 = m.entry(1).or_insert(2);
+    m.clear();
+    *e = 3;
+}
+
+#### accept lines and words of a text
+fn f(text: str) effects [alloc, trap] -> Vec[(str, u32)] in text {
+    var out: Vec[(str, u32)] = Vec.new();
+    for line in text.lines() {
+        let (name, n) = line.split_once('=') orelse continue;
+        out.push((name.trim(), n.trim().parse() catch _ => 0));
+    }
+    out.sort_by_key(fn (e: &(str, u32)) -> str in e {
+        return e.0;
+    });
+    return out;
+}
+
+#### accept closures that return borrows say nothing about it
+struct Page {
+    name: String,
+    count: u32,
+}
+
+fn f(all: &mut Vec[Page]) effects [alloc, trap] -> u32 {
+    all.sort_by_key(fn (p: &Page) -> str {
+        return p.name.as_str();
+    });
+    let count = fn (p: &Page) -> &u32 {
+        return &p.count;
+    };
+    return *count(&all[0]);
+}
+
+#### MEM-12 what a closure returned still borrows
+struct Page {
+    count: u32,
+}
+
+fn f() -> u32 {
+    let count = fn (p: &Page) -> &u32 {
+        return &p.count;
+    };
+    var p: Page = Page(count: 1);
+    let r: &u32 = count(&p);
+    p.count = 2;
+    return *r;
+}
+
+#### MEM-12 an element of an array of borrows
+fn f() effects [alloc, trap] {
+    var s: String = String.from("a");
+    let a: [&String; 2] = [&s, &s];
+    let r: &String = a[1];
+    s.push('b');
+    assert(r.len() == 1);
+}
+
+#### MEM-12 an element of a view of borrows
+fn f(v: Span[&String]) -> &String in *v {
+    return v[0];
+}
+fn g() effects [alloc, trap] {
+    var s: String = String.from("a");
+    let r: &String = f([&s].span());
+    s.push('b');
+    assert(r.len() == 1);
+}
+
+#### MEM-12 what a box of a borrow holds
+fn f() effects [alloc, trap] {
+    var s: String = String.from("a");
+    let b: Box[&String] = Box.new(&s);
+    let r: &String = *b;
+    let _ = b;
+    s.push('b');
+    assert(r.len() == 1);
+}
+
+#### MEM-12 a payload of an enum of borrows
+ref enum E {
+    one(&String),
+    no,
+}
+fn f() effects [alloc, trap] {
+    var s: String = String.from("a");
+    var r: &String = &s;
+    match E.one(&s) {
+        E.one(z) => {
+            r = z;
+        }
+        E.no => {
+        }
+    }
+    s.push('b');
+    assert(r.len() == 1);
+}
+
+#### MEM-12 a borrow that a kept closure has
+struct Keep[ref F] {
+    f: F,
+}
+fn f() effects [alloc, trap] {
+    var s: String = String.from("a");
+    let r: &String = &s;
+    let k = Keep(f: fn [r] () -> usize {
+        return r.len();
+    });
+    s.push('b');
+    assert((k.f)() == 1);
+}
+
+#### accept parts of a value that are lent apart
+struct Two {
+    a: String,
+    b: (String, [String; 2]),
+}
+fn f(t: &mut Two) effects [alloc, trap] {
+    let x: &mut String = &mut t.a;
+    let y: &mut String = &mut t.b.0;
+    let z: &mut [String; 2] = &mut t.b.1;
+    x.push('a');
+    y.push('b');
+    z[1].push('c');
+    x.push('d');
+}
+
+#### MEM-13 elements of an array are not told apart
+fn f(t: &mut [String; 2]) effects [alloc, trap] {
+    let x: &mut String = &mut t[0];
+    let y: &mut String = &mut t[1];
+    x.push('a');
+    y.push('b');
+}
+
+#### MEM-3 a constant takes something out of a static
+static NAMES: (Vec[u8], u32) = (Vec.new(), 1);
+const OTHER: Vec[u8] = NAMES.0;
+
+#### MEM-3 a static takes something out of another one
+static NAMES: (Vec[u8], u32) = (Vec.new(), 1);
+static OTHER: Vec[u8] = NAMES.0;
+
+#### MEM-12 the end of a value looks at what it borrows
+ref struct Look {
+    of: &Vec[u8],
+}
+
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+        let _ = self.of.len();
+    }
+}
+
+struct Keep[ref F] {
+    f: F,
+}
+
+fn plain() {
+    var s: Vec[u8] = Vec.new();
+    let l = Look(of: &s);
+    s.clear();
+}
+
+#### MEM-12 the end of a tuple with such a value
+ref struct Look {
+    of: &Vec[u8],
+}
+
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+        let _ = self.of.len();
+    }
+}
+
+struct Keep[ref F] {
+    f: F,
+}
+
+fn tuple() {
+    var s: Vec[u8] = Vec.new();
+    let l = (Look(of: &s), 1);
+    s.clear();
+}
+
+#### MEM-12 the end of an array of them
+ref struct Look {
+    of: &Vec[u8],
+}
+
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+        let _ = self.of.len();
+    }
+}
+
+struct Keep[ref F] {
+    f: F,
+}
+
+fn array() {
+    var s: Vec[u8] = Vec.new();
+    let l = [Look(of: &s)];
+    s.clear();
+}
+
+#### MEM-12 the end of a closure that has one
+ref struct Look {
+    of: &Vec[u8],
+}
+
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+        let _ = self.of.len();
+    }
+}
+
+struct Keep[ref F] {
+    f: F,
+}
+
+fn closure() {
+    var s: Vec[u8] = Vec.new();
+    let l = Look(of: &s);
+    let f = fn [l] () {
+        let _ = l.of.len();
+    };
+    s.clear();
+}
+
+#### MEM-12 the end of a struct with such a closure
+ref struct Look {
+    of: &Vec[u8],
+}
+
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+        let _ = self.of.len();
+    }
+}
+
+struct Keep[ref F] {
+    f: F,
+}
+
+fn kept() {
+    var s: Vec[u8] = Vec.new();
+    let l = Look(of: &s);
+    let f = Keep(f: fn [l] () {
+        let _ = l.of.len();
+    });
+    s.clear();
+}
+
+#### MEM-12 the end of a box of one
+ref struct Look {
+    of: &Vec[u8],
+}
+
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+        let _ = self.of.len();
+    }
+}
+
+struct Keep[ref F] {
+    f: F,
+}
+
+fn boxed() effects [alloc, trap] {
+    var s: Vec[u8] = Vec.new();
+    let l: Box[Look] = Box.new(Look(of: &s));
+    let v: Vec[Option[Look]] = Vec.from([Option.none]);
+    s.clear();
+}
+
+#### MEM-12 the end of a list of them
+ref struct Look {
+    of: &Vec[u8],
+}
+
+impl Drop for Look {
+    fn drop(&mut self) effects [] {
+        let _ = self.of.len();
+    }
+}
+
+struct Keep[ref F] {
+    f: F,
+}
+
+fn listed() effects [alloc, trap] {
+    var s: Vec[u8] = Vec.new();
+    var v: Vec[Option[Look]] = Vec.new();
+    v.push(Option.some(Look(of: &s)));
+    s.clear();
+}
+
+#### accept the end of a borrow looks at nothing
+fn harmless() {
+    var s: Vec[u8] = Vec.new();
+    let l: (&Vec[u8], u8) = (&s, 1);
+    s.clear();
+}
+
+#### MEM-12 the end of a value whose type is not known
+trait Make {
+    type ref Out;
+    fn make(&self, x: &Vec[u8]) -> Self.Out in x;
+}
+fn f[M: Make](m: &M) {
+    var s: Vec[u8] = Vec.new();
+    let t = m.make(&s);
+    s.clear();
+}
+
+#### MEM-24 a short borrow is stored behind a static one
+fn f(h: static &mut &u8) -> static &mut &u8 {
+    let x: u8 = 1;
+    *h = &x;
+    return h;
+}
+
+#### MEM-24 a short borrow is stored through another borrow of a static one
+fn f(h: static &mut &u8) -> static &mut &u8 {
+    let x: u8 = 1;
+    {
+        let g: &mut &u8 = &mut *h;
+        *g = &x;
+    }
+    return h;
+}
+
+#### MEM-24 a method stores a short borrow behind a static value
+ref struct Hold {
+    at: &mut &u8,
+}
+impl Hold {
+    fn put(&mut self in x, x: &u8) {
+        *self.at = x;
+    }
+}
+fn keep(h: static Hold) {
+    let _ = h;
+}
+fn f(h: static Hold) {
+    var g: static Hold = h;
+    let x: u8 = 1;
+    g.put(&x);
+    keep(g);
+}
+
+#### MEM-24 a field of a static value gets a short borrow
+ref struct Hold {
+    at: &mut &u8,
+}
+impl Hold {
+    fn put(&mut self in x, x: &u8) {
+        *self.at = x;
+    }
+}
+fn keep(h: static Hold) {
+    let _ = h;
+}
+fn f(h: static Hold) {
+    var g: static Hold = h;
+    let x: u8 = 1;
+    var y: &u8 = &x;
+    g.at = &mut y;
+    keep(g);
+}
+
+#### MEM-24 a static value in a list gets a short borrow
+ref struct Hold {
+    at: &mut &u8,
+}
+impl Hold {
+    fn put(&mut self in x, x: &u8) {
+        *self.at = x;
+    }
+}
+fn keep(h: static Hold) {
+    let _ = h;
+}
+fn f(v: Vec[static Hold]) -> Vec[static Hold] {
+    let x: u8 = 1;
+    var w: Vec[static Hold] = v;
+    w[0].put(&x);
+    return w;
+}
+
+#### MEM-24 a static borrow in a list leads to a short one
+fn f(v: Vec[static &mut &u8]) -> Vec[static &mut &u8] {
+    let x: u8 = 1;
+    var w: Vec[static &mut &u8] = v;
+    *w[0] = &x;
+    return w;
+}
+
+#### MEM-24 a static value in a struct gets a short borrow
+ref struct Hold {
+    at: &mut &u8,
+}
+impl Hold {
+    fn put(&mut self in x, x: &u8) {
+        *self.at = x;
+    }
+}
+fn keep(h: static Hold) {
+    let _ = h;
+}
+struct Owner {
+    h: static Hold,
+}
+fn f(o: Owner) -> Owner {
+    var p: Owner = o;
+    let x: u8 = 1;
+    p.h.put(&x);
+    return p;
+}
+
+#### MEM-24 a static view gets short borrows from an array
+fn f(h: static SpanMut[&u8]) -> static SpanMut[&u8] {
+    var g: static SpanMut[&u8] = h;
+    let x: u8 = 1;
+    let y: [&u8; 1] = [&x];
+    g.copy_from(y.span());
+    return g;
+}
+
+#### accept a static value changes, and gets what is static
+use core.ptr.PtrMut;
+fn f(h: static SpanMut[u32], v: static &mut u32) {
+    var g: static SpanMut[u32] = h;
+    g.reverse();
+    g[0] = 5;
+    *v = 7;
+}
+fn g[ref T](h: static SpanMut[T], x: static T) {
+    var g: static SpanMut[T] = h;
+    g.reverse();
+    g[0] = x;
+}
+fn h[ref T](p: PtrMut[T], n: usize) {
+    unsafe("the caller has so many elements") {
+        SpanMut.from_raw(p, n).reverse();
+    }
+}
+
+#### TYP-3 a shared borrow for ever is not made of an exclusive one that is still used
+struct S {
+    a: Box[u32],
+}
+struct K {
+    k: Option[static &S],
+}
+fn f(m: static &mut S, to: &mut K) effects [alloc, trap] {
+    to.k = Option.some(m);
+    *m = S(a: Box.new(3));
+}
+
+#### MEM-5 an exclusive borrow for ever is given away twice
+struct K {
+    a: Option[static &mut u32],
+    b: Option[static &mut u32],
+}
+fn f(m: static &mut u32, to: &mut K) {
+    to.a = Option.some(m);
+    to.b = Option.some(m);
+}
+
+#### MEM-5 a view for ever is used after it was given away
+struct K {
+    v: Option[static SpanMut[u8]],
+}
+fn f(v: static SpanMut[u8], to: &mut K) {
+    to.v = Option.some(v);
+    v[0] = 1;
+}
+
+#### accept a value is given away for ever
+fn f() effects [alloc, trap] -> static &mut u32 {
+    let m: static &mut u32 = Box.leak(Box.new(1_u32));
+    *m = 2;
+    return m;
+}
+
+#### accept a number is read from what a later argument borrows
+struct S {
+    n: i64,
+}
+ref struct Held {
+    n: i64,
+    s: &mut S,
+}
+fn f(a: i64, s: &mut S) -> i64 {
+    s.n += a;
+    return a;
+}
+fn g(s: &mut S) -> i64 {
+    return f(s.n, s);
+}
+fn h(n: i64) -> i64 {
+    var s: S = S(n: n);
+    return f(s.n, &mut s);
+}
+fn i(s: &mut S) -> i64 {
+    let held: Held = Held(n: s.n, s: s);
+    let (n, t) = (held.s.n, held.s);
+    t.n += n;
+    return n;
+}
+fn j(v: SpanMut[i64]) -> i64 {
+    return k(v[0], v) + k(v[0], v[0..1]);
+}
+fn k(n: i64, v: SpanMut[i64]) -> i64 {
+    v[0] += n;
+    return n;
+}
+
+#### MEM-12 a borrow is held while a later argument borrows the same
+struct S {
+    n: i64,
+}
+fn f(a: &i64, s: &mut S) -> i64 {
+    s.n += 1;
+    return *a;
+}
+fn g(s: &mut S) -> i64 {
+    return f(&s.n, s);
+}
+
+#### MEM-12 a borrow in a tuple is held while the next part borrows the same
+fn g(n: &mut i64) {
+    let (a, b) = (&*n, n);
+    *b = 2;
+    assert(*a == 1);
+}
+
+#### MEM-13 a part of a list is held while a later argument borrows it
+fn f(a: Span[i64], v: SpanMut[i64]) -> i64 {
+    v[0] = 1;
+    return a[0];
+}
+fn g(v: SpanMut[i64]) -> i64 {
+    return f(v[0..1].as_span(), v);
+}
+
+#### MEM-10 an exclusive borrow is not passed on from behind a shared one
+struct S {
+    n: i64,
+}
+ref struct H {
+    r: &mut S,
+}
+fn change(s: &mut S) {
+    s.n = 1;
+}
+fn f(h: &H) {
+    change(h.r);
+}
+
+#### MEM-10 a view is not passed on from behind a shared borrow
+ref struct H {
+    v: SpanMut[i64],
+}
+fn f(h: &H) {
+    h.v.reverse();
+}
+
+#### MEM-10 a view behind a shared borrow is not gone over
+ref struct H {
+    v: SpanMut[i64],
+}
+fn f(h: &H) {
+    for x in h.v {
+        *x = 1;
+    }
+}
+
+#### MEM-10 an exclusive borrow is not returned from behind a shared one
+struct S {
+    n: i64,
+}
+ref struct H {
+    r: &mut S,
+}
+fn f(h: &H) -> &mut S in h {
+    return h.r;
+}
+
+#### MEM-19 what is lent from behind a borrow depends on that borrow
+struct S {
+    n: i64,
+}
+ref struct H {
+    r: &mut S,
+}
+fn f(h: &mut H) -> &mut S in *h {
+    return h.r;
+}
+
+#### accept variables, fields, loops and results lend exclusive borrows
+struct S {
+    n: i64,
+}
+ref struct H {
+    r: &mut S,
+}
+fn variable(s: &mut S) {
+    let r: &mut S = s;
+    r.n = 1;
+    s.n = 2;
+}
+fn assigned(s: &mut S, t: &mut S) {
+    var r: &mut S = t;
+    r = s;
+    r.n = 1;
+    s.n = 2;
+    t.n = 3;
+}
+fn field(s: &mut S) {
+    let h: H = H(r: s);
+    h.r.n = 1;
+    s.n = 2;
+}
+fn result(h: &mut H) -> &mut S in h {
+    return h.r;
+}
+fn twice(v: SpanMut[i64]) -> i64 {
+    for x in v {
+        *x += 1;
+    }
+    for x in v {
+        *x += 1;
+    }
+    return v[0];
+}
+
+#### MEM-13 what a variable has been lent is not used before it is done
+struct S {
+    n: i64,
+}
+fn f(s: &mut S) {
+    let r: &mut S = s;
+    s.n = 2;
+    r.n = 1;
+}
+
+#### MEM-5 without a written type an exclusive borrow is moved
+struct S {
+    n: i64,
+}
+fn f(s: &mut S) {
+    let r = s;
+    r.n = 1;
+    s.n = 2;
+}
+
+#### accept the end of a list is found with exclusive borrows
+struct Node {
+    n: i64,
+    next: Option[Box[Node]],
+}
+fn last(list: &mut Node) -> &mut Node in list {
+    var at: &mut Node = list;
+    loop {
+        let now: &mut Node = at;
+        match &mut now.next {
+            Option.some(b) => {
+                at = b;
+            }
+            Option.none => {
+                return now;
+            }
+        }
+    }
+}
+
+#### accept a test only looks at a linear value
+linear struct File {
+    n: u32,
+}
+fn shut(f: File) {
+    let File(n: _) = f;
+}
+fn f(a: File, b: Option[File]) -> bool {
+    let small: bool = a is File(n: 0..10) and not (a is File(n: 3));
+    let one: bool = b is Option.some(File(n: 1));
+    shut(a);
+    match b {
+        Option.some(x) => shut(x),
+        Option.none => {
+        }
+    }
+    return small and one;
+}
+
+#### TYP-31 a test does not consume what nobody holds
+linear struct File {
+    n: u32,
+}
+fn open(n: u32) -> Option[File] {
+    return Option.some(File(n: n));
+}
+fn f() -> bool {
+    return open(1) is Option.some(_);
+}
+
+#### MEM-13 a test looks at what is borrowed exclusively
+fn f(v: &mut Vec[Option[u32]]) -> bool {
+    let r: &mut Option[u32] = &mut v[0];
+    let k: bool = v[0] is Option.none;
+    *r = Option.none;
+    return k;
+}
+
+#### MEM-5 a test looks at what is gone
+use alloc.string.String;
+fn f(a: Option[String]) -> bool {
+    let b: Option[String] = a;
+    return a is Option.none and b is Option.none;
+}
+
+#### accept what can only be called stores nothing that it is given
+use alloc.vec.Vec;
+struct Id {
+    n: u32,
+}
+fn go[F: FnMut(Id) -> Id, G: FnMut(&Id) -> Id](e: &Vec[Id], f: &mut F, g: &mut G) effects [alloc, trap, F, G] -> Vec[Id] {
+    return e.iter().map(fn [&mut f, &mut g] (t: &Id) effects [trap, F, G] -> Id {
+        return f(g(t));
+    }).collect[Vec[Id]]();
+}
+
+#### MEM-24 two closures of one type change places behind a trait
+trait Step {
+    fn step(&mut self);
+}
+ref struct Both[ref F] {
+    a: &mut F,
+    b: Option[F],
+}
+impl[ref F] Step for Both[F] {
+    fn step(&mut self) {
+        match self.b.take() {
+            Option.some(x) => {
+                *self.a = x;
+            }
+            Option.none => {
+            }
+        }
+    }
+}
+fn run[ref S: Step](s: S) {
+    var x: S = s;
+    x.step();
+}
+fn both[ref F: FnMut(u32) -> u32](f: &mut F, g: F) {
+    run(Both(a: f, b: Option.some(g)));
+}
+
+#### accept a closure that is given on is not changed by what others get
+use alloc.rc.Rc;
+use alloc.vec.Vec;
+struct Eff {
+    of: Vec[u32],
+}
+struct Both {
+    list: Vec[u32],
+    e: Eff,
+}
+fn inner[F: FnMut(u32) -> u32, G: FnMut(&Eff) -> u32](e: &Eff, f: &mut F, g: &mut G) effects [alloc, trap, F, G] -> u32 {
+    let a: u32 = g(e);
+    return f(a);
+}
+fn outer[F: FnMut(u32) -> u32, G: FnMut(&Eff) -> u32](k: &Rc[Both], f: &mut F, g: &mut G) effects [alloc, trap, F, G] -> u32 {
+    let own: Rc[Both] = k.clone();
+    let x: &Both = &*own;
+    let v: Vec[u32] = x.list.iter().map(fn [&mut f] (n: &u32) effects [trap, F] -> u32 {
+        return f(*n);
+    }).collect();
+    return inner(&x.e, f, g) + v[0];
+}

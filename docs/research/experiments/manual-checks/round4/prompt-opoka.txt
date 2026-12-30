@@ -1,0 +1,816 @@
+Opoka is a new programming language that you have not seen before. The guide below has everything you need.
+After the guide there are 6 tasks. Write one complete Opoka program for each of them.
+
+- Each program reads the whole standard input and writes its result to the standard output. `io.read_text()` gives
+  it as a `String`, and fails if it is no text.
+- Use only what the guide shows.
+- You cannot run or compile anything, and please do not search the web. Before you answer, read each program once more and look for
+  mistakes that the compiler would report, and for inputs that would give a wrong result.
+- Give the whole answer in ONE single code block, so that it can be copied at once. In front of each program, write a line with four
+  slashes, its number and its name: `//// 1 visits`, `//// 2 cache` and so on. Each program is complete and stands alone.
+- No explanations. But at the very end, in the same code block after a line `//// notes`, write at most ten lines: what did you look for and not find in the guide, what was
+  unclear, and where are you not sure?
+
+================ THE GUIDE ================
+
+# Opoka in a few pages
+
+For everyone who writes Opoka for the first time, above all for AI agents: this is enough to write correct programs.
+`opc guide` prints it, and the method `guide` of the protocol returns it. The specification has every detail, and
+`opc explain CODE` shows the rule behind a message of the compiler.
+
+Opoka compiles to machine code, has no garbage collector, and checks ownership like Rust: every value has one owner,
+values that are not `Copy` move, and there are either many readers `&x` or one writer `&mut x`.
+
+## 1. A program with most of what you need
+
+```opoka
+use std.io;
+
+/// Copy types are copied when they are used. All others move, as in Rust.
+@derive(Copy, Clone, PartialEq, Format)
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+enum Shape {
+    dot,
+    circle(f64),
+    rectangle(width: f64, height: f64),
+}
+
+@derive(PartialEq, Format)
+enum ParseError {
+    empty,
+    bad_digit(at: usize),
+}
+
+trait Area {
+    fn area(&self) -> f64;
+}
+
+impl Area for Shape {
+    fn area(&self) -> f64 {
+        match self {
+            Shape.dot => {
+                return 0.0;
+            }
+            Shape.circle(r) => {
+                return 3.0 * *r * *r;
+            }
+            Shape.rectangle(width, height) => {
+                return *width * *height;
+            }
+        }
+    }
+}
+
+/// A function that can fail says with what. It does not return a `Result`.
+fn parse(text: str) fails ParseError -> u32 {
+    if text.is_empty() {
+        fail ParseError.empty;
+    }
+    var value: u32 = 0;
+    for (i, c) in text.chars().enumerate() {
+        let digit: u32 = c.to_digit(10) orelse fail ParseError.bad_digit(at: i);
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+/// `try` hands a failure on to the caller.
+fn sum(a: str, b: str) fails ParseError -> u32 {
+    let first: u32 = try parse(a);
+    return first + try parse(b);
+}
+
+/// A result that borrows says from which parameter: `in values`.
+fn largest[T: Ord](values: Span[T]) -> Option[&T] in values {
+    var best: usize = 0;
+    for i in 0..values.len() {
+        if values[i] > values[best] {
+            best = i;
+        }
+    }
+    return values.get(best);
+}
+
+struct Queue {
+    items: Vec[u32],
+    name: String,
+}
+
+impl Queue {
+    /// `alloc` stands for getting memory. `new` has it because of `String.from`.
+    fn new(name: str) effects [alloc, trap] -> Queue {
+        return Queue(items: Vec.new(), name: String.from(name));
+    }
+
+    fn add(&mut self, text: str) effects [alloc, trap] -> bool {
+        let n: u32 = parse(text) catch _ => return false;
+        self.items.push(n);
+        return true;
+    }
+
+    /// Without a clause, a function may only trap.
+    fn total(&self) -> u64 {
+        var sum: u64 = 0;
+        for n in &self.items {
+            sum += u64.from(*n);
+        }
+        return sum;
+    }
+}
+
+struct Node {
+    value: i32,
+    next: Option[Box[Node]],
+}
+
+fn length(list: &Option[Box[Node]]) -> usize {
+    match list {
+        Option.some(node) => {
+            return 1 + length(&node.next);
+        }
+        Option.none => {
+            return 0;
+        }
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    var q: Queue = Queue.new("numbers");
+    for part in "12 7 x 30".split(' ') {
+        if not q.add(part) {
+            io.println(f"{part} is no number");
+        }
+    }
+    let size: usize = q.items.len();
+    let kind: static str = size > 2 and size < 10 ? "some" : "few or many";
+    io.println(f"{q.name}: {kind}, together {q.total()}");
+}
+
+@test
+fn everything_works() {
+    let p: Point = Point(x: 1, y: 2);
+    var moved: Point = p;
+    moved.x += 5;
+    assert(p.x == 1 and moved == Point(x: 6, y: 2));
+    let shapes: [Shape; 2] = [Shape.circle(2.0), Shape.rectangle(width: 2.0, height: 1.5)];
+    assert(shapes[0].area() == 12.0 and shapes[1].area() == 3.0);
+    assert(
+        Result.catching(fn () fails ParseError -> u32 {
+            return try sum("40", "2");
+        }) == Result.ok(42),
+    );
+    let numbers: [i32; 4] = [3, 9, -2, 9];
+    assert(largest(numbers.span()) == Option.some(&9));
+}
+```
+
+## 2. Rules, above all where Opoka is different from Rust, C and Python
+
+1. `let` cannot be changed and `var` can. Write the type: `var n: u32 = 0;`. Only a tuple is taken apart without
+   types: `let (a, b) = pair;`. A variable must not have the name of another variable that is still visible.
+2. `if`, `for`, `while` and `loop` are statements without a value, and `break` and `continue` work in loops. To choose
+   a value, write `condition ? a : b`. A function gives its result with `return`; a last line without `return` is an
+   error. Statements end with `;`.
+3. `and`, `or`, `not` instead of `&&`, `||`, `!`. Bit operators are `& | ^ ~ << >>`, and need parentheses next to
+   anything else: `(a & 1) == 0`, `(x << 2) + 1`, `(a & b) ^ (~a & c)`.
+4. There is no `::`, no `<T>` and no macro with `!`. Write `Vec.new()`, `Vec[u32]`, `fn f[T: Ord](x: T)`. A variant
+   always has the name of its enum in front: `Option.some(x)`, `Option.none`, `Shape.dot`.
+5. A struct is made by a call that names every field: `Point(x: 1, y: 2)`. There are no braces.
+6. The parts of a function come in this order, and what is not needed is left out:
+   `fn name(x: T) fails Error effects [alloc, io, trap] -> Result in x`.
+7. **Effects.** `alloc` gets memory (`push`, `String.from`, `Box.new`, `Vec.with_capacity`, ..., but not `Vec.new` and
+   `String.new`), `io` prints and reads, `trap` can stop the program (arithmetic, an index, `assert`). A function lists
+   the effects of everything that it calls. Without the clause it has `effects [trap]`. If you write the clause, `trap`
+   has to be in it if it is needed. A closure needs no clause.
+8. **Failures.** `fail e;` leaves with a failure. Each call that can fail is written `try f(x)`, which hands the failure
+   on, or `f(x) catch e => value`, or `f(x) catch _ => return 0`, or `f(x) catch e { statements }`, without `=>`. Such a
+   block has to leave with `return`, `fail`, `continue`, `break` or `trap`; only if the call has no result it may
+   simply end. For an `Option`: `x orelse value`, `x orelse return 0`, `x orelse fail e`, `x orelse { statements }`. There is no `?` and no
+   `unwrap`.
+9. A function whose result is a borrow or a view (`&T`, `str`, `Span[T]`) says from which parameter: `-> str in text`,
+   `-> &T in self`. Text that is written in the program, such as `""`, fits everywhere.
+10. **Numbers** never change their type by themselves; see §3. All indexes and lengths are `usize`. A loop over plain
+    numbers counts with `i64`, so write `0_usize..10` for indexes; `0..v.len()` already counts with `usize`.
+11. Overflow, a division by zero and a wrong index stop the program. `a.checked_add(b)`, `checked_sub`, `checked_mul`,
+    `checked_div` and `a.checked_neg()` give an `Option` instead. `a.wrapping_add(b)` wraps around, which hashes and
+    checksums need for each `+` and `*`.
+12. `str` is a view of text and `String` owns text; `s.as_str()` makes the view, and texts are compared as `str`,
+    with `==` and also `<`, in the order of their bytes.
+    `Span[T]` is a view of many values, from `v.span()` of a `Vec` or an array. `v[a..b]` is a part of a `Vec` or a
+    `Span`, and of an array it is `v.span()[a..b]`. There is no `&[T]`. `for x in &v` gives an `&T`, so read it
+    with `*x`; `for x in &mut v` gives an `&mut T`: `*x += 1`. `for x in v` takes the elements out of a `Vec`,
+    which is gone then.
+13. A `Vec` can hold texts and borrows: `Vec[str]`, `Vec[&T]`. It then borrows what they show, so it cannot outlive
+    that, and a function that returns one says from what: `-> Vec[str] in text`. What you copy out of a list, as with
+    `let w: str = words[0];`, does not depend on the list. A function that stores a borrow in something that it gets
+    says so there: `fn note(log: &mut Vec[str] in line, line: str)`. To keep a text for longer, store
+    `String.from(p)`.
+14. **`match`** needs an arm for every case; `_` is the rest. An arm is `pattern => { statements }` or
+    `pattern => call(x),`, or a jump such as `pattern => return x,`, with a guard `pattern if x > 3 => ...`. The parts
+    of a variant have the names that its fields have: for `line(at: usize)`, write `E.line(at)` or `E.line(at: n)`. Patterns are also `1 | 2`, `'a'..='z'` and `MAX`, a
+    constant. A `match` on something borrowed gives borrows of the parts: from `&` you read `*part`, and from `&mut`
+    you can also write `*part = 3` or `part.field += 1`.
+15. What is behind a borrow is changed with `*`: `*n += 1`. Fields and elements need none: `self.count += 1`,
+    `v[i] = x`, `rows[r][c] = 0`.
+16. A result that you do not want has to be thrown away on purpose: `let _ = f(x);`. Only what `insert`, `remove` and `pop`
+    of a collection give may be left alone. In the same way `let _ = x;` ends the value of a variable before the end of its
+    block. There is no `drop(x)`.
+17. `f"{name} {point.x} {f(y)}"` stands only directly in `io.println(..)`, `String.format(..)` or `text.write(..)`. A `str`
+    can stand there too: `io.println("done")`. In the braces is any expression that has no braces itself: `{a + b}`,
+    `{name orelse "?"}`. Numbers, `bool`, `char`, `str`, `String` and `Vec` can be
+    printed, and own types with `@derive(Format)`. `{n:4}` fills up with spaces, `{n:04}` with zeros, `{n:x}` is
+    hexadecimal, `{n:08x}` both, and `{x:.2}` has two digits behind the point.
+18. `'x'` is a `char`, `"x"` a `str` and `b'x'` a `u8`. An index into a text counts bytes, and `text.as_bytes()[i]` is
+    one: `b == b'('`, `u32.from(b - b'0')`, `out.push(char.from(b))`.
+19. `Vec`, `String`, `Box`, `Option`, `Result`, `Span`, `SpanMut`, `assert`, `trap("why")` and the traits `Copy`,
+    `Clone`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`, `Format`, `Default`, `Drop` and `Iterator` are always there.
+    Other things need a `use` line for each name, such as `use std.io;`, or their full name: `core.mem.swap(..)`.
+
+## 3. From one number to another
+
+| From | To | Write | Gives |
+|---|---|---|---|
+| `u32` | `u64`, `i64`, `usize`, `f64`: every value fits | `u64.from(x)` | the same number |
+| `usize` | `u64` | `u64.from(x)` | the same number |
+| any whole number | another one | `u32.truncate(x)` | the low bits |
+| | | `u32.try_from(x)` | an `Option`, `none` if it does not fit |
+| | | `u32.saturate(x)` | the nearest that fits |
+| `u64`, `i64`, `usize` | `f64` | `f64.round_from(x)` | the nearest float |
+| `f64` | whole number | `i64.saturate(x)` | without the part behind the point, the nearest that fits |
+| `char` | `u32` | `u32.from(c)` | its number; `char.try_from(n)` gives an `Option` |
+
+An average is `f64.round_from(sum) / f64.round_from(count)`: a division of whole numbers drops the rest.
+
+## 4. A program with less common things
+
+Iterators, results that borrow from several places, failures of other types, closures, trait objects, generic structs,
+and changes through borrows.
+
+```opoka
+use alloc.map.HashMap;
+
+const LIMIT: usize = 3;
+
+/// A struct that holds a borrow or a view is a `ref struct`.
+ref struct Lines {
+    rest: str,
+}
+
+/// A loop can go over everything that is an `Iterator`.
+impl Iterator for Lines {
+    type Item = str;
+
+    /// The line comes from the text that `self` looks at, and not from `self`: `in *self`. So it can still be
+    /// used after the next call.
+    fn next(&mut self) -> Option[str] in *self {
+        if self.rest.is_empty() {
+            return Option.none;
+        }
+        let all: str = self.rest;
+        let end: usize = all.find(";") orelse all.len();
+        self.rest = end < all.len() ? all[end + 1..all.len()] : "";
+        return Option.some(all[0..end]);
+    }
+}
+
+/// With several sources, a result can borrow from each of them.
+fn longer(a: str, b: str) -> str in [a, b] {
+    return a.len() >= b.len() ? a : b;
+}
+
+enum LoadError {
+    line(at: usize, why: NumberError),
+    too_many,
+}
+
+enum NumberError {
+    not_a_digit(char),
+}
+
+fn number(text: str) fails NumberError -> u32 {
+    var n: u32 = 0;
+    for c in text.chars() {
+        n = n * 10 + (c.to_digit(10) orelse fail NumberError.not_a_digit(c));
+    }
+    return n;
+}
+
+/// A failure of another type is turned into the own one with `catch`.
+fn load(text: str) fails LoadError effects [alloc, trap] -> Vec[u32] {
+    var all: Vec[u32] = Vec.new();
+    for (i, line) in Lines(rest: text).enumerate() {
+        if i == LIMIT {
+            fail LoadError.too_many;
+        }
+        all.push(number(line.trim()) catch e => fail LoadError.line(at: i, why: e));
+    }
+    return all;
+}
+
+/// `F` is any closure, also one that borrows, and `E` stands for its effects. They are effects of `each` too, and of
+/// every function that gets a closure to hand it on. It is called like a function, also behind a borrow.
+fn each[F: FnMut(u32) effects [E], effect E](values: Span[u32], f: &mut F) effects [trap, E] {
+    for v in values {
+        f(*v);
+    }
+}
+
+/// A closure lists what it uses from outside: `x` moves or copies it, `&x` and `&mut x` borrow it. Inside, a borrowed
+/// one is a borrow, `*sum`, also if it was one outside, like `most`. Without anything from outside: `fn (v: u32) { .. }`.
+fn sum_above(values: Span[u32], least: u32, most: &mut u32) -> u32 {
+    var sum: u32 = 0;
+    each(values, &mut fn [least, &mut sum, &mut most] (v: u32) {
+        if v > least {
+            *sum += v;
+            *most = most.max(v);
+        }
+    });
+    return sum;
+}
+
+/// A closure may fail too. `T` and `E` are what comes of it, whatever that is.
+fn retry[T, E, F: FnMut(u32) fails E effects [X] -> T, effect X](
+    times: u32,
+    action: &mut F,
+) fails E effects [trap, X] -> T {
+    var i: u32 = 0;
+    loop {
+        i += 1;
+        let value: T = action(i) catch e {
+            if i < times {
+                continue;
+            }
+            fail e;
+        };
+        return value;
+    }
+}
+
+trait Animal {
+    fn legs(&self) -> u32;
+
+    /// A method can have a body that is used if an `impl` has none.
+    fn is_bird(&self) -> bool {
+        return self.legs() == 2;
+    }
+}
+
+struct Dog {
+    name: String,
+}
+
+struct Hen {
+}
+
+impl Animal for Dog {
+    fn legs(&self) -> u32 {
+        return self.name.is_empty() ? 0 : 4;
+    }
+}
+
+impl Animal for Hen {
+    fn legs(&self) -> u32 {
+        return 2;
+    }
+}
+
+/// Things of different types behind one trait.
+fn count_legs(all: Span[Box[dyn Animal]]) -> u32 {
+    var sum: u32 = 0;
+    for a in all {
+        sum += a.legs();
+    }
+    return sum;
+}
+
+trait Rule {
+    fn holds(&self, n: u32) -> bool;
+}
+
+struct Check[F] {
+    f: F,
+}
+
+impl[F: Fn(u32) -> bool] Rule for Check[F] {
+    fn holds(&self, n: u32) -> bool {
+        return self.f(n);
+    }
+}
+
+/// A list of texts borrows what they show, here `text`.
+fn long_words(text: str) effects [alloc, trap] -> Vec[str] in text {
+    var words: Vec[str] = text.split(' ').filter(fn (word: &str) -> bool {
+        return word.len() > 3;
+    }).collect();
+    words.sort();
+    return words;
+}
+
+/// What keeps a closure takes `static F`: one that borrows nothing. It can still have copied or moved something.
+fn add_rule[F: Fn(u32) -> bool](rules: &mut Vec[Box[dyn Rule]], f: static F) effects [alloc, trap] {
+    rules.push(Box.new(Check(f: f)));
+}
+
+/// A generic struct. Its values may be ones that cannot be copied.
+struct Pool[T] {
+    free: Vec[T],
+    used: usize,
+}
+
+impl[T] Pool[T] {
+    fn take(&mut self) -> Option[T] {
+        let value: T = self.free.pop() orelse return Option.none;
+        self.used += 1;
+        return Option.some(value);
+    }
+
+    fn first(&self) -> Option[&T] in self {
+        return self.free.first();
+    }
+}
+
+struct Entry {
+    name: String,
+    hits: u32,
+}
+
+/// `match` on `&mut` gives `&mut` to the parts, and `*part = ..` changes them. Fields are changed directly.
+fn hit(place: &mut Option[Entry], name: str) effects [alloc, trap] -> u32 {
+    match place {
+        Option.some(e) => {
+            if e.name.as_str() == name {
+                e.hits += 1;
+                return e.hits;
+            }
+        }
+        Option.none => {
+        }
+    }
+    *place = Option.some(Entry(name: String.from(name), hits: 1));
+    return 1;
+}
+
+/// How often each word is there. A map keeps the order in which its keys were added, and sorting keeps the order of what is
+/// equal.
+fn frequent(text: str) effects [alloc, trap] -> Vec[(str, u32)] in text {
+    var counts: HashMap[str, u32] = HashMap.new();
+    for word in text.split_whitespace() {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+    var all: Vec[(str, u32)] = counts.into_iter().collect();
+    all.sort_by_key(fn (e: &(str, u32)) -> i64 {
+        return -i64.from(e.1);
+    });
+    return all;
+}
+
+/// The bits of a number, the lowest first. An array of one value is `[value; count]`.
+fn bits(n: u8) -> [bool; 8] {
+    var out: [bool; 8] = [false; 8];
+    for i in 0_usize..8 {
+        out[i] = ((n >> u8.truncate(i)) & 1) == 1;
+    }
+    return out;
+}
+
+@test
+fn more_works() effects [alloc, trap] {
+    let good: Vec[u32] = load("12; 7;30") catch _ => trap("this can be read");
+    var most: u32 = 0;
+    assert(sum_above(good.span(), 10, &mut most) == 42 and most == 30);
+    let third: u32 = retry(5, &mut fn (i: u32) fails NumberError -> u32 {
+        return i < 3 ? try number("x") : i;
+    }) catch _ => 0;
+    assert(third == 3);
+    let _ = load("1;2x") catch e {
+        match e {
+            LoadError.line(at, why) => {
+                assert(at == 1);
+                match why {
+                    NumberError.not_a_digit(c) => assert(c == 'x'),
+                }
+            }
+            LoadError.too_many => trap("it has two lines"),
+        }
+        return;
+    };
+}
+
+@test
+fn even_more_works() effects [alloc, trap] {
+    assert(longer("ab", "abc") == "abc");
+    let words: Vec[str] = long_words("some of these are words");
+    assert(words.len() == 3 and words[0] == "some" and words[2] == "words");
+    var farm: Vec[Box[dyn Animal]] = Vec.new();
+    farm.push(Box.new(Dog(name: String.from("Rex"))));
+    farm.push(Box.new(Hen()));
+    let often: Vec[(str, u32)] = frequent("a b c b");
+    assert(often[0] == ("b", 2) and often[1].0 == "a" and often.len() == 3);
+    assert(count_legs(farm.span()) == 6 and farm[1].is_bird());
+    var rules: Vec[Box[dyn Rule]] = Vec.new();
+    let limit: u32 = 9;
+    add_rule(&mut rules, fn [limit] (n: u32) -> bool {
+        return n < limit;
+    });
+    assert(rules[0].holds(8) and not rules[0].holds(9));
+    var pool: Pool[String] = Pool(free: Vec.new(), used: 0);
+    pool.free.push(String.from("a"));
+    assert(
+        pool.first().is_some() and pool.take().is_some() and pool.take().is_none() and pool.used == 1,
+    );
+    var place: Option[Entry] = Option.none;
+    assert(hit(&mut place, "x") == 1 and hit(&mut place, "x") == 2 and hit(&mut place, "y") == 1);
+    assert(bits(5)[0] and not bits(5)[1] and bits(5)[2]);
+}
+```
+
+## 5. What the library has
+
+Names and meanings are those of Rust's library where both have the same thing. What a list or a text can do as a view, it
+can do itself: `v.iter()`, `v.sort()`, `s.trim()`; only an argument needs `v.span()` or `s.as_str()`.
+
+**Lists.** `Vec.new()`, `Vec.from([1, 2])` (also from a view, a `Vec` or an iterator), `Vec.filled(n, x)` for `n` times `x`,
+`Vec.with_capacity(n)`
+
+- `push(x) pop() insert(i, x) remove(i) swap_remove(i) extend(more) append(&mut other) truncate(n) resize(n, x) clear()
+  retain(f) dedup() drain(a..b) split_off(i) len() is_empty()`, `v[i]`, `v[a..b]`
+- of every list, array and span: `iter() get(i) first() last() contains(&x) starts_with(span) ends_with(span) split_at(i)
+  chunks(n) windows(n) binary_search(&x) is_sorted() to_vec()`; and if it can be changed: `sort() sort_by(f) sort_by_key(f)
+  reverse() swap(i, j) fill(x) iter_mut() get_mut(i) last_mut() rotate_left(n) copy_from(span) split_at_mut(i)`. Sorting
+  keeps the order of equal elements.
+- `for x in &v` gives an `&T`, `for x in &mut v` an `&mut T`, `for x in v` the elements themselves, and arrays do the same
+
+**Iterators.** From `iter()`, `chars()`, a range such as `0_u32..n`, or `v.into_iter()`:
+
+- `map(f) filter(f) filter_map(f) flat_map(f) enumerate() zip(other) chain(other) rev() take(n) skip(n) step_by(n)
+  take_while(f) skip_while(f) map_while(f) scan(start, f) peekable() copied() cloned()` give other iterators
+- `collect() sum() product() count() min() max() min_by_key(f) max_by_key(f) any(f) all(f) find(f) find_map(f) position(f)
+  fold(start, f) reduce(f) partition(f) unzip() eq(other) for_each(f) last() nth(n)` give a value. `collect`, `sum` and
+  `product` need a place that says the type: `let n: u32 = v.iter().sum();`, or `v.iter().sum[u32]()`. `collect` makes any
+  of the collections here, a map from pairs, or a `String` of characters or texts.
+- a function that takes any iterator: `fn f[ref I: Iterator, I.Item = u32](it: I) effects [trap, I]`. The `I` in its
+  effects stands for what the iterator does.
+
+**Maps and sets**, `use alloc.map.HashMap;` and `use alloc.map.HashSet;`. They keep the order in which keys were added.
+
+- `HashMap.new()`, `HashMap.from([(k, v)])`, `insert(k, v) get(k) get_mut(k) contains_key(k) remove(k) len() keys()
+  values() values_mut() iter() retain(f)`, `for (k, v) in &m`. `get` gives an `Option[&V]`. A key to look for is a `k` that
+  can be copied, an `&k`, or a `str` if the keys are `String`.
+- `*m.entry(k).or_insert(0) += 1;`, `m.entry(k).or_default().push(x);`, `m.entry(k).or_insert_with(f)`
+- `HashSet`: `insert(x) contains(x) remove(x) union(&b) intersection(&b) difference(&b) is_subset(&b)`
+- `use alloc.btree.BTreeMap;` and `use alloc.btree.BTreeSet;` have the same in the order of the keys, and
+  `first_key_value() last_key_value() pop_first() pop_last() range(a..b) range_from(a) range_to(b)`; a set has `first() last()`
+- `use alloc.heap.BinaryHeap;` gives the largest value first: `push(x) pop() peek() into_sorted_vec()`. For the smallest
+  first, `use core.cmp.Reverse;`: `h.push(Reverse(value: x))` and `(h.pop() orelse break).value`
+
+**Texts.** `str` and `String` both have
+
+- `len() is_empty() chars() char_indices() bytes() as_bytes() lines() split_whitespace() trim() trim_start() trim_end()
+  to_ascii_uppercase() to_ascii_lowercase() repeat(n) get(a..b)`, `text[a..b]` by bytes
+- `find(p) rfind(p) contains(p) starts_with(p) ends_with(p) split(p) splitn(n, p) split_once(p) rsplit_once(p)
+  strip_prefix(p) strip_suffix(p) replace(p, "new")`, where `p` is a `str`, a `char` or a function of a `char`
+- `let n: u32 = text.parse() catch _ => 0;` reads whole numbers, floats, `bool` and `char`; it fails with
+  `core.num.ParseError`
+- `String`: `String.new() String.from(text) String.format(f"..")`, `String.from_utf8(bytes)` for an `Option[String]`, `write(f"..") push(c)
+  push_str(text) pop() insert(i, c) remove(i) truncate(n) clear() as_str() into_bytes()`; `parts.join(", ")` of a list of texts
+- `char`: `to_digit(10) is_ascii_digit() is_ascii_alphabetic() is_ascii_alphanumeric() is_whitespace()
+  to_ascii_uppercase() to_ascii_lowercase()`
+
+**Files and the system**, with `use std.fs;` and so on. All that can fail does so with `std.io.Error`, whose `kind` is an
+`ErrorKind` such as `ErrorKind.not_found`.
+
+- `fs.read_to_string(path) fs.read(path) fs.write(path, text) fs.exists(path) fs.read_dir(path) fs.create_dir_all(path)
+  fs.remove_file(path) fs.remove_dir_all(path) fs.rename(a, b) fs.copy(a, b) fs.metadata(path)`; `File.open(path)
+  File.create(path) File.append(path)`, `file.write(f"..") file.write_all(text) file.read(span) file.close()`
+- `alloc.path`: `path.join(a, b) path.file_name(p) path.parent(p) path.extension(p)`; `std.env`: `env.args() env.var(name)`
+- `std.time`: `Instant.now()`, `start.elapsed().as_millis()`, `time.unix_time()`; `std.process`: `process.exit(1)`
+- `std.io`: `io.print(f"..") io.println(f"..") io.eprintln(f"..") io.read_line() io.read_text() io.read_all()`. `read_line`
+  gives an `Option[String]`: `let line: String = (io.read_line() catch _ => trap("no input")) orelse break;`
+
+**Others**
+
+- `Option`: `is_some() is_none() is_some_and(f) as_ref() as_mut() take() copied() map(f) and_then(f) filter(f) unwrap_or(x)`
+- numbers: `min(b) max(b) abs() pow(n)`, whole ones also `count_ones() leading_zeros() trailing_zeros()
+  rotate_left(n) rotate_right(n)`, where `n` is a `u32`, floats `sqrt() floor() ceil() round() is_nan()`; `u32.MAX`, `i64.MIN`
+- `fn sum[T: Number](v: Span[T]) -> T` works for all numbers, with `+ - * / %`, `T.ZERO` and `T.ONE`; `use core.num.Number;`
+- `alloc.deque.VecDeque`, a queue: `new() push_back(x) push_front(x) pop_front() pop_back() front() back() get(i) len()
+  iter()`, `d[i]`
+- `alloc.rc.Rc`, one value with several owners: `Rc.new(x)`, `r.clone()`, `*r`. What changes in it is in a
+  `core.cell.Cell`, `c.get()` and `c.set(x)`, or in a `core.cell.RefCell`: `c.borrow().len()`, `c.borrow_mut().push(x)`. A link
+  back is an `alloc.rc.Weak`: `Rc.downgrade(&r)`, and `w.upgrade()` gives an `Option[Rc[T]]`.
+- `Box`: `new(x)`, `*b` is what is in it, and `b.field` goes through it. A `&Box[T]` can be given where a `&T` is
+  expected. `b.into_inner()` takes the value out, and only then its parts can be moved.
+- `core.mem.replace(&mut place, new)` gives the old value, and `core.mem.swap(&mut a, &mut b)` exchanges two
+
+**More modules.** `opc guide library` lists all, and `opc guide PATH`, such as `opc guide core.date`, shows what a module has.
+
+- floats, without a `use`: `exp() ln() log2() log10() powf(y) sin() cos() tan() atan2(x) hypot(y) cbrt()`, and `f64.PI`; whole
+  numbers: `gcd(b) isqrt() ilog2() to_be_bytes()`, `u32.from_le_bytes(b)`
+- `core.random.Random`: `Random.new(seed)`, `r.range(1..=6) r.unit() r.shuffle(list.span_mut()) r.choose(list.span())`
+- JSON: `@derive(Encode, Decode)` on a type with `use alloc.codec.Decode;` and `use alloc.codec.Encode;`, then with `use json;`
+  `json.to_string(&x)` and `let x: T = try json.from_str(text);`. A field can have `@encoded("other name")` or
+  `@encoded(default)`. `json.Value` is for data of any form.
+- `alloc.encoding`: `hex(bytes) from_hex(text) base64(bytes) from_base64(text)`; `parse.Scanner` reads a text by a grammar,
+  `parse.args` a command line, and `parse.csv` a table; `core.date`: `Date` and `DateTime`
+- `std.log`: `log.info(f"..") log.warn(f"..") log.with("user", &id).error(f"..")`
+- `std.net`: `TcpStream.connect("host:80") TcpListener.bind("127.0.0.1:0") UdpSocket.bind(address)`; with `use std.io.Read;`
+  and `use std.io.Write;` a file and a connection have the same methods, also behind `BufReader.new(x)` and `BufWriter.new(x)`; a
+  `BufWriter` loses what it still holds unless you call `flush()` at the end
+- `compress.gzip`, `compress.zlib`: `compress(bytes, 6) decompress(bytes)`; `crypto.sha2`: `sha256(bytes)`; `unicode`: letters of
+  all scripts, and `graphemes(text)`
+- `std.test`: `test.for_all(500, make, holds)` tries random inputs, and shows the smallest for which `holds` says `false`.
+  An `assert(a == b)` that fails shows both values in `opc test`.
+
+## 6. Working with the compiler
+
+```sh
+opc check FILE       # every problem at once, with hints and fixes
+opc fix FILE         # applies the fixes that are certain
+opc run FILE         # runs `main`
+opc test FILE        # runs the functions with `@test`
+opc explain MEM-12   # the rule behind a message
+```
+
+`opc guide threads` says how to use threads, locks, channels and tasks that wait (`await`). `opc guide c` says how to use a
+library in C, C++ or Rust and how to be one, and `opc guide targets` how to make programs for other machines.
+
+================ THE TASKS ================
+
+The output has to be exactly as it is described, and each line of it ends with a line break. Where nothing is said about wrong
+input, the input is right.
+
+1 visits
+Each line is `TIME USER PAGE MS`, with one space between the parts. TIME and MS consist of digits only and are below 2^32.
+Skip empty lines. Count lines that are not like that as bad, and skip them too. The lines are not in the order of their times.
+Print for each page `PAGE visits=N users=U average=A slowest=S`: how many visits it had, how many different users, and the
+average (rounded down) and the largest of its MS. The page with the most visits comes first, and pages with the same number
+are in alphabetical order. Then print for each user, in alphabetical order, `USER sessions=N`: a new session begins with a visit
+that comes more than 1800 after the one before it of the same user. At the end print `bad=N`.
+Input:
+5000 ann /home 30
+100 bob /home 10
+1900 ann /cart 7
+200 ann /home 21
+12 bob /home fast
+Output:
+/home visits=3 users=2 average=20 slowest=30
+/cart visits=1 users=1 average=7 slowest=7
+ann sessions=2
+bob sessions=1
+bad=1
+
+2 cache
+Write a generic type `Cache` for keys and values of any types, which holds at most a given number of entries. When it is full
+and a new key comes, the entry leaves that has not been used for the longest time. `put` and a `get` that finds something are
+uses. No operation but `list` may go through all entries. The first line of the input is the largest number of entries, at
+least 1. The others are commands, for which the keys are texts and the values i64:
+- `put KEY NUMBER` prints `new`, or `was OLD` if the key was there, or `new, KEY left` if another key had to leave.
+- `get KEY` prints the value, or `none`.
+- `drop KEY` removes an entry and prints its value, or `none`.
+- `list` prints all entries as `KEY=VALUE` with spaces between them, the one that was used last first, or `empty`.
+Input:
+2
+put a 1
+put b 2
+get a
+put c 3
+get b
+put a -5
+list
+drop c
+list
+Output:
+new
+new
+1
+new, b left
+none
+was 1
+a=-5 c=3
+3
+a=-5
+
+3 lisp
+Each line is an expression. Empty lines are skipped. An expression is one of these, where names consist of small letters, and
+`def`, `let`, `if` and `fn` are not names:
+- a whole number (i64) such as `12` or `-3`, or a name
+- `(+ A B)`, `(- A B)`, `(* A B)`, and `(< A B)`, which is 1 or 0
+- `(if C A B)`: B if C is 0, and A otherwise. Only one of A and B is calculated.
+- `(let NAME A B)`: B, in which NAME is the value of A
+- `(fn NAME A)`: a function with one parameter. It remembers the variables that are around it.
+- `(F A)`: calls a function. F can be any expression that is not one of the words above.
+- `(def NAME A)`, only for a whole line: sets a global variable, which later lines and functions can use, and prints NAME. A name
+  is looked up in the variables around it first, from the inside to the outside, and then in the global ones as they are at that
+  moment. So functions can call themselves.
+Print the value of each line; a function is printed as `function`. The parts of an expression are calculated first,
+from left to right, and only then it is checked whether they are numbers, or a function. After a mistake print `error: syntax` (the whole
+line is read before anything is calculated), or for the first thing that goes wrong
+`error: unknown NAME`, `error: not a number`, `error: not a function` or `error: overflow`, and go on with the next line.
+Input:
+(def fact (fn n (if (< n 2) 1 (* n (fact (- n 1))))))
+(fact 10)
+(let add (fn a (fn b (+ a b))) ((add 3) 4))
+(fact 30)
+(+ 1 fact)
+(5 6)
+(+ 1
+fact
+Output:
+fact
+3628800
+7
+error: overflow
+error: not a number
+error: not a function
+error: syntax
+function
+
+4 editor
+A text is changed by commands, one in each line. It is empty at first. Positions count characters from 0, and texts can have any
+characters, such as `ż`. TEXT is everything after the space, up to the end of the line, and can have spaces.
+- `add TEXT` puts a text at the end. `insert POSITION TEXT` puts it before the character at that position; the position can also
+  be the length of the text.
+- `delete POSITION COUNT` removes so many characters.
+- `replace OLD NEW` replaces each OLD by NEW, from left to right; both are words without spaces. It prints how many there were.
+- `undo` takes the last change back that has not been taken back, and `redo` makes the last change again that was taken back. After
+  a new change there is nothing to redo. A `replace` that finds nothing is no change.
+- `show` prints the text in brackets, `[..]`.
+If a part of an `insert` or `delete` would be outside of the text, print `error: position` and change nothing. If there is nothing to
+undo or redo, print `error: nothing to undo` or `error: nothing to redo`. The other commands print nothing.
+Input:
+add żółty kot
+insert 5  duży
+show
+replace o oo
+undo
+undo
+show
+redo
+show
+redo
+delete 8 9
+undo
+redo
+redo
+show
+Output:
+[żółty duży kot]
+1
+[żółty kot]
+[żółty duży kot]
+error: position
+error: nothing to redo
+[żółty duży koot]
+
+5 plan
+The first line is the number of workers, at least 1. Each other line is a job, `NAME MINUTES: NEEDED NEEDED ..`, with the names of the
+jobs that have to be finished before; there can be none. MINUTES is at least 1. Workers have numbers from 1. At time 0, and whenever
+jobs are finished, all jobs of that moment are finished first, and then the free workers take jobs that are ready: the free worker
+with the lowest number takes the first one in alphabetical order, and so on. Print for each job, in the order in which they are
+taken, `TIME WORKER NAME`, and at the end `done at TIME`.
+If a job needs one that is not there, print only `error: NAME needs OTHER`, for the first such line and the first such name in it.
+If there are jobs that can never be taken because they wait for each other, print only `error: never ready:` and the names of all jobs
+that can never be taken, in alphabetical order, each after a space.
+Input:
+2
+link 3: compile assets
+compile 5:
+assets 2:
+test 4: link
+docs 1:
+Output:
+0 1 assets
+0 2 compile
+2 1 docs
+5 1 link
+8 1 test
+done at 12
+
+6 packets
+The input is bytes as hexadecimal digits, small or large, with spaces and line breaks anywhere. If there is something else, or the number
+of digits is odd, print only `error: not hexadecimal`. The bytes are records, one after the other. A record is one byte for its kind, a
+number for the length of its content, and the content. Numbers have 7 bits in each byte, the lowest bits first, and the highest bit
+of a byte says that another byte follows. They have at most 10 bytes and are below 2^64. The kinds are:
+- 1, a whole number (i64): the content is one number N and nothing else. It stands for N / 2 if N is even, and for -(N + 1) / 2
+  if N is odd.
+- 2, a text in UTF-8.
+- 3, a list: the content is records.
+- 4, a sum: the content is 4 bytes, the highest first. They have to be the sum of all bytes that come before this record in the same
+  list, or in the input if it is not in a list. The sum is 0 at first, and each byte makes `sum * 31 + byte` of it, modulo 2^32.
+Print each record that is not in a list on a line of its own: numbers as they are, texts in quotes, `".."`, and lists as `[A, B]`.
+Sums are not printed, in lists neither. If something is wrong, print only `error at POSITION: REASON`, where POSITION is where the
+innermost record with the mistake begins, counted in bytes from the start of the input, from 0. Check the records in their order, and
+each one for these reasons, in this order: `unknown kind K` (K as a number in base 10), `bad length` (the length has more than 10 bytes or is
+2^64 or more), `cut off` (the record would go on after the end of its list or of the input), and then its content: `bad number`,
+`bad text`, `bad sum`.
+Input:
+01 01 07  03 0a 02 02 c5 bc 01 02
+ac 02 03 00
+Output:
+-4
+["ż", 150, []]

@@ -1,0 +1,174 @@
+//! Byte literals (LEX-16), and constants in patterns (SYN-40).
+
+const OPEN: u8 = b'(';
+
+const LAST: u32 = 9;
+
+fn kind(b: u8) -> u32 {
+    match b {
+        b'0'..=b'9' => {
+            return u32.from(b - b'0');
+        }
+        OPEN | b')' => {
+            return 100;
+        }
+        b'\n' | b' ' | b'\'' | b'"' => {
+            return 200;
+        }
+        b'\xff' => {
+            return 300;
+        }
+        _ => {
+            return 400;
+        }
+    }
+}
+
+@test
+fn bytes_are_numbers() {
+    assert(b'a' == 97 and b'a' == 0x61 and b'\\' == 92 and b'\xff' == 255 and b'\0' == 0);
+    assert(b'\n' == 10 and b'\r' == 13 and b'\t' == 9 and b'\'' == 39 and b'"' == 34);
+    assert(
+        b' ' == 32 and b'~' == 126 and b'[' == 91 and b']' == 93 and b'i' == 105 and b'u' == 117,
+    );
+    let bytes: Span[u8] = "7(9".as_bytes();
+    assert(bytes[1] == OPEN and bytes[1] == b'(' and kind(bytes[0]) == 7 and kind(bytes[2]) == 9);
+    assert(kind(b')') == 100 and kind(b'\'') == 200 and kind(b'"') == 200 and kind(255) == 300);
+    assert(kind(b'i') == 400);
+    let table: [u8; 3] = [b'x'; 3];
+    let mixed: [u8; 3] = [b'x', 120, b'x'];
+    assert(table == mixed);
+    assert((u32.from(b'x') << 8) == 30720 and b'x'.checked_add(200).is_none() and b'b' - b'a' == 1);
+}
+
+@derive(Copy, Clone, PartialEq, Format)
+enum Token {
+    number(u64),
+    sign(u8),
+    end,
+}
+
+@derive(PartialEq, Format)
+enum LexError {
+    unknown(byte: u8, at: usize),
+    too_large(at: usize),
+}
+
+/// Reads one token after another.
+ref struct Tokens {
+    rest: Span[u8],
+    at: usize,
+}
+
+impl Tokens {
+    fn skip(&mut self, count: usize) {
+        self.rest = self.rest[count..self.rest.len()];
+        self.at += count;
+    }
+
+    fn next(&mut self) fails LexError -> Token {
+        while self.rest.len() > 0 and self.rest[0] == b' ' {
+            self.skip(1);
+        }
+        let first: u8 = self.rest.first().copied() orelse return Token.end;
+        match first {
+            b'0'..=b'9' => {
+                return Token.number(try self.number());
+            }
+            b'+' | b'-' | b'*' | OPEN | b')' => {
+                self.skip(1);
+                return Token.sign(first);
+            }
+            _ => {
+                fail LexError.unknown(byte: first, at: self.at);
+            }
+        }
+    }
+
+    fn number(&mut self) fails LexError -> u64 {
+        var value: u64 = 0;
+        while self.rest.len() > 0 and self.rest[0] >= b'0' and self.rest[0] <= b'9' {
+            let digit: u64 = u64.from(self.rest[0] - b'0');
+            value = value.checked_mul(10) orelse fail LexError.too_large(at: self.at);
+            value = value.checked_add(digit) orelse fail LexError.too_large(at: self.at);
+            self.skip(1);
+        }
+        return value;
+    }
+}
+
+fn all(text: str) fails LexError effects [alloc, trap] -> Vec[Token] {
+    var tokens: Tokens = Tokens(rest: text.as_bytes(), at: 0);
+    var out: Vec[Token] = Vec.new();
+    loop {
+        let t: Token = try tokens.next();
+        if t == Token.end {
+            return out;
+        }
+        out.push(t);
+    }
+}
+
+@test
+fn a_text_is_read_by_its_bytes() effects [alloc, trap] {
+    let found: Vec[Token] = all("12 + (7*3)") catch _ => trap("every sign is known");
+    let expected: [Token; 7] = [
+        Token.number(12),
+        Token.sign(b'+'),
+        Token.sign(b'('),
+        Token.number(7),
+        Token.sign(b'*'),
+        Token.number(3),
+        Token.sign(b')'),
+    ];
+    assert(found.span() == expected.span());
+    let _ = all("1 + a") catch e {
+        assert(e == LexError.unknown(byte: b'a', at: 4));
+        let _ = all("99999999999999999999") catch e2 {
+            assert(e2 == LexError.too_large(at: 19));
+            return;
+        };
+        trap("this number is too large");
+    };
+    trap("this letter is no sign");
+}
+
+fn size(n: u32) -> static str {
+    match n {
+        0 => {
+            return "none";
+        }
+        LAST => {
+            return "last";
+        }
+        x if x > LAST => {
+            return "more";
+        }
+        _ => {
+            return "some";
+        }
+    }
+}
+
+enum Step {
+    wait(u32),
+    stop,
+}
+
+fn is_last(s: Step) -> bool {
+    match s {
+        Step.wait(LAST) => {
+            return true;
+        }
+        Step.wait(_) | Step.stop => {
+            return false;
+        }
+    }
+}
+
+/// A name in upper case stands for a constant, also inside of other patterns.
+@test
+fn constants_in_patterns() {
+    assert(size(0) == "none" and size(9) == "last" and size(10) == "more" and size(3) == "some");
+    assert(is_last(Step.wait(9)) and not is_last(Step.wait(8)) and not is_last(Step.stop));
+}

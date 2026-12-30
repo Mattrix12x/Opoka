@@ -1,0 +1,29 @@
+//! What is private to a module of the library does not hide what a program gives the same name.
+
+use alloc.arc.Arc;
+
+struct Shared {
+    /// `Arc` has a private field with this name too.
+    ptr: u32,
+}
+
+impl Shared {
+    /// And a private method with this one.
+    fn leave(&self) effects [] -> u32 {
+        return self.ptr.wrapping_add(1);
+    }
+}
+
+@test
+fn a_private_method_hides_nothing() effects [alloc, trap] {
+    let a: Arc[Shared] = Arc.new(Shared(ptr: 4));
+    assert(a.leave() == 5);
+}
+
+@test
+fn a_private_field_hides_nothing() effects [alloc, trap] {
+    let a: Arc[Shared] = Arc.new(Shared(ptr: 4));
+    assert(a.ptr == 4);
+    let b: Box[Shared] = Box.new(Shared(ptr: 6));
+    assert(b.ptr == 6);
+}

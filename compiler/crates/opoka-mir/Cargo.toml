@@ -1,0 +1,18 @@
+[package]
+name = "opoka-mir"
+description = "The middle of the compiler: functions as control-flow graphs, and the layout of values in memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-lir.workspace = true
+opoka-target.workspace = true
+opoka-tree.workspace = true
+opoka-types.workspace = true
+rustc-hash.workspace = true
+
+[lints]
+workspace = true

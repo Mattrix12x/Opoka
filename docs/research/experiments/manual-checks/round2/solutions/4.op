@@ -1,0 +1,44 @@
+use alloc.string.String;
+use alloc.vec.Vec;
+
+fn count(text: str) -> usize {
+    var n: usize = 0;
+    for _ in text.chars() {
+        n += 1;
+    }
+    return n;
+}
+
+fn wrap(text: str, width: usize) effects [alloc, trap] -> Vec[String] {
+    var lines: Vec[String] = Vec.new();
+    var line: String = String.new();
+    var used: usize = 0;
+    for word in text.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        let long: usize = count(word);
+        if used > 0 and used + 1 + long > width {
+            lines.push(line);
+            line = String.new();
+            used = 0;
+        }
+        if used > 0 {
+            line.push(' ');
+            used += 1;
+        }
+        for c in word.chars() {
+            if used == width {
+                lines.push(line);
+                line = String.new();
+                used = 0;
+            }
+            line.push(c);
+            used += 1;
+        }
+    }
+    if used > 0 {
+        lines.push(line);
+    }
+    return lines;
+}

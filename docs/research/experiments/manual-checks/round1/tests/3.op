@@ -1,0 +1,27 @@
+fn hidden_outcome(program: Span[Op]) effects [alloc, trap] -> Result[i64, RunError] {
+    return Result.ok(run(program) catch e => return Result.err(e));
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    let a: [Op; 5] = [Op.push(2), Op.push(3), Op.add, Op.duplicate, Op.multiply];
+    assert(hidden_outcome(a.span()) == Result.ok(25));
+    let b: [Op; 2] = [Op.push(1), Op.add];
+    assert(hidden_outcome(b.span()) == Result.err(RunError.too_few(at: 1)));
+    let c: [Op; 3] = [Op.push(9223372036854775807), Op.push(1), Op.add];
+    assert(hidden_outcome(c.span()) == Result.err(RunError.overflow(at: 2)));
+    let d: [Op; 2] = [Op.push(-9223372036854775808), Op.negate];
+    assert(hidden_outcome(d.span()) == Result.err(RunError.overflow(at: 1)));
+    let e: [Op; 0] = [];
+    assert(hidden_outcome(e.span()) == Result.err(RunError.nothing_left));
+    let f: [Op; 1] = [Op.duplicate];
+    assert(hidden_outcome(f.span()) == Result.err(RunError.too_few(at: 0)));
+    let h: [Op; 1] = [Op.add];
+    assert(hidden_outcome(h.span()) == Result.err(RunError.too_few(at: 0)));
+    let i: [Op; 3] = [Op.push(1), Op.negate, Op.multiply];
+    assert(hidden_outcome(i.span()) == Result.err(RunError.too_few(at: 2)));
+    let j: [Op; 5] = [Op.push(4611686018427387904), Op.duplicate, Op.add, Op.push(7), Op.multiply];
+    assert(hidden_outcome(j.span()) == Result.err(RunError.overflow(at: 2)));
+    let g: [Op; 2] = [Op.push(4), Op.negate];
+    assert(hidden_outcome(g.span()) == Result.ok(-4));
+}

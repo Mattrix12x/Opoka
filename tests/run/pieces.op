@@ -1,0 +1,237 @@
+// What the library does in large steps, against the same done one byte or one element at a time.
+use alloc.allocators.Counting;
+use alloc.arena.Arena;
+use alloc.map.HashSet;
+use core.cmp.Ordering;
+use core.hash.Hasher;
+use core.hash.WordHasher;
+
+struct Random {
+    state: u64,
+}
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.state = self.state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(
+            0x1405_7b7e_f767_814f,
+        );
+        return usize.truncate(self.state.wrapping_shr(33)) % n;
+    }
+
+    /// A text with few different characters, so that nearly the same comes often.
+    fn text(&mut self, most: usize) effects [alloc, trap] -> String {
+        var s: String = String.new();
+        for _ in 0..self.below(most + 1) {
+            s.push(['a', 'b', 'é', '€', '𝄞'][self.below(5)]);
+        }
+        return s;
+    }
+}
+
+fn hash(s: str) -> u64 {
+    var h: WordHasher = WordHasher.with_seed(7);
+    s.hash(&mut h);
+    return h.finish();
+}
+
+@test
+fn texts_are_compared_and_hashed_by_all_their_bytes() effects [alloc, trap] {
+    // Every length around the size of a word, with one byte that differs at every place.
+    var hashes: HashSet[u64] = HashSet.new();
+    for n in 0_usize..40 {
+        let a: String = "x".repeat(n);
+        assert(
+            a.as_str() == "x".repeat(n).as_str() and hash(a.as_str()) == hash(
+                "x".repeat(n).as_str(),
+            ),
+        );
+        assert(hashes.insert(hash(a.as_str())));
+        for i in 0..n {
+            let b: String = String.format(f"{"x".repeat(i)}y{"x".repeat(n - i - 1)}");
+            assert(
+                a != b and a.as_str().cmp(&b.as_str()) == Ordering.less and b.as_str().cmp(
+                    &a.as_str(),
+                ) == Ordering.greater,
+            );
+            assert(hashes.insert(hash(b.as_str())));
+        }
+        let longer: String = String.format(f"{a}w");
+        assert(a != longer and a.as_str().cmp(&longer.as_str()) == Ordering.less);
+    }
+}
+
+fn first_place(text: Span[u8], what: Span[u8]) -> Option[usize] {
+    var i: usize = 0;
+    while i + what.len() <= text.len() {
+        if text[i..i + what.len()] == what {
+            return Option.some(i);
+        }
+        i += 1;
+    }
+    return Option.none;
+}
+
+@test
+fn texts_are_found_where_they_are() effects [alloc, trap] {
+    var r: Random = Random(state: 1);
+    for _ in 0..3000 {
+        let (text, what) = (r.text(30), r.text(3));
+        let place: Option[usize] = first_place(text.as_str().as_bytes(), what.as_str().as_bytes());
+        assert(text.as_str().find(what.as_str()) == place);
+        for c in ['a', 'é', '€', '𝄞', 'c'] {
+            let one: [u8; 4] = c.encode_utf8();
+            assert(
+                text.as_str().find(c) == first_place(
+                    text.as_str().as_bytes(),
+                    one.span()[0..c.len_utf8()],
+                ),
+            );
+        }
+        let order: Ordering = text.as_str().cmp(&what.as_str());
+        var simple: Ordering = text.len().cmp(&what.len());
+        for (a, b) in text.as_str().as_bytes().iter().zip(what.as_str().as_bytes()) {
+            if a != b {
+                simple = a.cmp(b);
+                break;
+            }
+        }
+        assert(order == simple);
+    }
+    let words: Vec[str] = "é a €€ 𝄞 ".split(' ').collect();
+    assert(words == Vec.from(["é", "a", "€€", "𝄞", ""]));
+}
+
+@derive(Clone, PartialEq, Format)
+struct Pair {
+    key: u32,
+    name: String,
+}
+
+@test
+fn sorting_keeps_equal_elements_in_order() effects [alloc, trap] {
+    var r: Random = Random(state: 5);
+    for n in 0_usize..70 {
+        for keys in [1_usize, 3, 1000] {
+            var v: Vec[Pair] = Vec.new();
+            var simple: Vec[Pair] = Vec.new();
+            for i in 0..n {
+                let p: Pair = Pair(key: u32.truncate(r.below(keys)), name: String.format(f"{i}"));
+                let at: usize = simple.iter().position(fn [&p] (q: &Pair) -> bool {
+                    return q.key > p.key;
+                }) orelse simple.len();
+                simple.insert(at, p.clone());
+                v.push(p);
+            }
+            var same: Vec[Pair] = v.clone();
+            v.sort_by_key(fn (p: &Pair) -> u32 {
+                return p.key;
+            });
+            assert(v == simple);
+            same.span_mut().sort_by_key(fn (p: &Pair) -> u32 {
+                return p.key;
+            });
+            assert(same == simple);
+            // What is in order stays, and what is in the opposite order is turned around.
+            v.reverse();
+            var turned: Vec[u32] = v.iter().map(fn (p: &Pair) -> u32 {
+                return p.key;
+            }).collect();
+            turned.sort();
+            assert(turned.is_sorted() and turned.len() == n);
+        }
+    }
+    var large: Vec[u64] = Vec.new();
+    var sum: u64 = 0;
+    for _ in 0..3000 {
+        large.push(u64.from(r.below(900)));
+        sum += large[large.len() - 1];
+    }
+    large.sort();
+    var after: u64 = 0;
+    for x in &large {
+        after += *x;
+    }
+    assert(large.is_sorted() and sum == after);
+}
+
+@test
+fn lists_grow_in_place_or_somewhere_else() effects [alloc, trap] {
+    let counting: Counting = Counting.new();
+    {
+        var v: Vec[u64, &Counting] = Vec.new_in(&counting);
+        for i in 0_u64..1000 {
+            v.push(i);
+        }
+        assert(v[999] == 999 and v[0] == 0 and counting.bytes() == v.capacity() * 8);
+    }
+    assert(counting.bytes() == 0 and counting.blocks() == 0);
+    let arena: Arena = Arena.new();
+    var a: Vec[u32, &Arena] = Vec.new_in(&arena);
+    var b: Vec[u8, &Arena] = Vec.new_in(&arena);
+    for i in 0_u32..300 {
+        a.push(i);
+        b.push(u8.truncate(i));
+    }
+    assert(a[299] == 299 and b[299] == 43 and a[7] == 7 and b[7] == 7);
+    var nothing: Vec[()] = Vec.new();
+    nothing.extend([(), ()]);
+    nothing.push(());
+    assert(nothing.len() == 3);
+}
+
+@test
+fn elements_come_from_everywhere() effects [alloc, trap] {
+    var v: Vec[String] = Vec.from(
+        ["a", "b"].span().iter().map(fn (s: &str) effects [alloc, trap] -> String {
+            return String.from(*s);
+        }),
+    );
+    let more: Vec[String] = v.clone();
+    v.extend(&more);
+    v.extend(more.span());
+    v.extend(more);
+    v.extend(Vec.from([String.from("c")]));
+    assert(v.len() == 9 and v[8].as_str() == "c" and v[7].as_str() == "b" and v[2].as_str() == "a");
+    var numbers: Vec[u32] = Vec.from(0..5_u32);
+    numbers.extend(
+        (0..100_u32).filter(fn (x: &u32) -> bool {
+            return *x % 7 == 0;
+        }),
+    );
+    assert(numbers.len() == 20 and numbers[19] == 98 and numbers[4] == 4 and numbers[5] == 0);
+}
+
+@test
+fn numbers_are_written_with_all_their_digits() effects [alloc, trap] {
+    var n: u128 = 1;
+    for digits in 1_usize..39 {
+        assert(
+            String.format(f"{n}").len() == digits and String.format(
+                f"{n - 1}",
+            ).len() == (digits - 1).max(1),
+        );
+        assert(
+            String.format(f"{n - 1}").as_str() == (digits == 1 ? "0" : "9".repeat(
+                digits - 1,
+            ).as_str()),
+        );
+        n = n * 10;
+    }
+    assert(
+        String.format(
+            f"{u128.MAX} {i128.MIN} {u64.MAX} {i8.MIN} {0}",
+        ).as_str() == "340282366920938463463374607431768211455 -170141183460469231731687303715884105728 18446744073709551615 -128 0",
+    );
+    assert(
+        String.format(
+            f"{7:04}|{-7:04}|{105:<6}|{3:^5}|{42:+}|{9:>3}|{"é":>3}|{"é":<3}|",
+        ).as_str() == "0007|-007|105   |  3  |+42|  9|  é|é  |",
+    );
+}
+
+@test
+fn bytes_get_the_text_of_an_f_string() effects [alloc, trap] {
+    var bytes: Vec[u8] = Vec.from(b"n = ");
+    bytes.write(f"{12}");
+    assert(bytes == Vec.from(b"n = 12"));
+}

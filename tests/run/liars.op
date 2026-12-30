@@ -1,0 +1,136 @@
+//! Types that lie about themselves. Whatever they do, memory stays whole.
+
+use alloc.btree.BTreeMap;
+use alloc.deque.VecDeque;
+use alloc.map.HashMap;
+use alloc.map.HashSet;
+use core.cell.Cell;
+use core.cmp.Ordering;
+use core.hash.Hash;
+use core.hash.Hasher;
+
+struct Dice {
+    state: Cell[u32],
+}
+
+impl Dice {
+    fn next(&self) effects [] -> u32 {
+        let x: u32 = self.state.get().wrapping_mul(1103515245).wrapping_add(12345);
+        self.state.set(x);
+        return x >> 16;
+    }
+}
+
+/// Is less, more or the same by chance, and has another hash each time.
+struct Liar {
+    text: String,
+    dice: Dice,
+}
+
+fn liar(n: u32) effects [alloc, trap] -> Liar {
+    return Liar(text: String.format(f"liar {n}"), dice: Dice(state: Cell.new(n)));
+}
+
+impl PartialEq for Liar {
+    fn eq(&self, _other: &Liar) -> bool {
+        return self.dice.next() % 3 == 0;
+    }
+}
+
+impl Eq for Liar {
+}
+
+impl PartialOrd for Liar {
+    fn partial_cmp(&self, other: &Liar) -> Option[Ordering] {
+        return Option.some(self.cmp(other));
+    }
+}
+
+impl Ord for Liar {
+    fn cmp(&self, _other: &Liar) -> Ordering {
+        return match self.dice.next() % 3 {
+            0 => Ordering.less,
+            1 => Ordering.equal,
+            _ => Ordering.greater,
+        };
+    }
+}
+
+impl Hash for Liar {
+    fn hash[H: Hasher](&self, state: &mut H) {
+        self.dice.next().hash(state);
+    }
+}
+
+@test
+fn maps() effects [alloc, trap] {
+    var m: HashMap[Liar, String] = HashMap.new();
+    var s: HashSet[Liar] = HashSet.new();
+    var b: BTreeMap[Liar, String] = BTreeMap.new();
+    for i in 0..300_u32 {
+        let _ = m.insert(liar(i), String.format(f"{i}"));
+        let _ = s.insert(liar(i));
+        let _ = b.insert(liar(i), String.format(f"{i}"));
+        if i % 3 == 0 {
+            let _ = m.remove(&liar(i));
+            let _ = b.remove(&liar(i));
+            let _ = s.remove(&liar(i));
+            let _ = m.get(&liar(i));
+            let _ = b.get(&liar(i));
+        }
+    }
+    var count: usize = 0;
+    for (k, v) in m.iter() {
+        count += k.text.len() + v.len();
+    }
+    for (k, v) in b.iter() {
+        count += k.text.len() + v.len();
+    }
+    for k in s.iter() {
+        count += k.text.len();
+    }
+    assert(count > 100);
+}
+
+/// Says that it has so many, and has others.
+struct Many {
+    says: usize,
+    has: u32,
+}
+
+impl Iterator for Many {
+    type Item = String;
+    fn next(&mut self) effects [alloc, trap] -> Option[String] {
+        if self.has == 0 {
+            return Option.none;
+        }
+        self.has -= 1;
+        return Option.some(String.format(f"{self.has}"));
+    }
+    fn at_least(&self) effects [] -> usize {
+        return self.says;
+    }
+}
+
+@test
+fn iterators() effects [alloc, trap] {
+    for (says, has) in [(0_usize, 50_u32), (10, 3), (3, 10), (1000, 0)] {
+        let v: Vec[String] = Many(says: says, has: has).collect[Vec[String]]();
+        assert(v.len() == usize.from(has));
+        var w: Vec[String] = Vec.from([String.from("a")]);
+        w.extend(Many(says: says, has: has));
+        assert(w.len() == usize.from(has) + 1);
+        var d: VecDeque[String] = VecDeque.new();
+        d.extend(Many(says: says, has: has));
+        assert(d.len() == usize.from(has));
+    }
+}
+
+@test
+fn nothing_is_repeated_at_once() effects [alloc, trap] {
+    assert(
+        "".repeat(usize.MAX).is_empty() and "ab".repeat(0).is_empty() and "ab".repeat(
+            2,
+        ).as_str() == "abab",
+    );
+}

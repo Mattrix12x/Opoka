@@ -1,0 +1,158 @@
+//! JSON and compressed data. The tools in `tests/tools` compare many more texts with other programs.
+
+use alloc.codec.Decode;
+use alloc.codec.Encode;
+use alloc.encoding.from_hex;
+use alloc.encoding.hex;
+use compress.deflate;
+use compress.gzip;
+use compress.zlib;
+use core.checksum;
+use json;
+use json.DecodeError;
+use json.Value;
+
+@derive(Encode, Decode, Clone, PartialEq, Format)
+@encoded(kebab_case)
+enum Shape {
+    circle(f64),
+    long_line(from_x: i32, to_x: Option[i32]),
+    @encoded("nothing")
+    empty,
+}
+
+@derive(Encode, Decode, Clone, PartialEq, Format)
+@encoded(camel_case)
+struct Drawing {
+    full_name: String,
+    shapes: Vec[Shape],
+    @encoded(default)
+    is_new: bool,
+    @encoded("id")
+    number: u8,
+    @encoded(skip)
+    cache: u64,
+    comment: Option[String],
+}
+
+fn example() effects [alloc, trap] -> Drawing {
+    return Drawing(
+        full_name: String.from("a \"b\"\n"),
+        shapes: Vec.from(
+            [Shape.circle(1.5), Shape.long_line(from_x: -1, to_x: Option.none), Shape.empty],
+        ),
+        is_new: true,
+        number: 7,
+        cache: 0,
+        comment: Option.some(String.from("ż")),
+    );
+}
+
+const TEXT: static str = "{\"fullName\":\"a \\\"b\\\"\\n\",\"shapes\":[{\"circle\":1.5},{\"long-line\":{\"from-x\":-1,\"to-x\":null}},\"nothing\"],\"isNew\":true,\"id\":7,\"comment\":\"ż\"}";
+
+@test
+fn values_are_json() effects [alloc, trap] {
+    assert(json.to_string(&example()).as_str() == TEXT);
+    let again: Drawing = json.from_str(TEXT) catch _ => trap("its own text");
+    assert(again == example());
+    let pretty: Drawing = json.from_str(json.to_string_pretty(&example()).as_str()) catch _ => trap(
+        "its own text",
+    );
+    assert(pretty == example());
+    let short: Drawing = json.from_str(
+        "{\"id\": 1, \"other\": [{}], \"shapes\": [], \"fullName\": \"\\u017c\"}",
+    ) catch _ => trap("a drawing");
+    assert(not short.is_new and short.full_name.as_str() == "ż" and short.comment.is_none());
+}
+
+fn problem(text: str) effects [alloc, trap] -> String {
+    let _ = json.from_str[Drawing](text) catch e => return String.format(f"{e}");
+    return String.new();
+}
+
+@test
+fn an_error_says_where_it_is() effects [alloc, trap] {
+    for (text, place) in [
+        ("{\"id\": 300}", "id"),
+        ("{\"id\": 1,\n \"shapes\": [{\"circle\": true}]}", "shapes"),
+        ("{\"id\": 1}", "fullName"),
+        ("[1", "1"),
+        ("{\"id\": 1} x", "1"),
+    ] {
+        let e: String = problem(text);
+        assert(e.as_str().contains(place));
+    }
+}
+
+@test
+fn values_of_any_form() effects [alloc, trap] {
+    let v: Value = json.from_str("{\"a\": [1, 2.5, \"x\", null, true], \"b\": {}}") catch _ => trap(
+        "it is right",
+    );
+    let list: &Value = v.get("a") orelse trap("it is there");
+    assert((list.at(0) orelse trap("one")).as_i64() == Option.some(1));
+    assert((list.at(1) orelse trap("two")).as_f64() == Option.some(2.5));
+    assert((list.at(2) orelse trap("three")).as_str() == Option.some("x"));
+    assert(
+        (list.at(3) orelse trap("four")).is_null() and list.at(5).is_none() and v.get(
+            "c",
+        ).is_none(),
+    );
+    assert(json.to_string(&v).as_str() == "{\"a\":[1,2.5,\"x\",null,true],\"b\":{}}");
+}
+
+@test
+fn data_gets_smaller() effects [alloc, trap] {
+    let text: String = "all work and no play makes jack a dull boy. ".repeat(40);
+    for level in [0_u32, 1, 6, 9] {
+        let (d, g, z) = (
+            deflate.compress(text.as_bytes(), level),
+            gzip.compress(text.as_bytes(), level),
+            zlib.compress(text.as_bytes(), level),
+        );
+        assert(level == 0 or d.len() < 100);
+        assert((deflate.decompress(d.span()) catch _ => trap("deflate")).span() == text.as_bytes());
+        assert((gzip.decompress(g.span()) catch _ => trap("gzip")).span() == text.as_bytes());
+        assert((zlib.decompress(z.span()) catch _ => trap("zlib")).span() == text.as_bytes());
+        let (little, _) = deflate.decompress_at_most(d.span(), 100) catch _ => (Vec.new(), 0);
+        assert(little.is_empty());
+    }
+}
+
+@test
+fn data_of_other_programs() effects [alloc, trap] {
+    let z: Vec[u8] = from_hex("78dacb48cdc9c957c84027b90070be08bb") catch _ => trap("digits");
+    assert(
+        (zlib.decompress(z.span()) catch _ => trap("zlib")).span() == b"hello hello hello hello\n",
+    );
+    let g: Vec[u8] = from_hex(
+        "1f8b08000000000002ffcb2fc8cf4e54c8a73b090019ddd11278000000",
+    ) catch _ => trap("digits");
+    assert(
+        (gzip.decompress(g.span()) catch _ => trap("gzip")).span() == "opoka ".repeat(
+            20,
+        ).as_bytes(),
+    );
+    // Some bits would mean no code in this one.
+    let gaps: Vec[u8] = from_hex(
+        "0dc1010100000883b0ac70fa67d08144600fa7b415d01b14b3361829b4d580ca4d2d9265cb8910880d4cd8a68007",
+    ) catch _ => trap("digits");
+    let nothing: Vec[u8] = deflate.decompress(gaps.span()) catch _ => Vec.new();
+    assert(nothing.is_empty());
+    // Wherever a bit is wrong, the program says so, or the bit does not matter.
+    for i in 0..g.len() * 8 {
+        var bad: Vec[u8] = g.clone();
+        bad[i / 8] ^= 1 << (u8.truncate(i) & 7);
+        let same: Vec[u8] = gzip.decompress(bad.span()) catch _ => continue;
+        assert(same.span() == "opoka ".repeat(20).as_bytes());
+    }
+}
+
+@test
+fn sums() {
+    assert(
+        checksum.crc32(b"123456789") == 0xcbf4_3926 and checksum.adler32(
+            b"Wikipedia",
+        ) == 0x11e6_0398,
+    );
+}

@@ -1,0 +1,6 @@
+// expect: hint: a `let` has a value
+fn pick(a: bool) -> u32 {
+    let x: u32;
+    x = a ? 1 : 2;
+    return x;
+}

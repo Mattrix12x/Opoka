@@ -1,0 +1,160 @@
+# OP-Tree node kinds for Opoka 0.1 (chapter 13). Machine-readable.
+#
+# A category line:  @name = member member ...     (a member is a kind or another @category)
+# A kind line:      [+]kind field:type field:type ...
+#   A leading + marks an attachable kind, which carries comments and a blank-line flag (REP-3).
+#   The module, blocks and bodies of declarations also hold the comments at their end.
+#   Kind numbers are the order of the kind lines, from 1, and are never reused (REP-2).
+# Field types:
+#   ident               an identifier (self, Self and _ where the grammar allows them)
+#   lexeme              the canonical text of a literal, string or asm word (REP-6)
+#   flag                true or false
+#   one(a|b|...)        one word from the set; encoded as its position (REP-13)
+#   kind or @category   a node
+#   [T]                 a list;   T?  an optional value;   [T]?  an optional list
+
+@item = fn struct enum union trait impl type_alias const static use extern_block error
+@member = fn assoc_type type_alias const error
+@attr_arg = attr_word attr_str attr_int
+@generic = generic_type generic_const generic_effect generic_item
+@param = param_self param param_more
+@payload = payload_positional payload_named
+@type = type_path type_ref type_static type_dyn type_fn type_extern_fn type_tuple type_array type_never
+@type_arg = @type type_arg_int type_arg_expr
+@array_len = len_int len_path len_expr
+@stmt = let var assign expr_stmt if match for while loop return fail break continue defer unsafe_block block asm
+@else = block if
+@expr = lit_int lit_float lit_str lit_bytes lit_cstr lit_char lit_bool fstring name dot call index unary binary cond orelse catch closure array array_repeat tuple todo is
+@init = @expr match
+@rhs = @expr ctl_fail ctl_return ctl_break ctl_continue
+@handler = @rhs block
+@arm_body = block match @expr
+@fpart = fstr_text fstr_interp
+@pattern = pat_wild pat_bind pat_path pat_ctor pat_lit pat_range pat_or pat_tuple
+@subpattern = @pattern pat_rest pat_field
+
+# --- files and items ---
++file items:[@item]
++fn attrs:[attr] vis:one(pub|internal)? unsafe:flag abi:lexeme? name:ident generics:[@generic] params:[@param] fails:type_path? effects:effects? ret:@type? ret_deps:deps? safety:lexeme? contracts:[contract] body:block?
++struct attrs:[attr] vis:one(pub|internal)? modifier:one(linear|ref|ref_linear)? name:ident generics:[@generic] fields:[field]
++enum attrs:[attr] vis:one(pub|internal)? modifier:one(linear|ref|ref_linear)? name:ident generics:[@generic] variants:[variant]
++union attrs:[attr] vis:one(pub|internal)? name:ident generics:[@generic] fields:[field]
++trait attrs:[attr] vis:one(pub|internal)? unsafe:flag name:ident generics:[@generic] supertraits:[bound] safety:lexeme? members:[@member]
++impl attrs:[attr] vis:one(pub|internal)? unsafe_reason:lexeme? generics:[@generic] trait:type_path? target:@type members:[@member]
++type_alias attrs:[attr] vis:one(pub|internal)? name:ident generics:[@generic] value:@type
++assoc_type attrs:[attr] ref:flag linear:flag name:ident bounds:[bound]
++const attrs:[attr] vis:one(pub|internal)? name:ident type:@type value:@expr?
++static attrs:[attr] vis:one(pub|internal)? mutable:flag name:ident type:@type value:@expr?
++use attrs:[attr] vis:one(pub|internal)? path:[ident] alias:ident?
++extern_block attrs:[attr] vis:one(pub|internal)? abi:lexeme members:[@item]
++error raw:lexeme
+
+# --- parts of items ---
+attr name:ident args:[@attr_arg]?
+attr_word name:ident args:[@attr_arg]?
+attr_str value:lexeme
+attr_int value:lexeme
+generic_type ref:flag linear:flag name:ident bounds:[bound] default:@type?
+generic_const name:ident type:@type
+generic_effect name:ident
+generic_item base:ident name:ident bounds:[bound] value:@type?
+bound path:type_path sig:bound_sig?
+bound_sig params:[@type] fails:type_path? effects:effects? ret:type_path?
++param_self mode:one(value|ref|ref_mut) deps:deps?
++param name:ident type:@type deps:deps?
+deps names:[ident] through:[ident]
+effects names:[ident]
+contract clause:one(requires|ensures) expr:@expr
++field attrs:[attr] vis:one(pub|internal)? name:ident type:@type
++variant attrs:[attr] name:ident payload:@payload?
+payload_positional types:[@type]
+payload_named fields:[payload_field]
++payload_field name:ident type:@type
+
+# --- types ---
+type_path segments:[segment]
+segment name:ident args:[@type_arg]?
+type_ref mut:flag inner:@type
+type_static inner:@type
+type_dyn bounds:[bound]
+type_fn params:[@type] fails:type_path? effects:effects? ret:@type?
+type_extern_fn abi:lexeme params:[@type] effects:effects? ret:@type?
+type_tuple elems:[@type]
+type_array elem:@type len:@array_len
+type_never
+type_arg_int value:lexeme
+type_arg_expr expr:@expr
+len_int value:lexeme
+len_path path:[ident]
+len_expr expr:@expr
+
+# --- statements ---
++block stmts:[@stmt]
++let pattern:@pattern type:@type? init:@init
++var name:ident type:@type? init:@init?
++assign op:one(set|add|sub|mul|div|rem|and|or|xor|shl|shr) place:@expr value:@init
++expr_stmt expr:@expr
++if cond:@expr then:block else:@else?
++match scrutinee:@expr arms:[arm]
++arm pattern:@pattern guard:@expr? body:@arm_body
++for label:ident? pattern:@pattern iter:@expr body:block
++while label:ident? cond:@expr body:block
++loop label:ident? body:block
++return value:@init?
++fail value:@expr
++break label:ident?
++continue label:ident?
++defer body:block
++unsafe_block reason:lexeme body:block
++asm lines:[lexeme] operands:[asm_operand]
+asm_operand class:ident words:[lexeme] value:@expr?
+
+# --- expressions ---
+lit_int value:lexeme
+lit_float value:lexeme
+lit_str value:lexeme
+lit_bytes value:lexeme
+lit_char value:lexeme
+lit_bool value:flag
+fstring parts:[@fpart]
+fstr_text value:lexeme
+fstr_interp expr:@expr spec:lexeme?
+name name:ident
+dot base:@expr member:lexeme
+call callee:@expr args:[arg]
+index base:@expr args:[arg]
++arg name:ident? value:@expr
+unary op:one(neg|bitnot|deref|ref|ref_mut|try|await|not) operand:@expr
+binary op:one(mul|div|rem|add|sub|bitand|bitor|bitxor|shl|shr|eq|ne|lt|le|gt|ge|range|range_incl|and|or) lhs:@expr rhs:@expr
+cond test:@expr then:@expr else:@expr
+orelse value:@expr rhs:@handler
+catch value:@expr binder:ident handler:@handler
+ctl_fail value:@expr
+ctl_return value:@expr?
+ctl_break label:ident?
+ctl_continue label:ident?
+closure captures:[capture]? params:[@param] fails:type_path? effects:effects? ret:@type? ret_deps:deps? body:block
+capture mode:one(move|ref|ref_mut) name:ident
+array elems:[@expr]
+array_repeat value:@expr len:@expr
+tuple elems:[@expr]
+todo note:lexeme?
+
+# --- patterns ---
+pat_wild
+pat_bind name:ident
+pat_path path:[ident]
+pat_ctor path:[ident] subs:[@subpattern]
+pat_lit value:lexeme
+pat_range lo:lexeme inclusive:flag hi:lexeme
+pat_or alts:[@pattern]
+pat_tuple elems:[@pattern]
+pat_rest
+pat_field name:ident value:@pattern
+
+# --- foreign functions, added in phase 8 ---
++param_more
+lit_cstr value:lexeme
+
+# --- a test for a pattern, added after phase 12 ---
+is value:@expr pattern:@pattern

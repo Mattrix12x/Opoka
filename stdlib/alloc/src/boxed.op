@@ -1,0 +1,157 @@
+//! `Box`: one value on the heap.
+
+use alloc.global.Global;
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.fmt.Formatter;
+use core.hash.Hasher;
+use core.mem.forget;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "intrinsic" {
+    /// The size and the alignment of a value, which a trait object knows only when the program runs.
+    fn size_of_value[ref T](p: PtrMut[T]) effects [] -> usize;
+    fn align_of_value[ref T](p: PtrMut[T]) effects [] -> usize;
+}
+
+/// Owns a value in memory of its own. `*b` is that value.
+pub struct Box[ref T, ref A: Allocator = Global] {
+    ptr: PtrMut[T],
+    source: A,
+}
+
+impl[ref T] Box[T] {
+    pub fn new(value: T) effects [alloc, trap] -> Box[T] in value {
+        return Box.new_in(value, Global());
+    }
+
+    pub fn try_new(value: T) fails AllocError effects [alloc] -> Box[T] in value {
+        return try Box.try_new_in(value, Global());
+    }
+
+    /// The address of the value. Nothing frees it any more, until `from_raw` makes a box of it again: that is how code
+    /// in C keeps a value of Opoka.
+    pub fn into_raw(self) effects [] -> PtrMut[T] {
+        let p: PtrMut[T] = self.ptr;
+        unsafe("whoever has the pointer owns the value and its memory now") {
+            forget(self);
+        }
+        return p;
+    }
+
+    /// The box that `into_raw` took apart.
+    pub unsafe fn from_raw(pointer: PtrMut[T]) effects [] -> Box[T]
+        safety "`pointer` comes from `into_raw` of a `Box[T]`, and only one box is made of it"
+    {
+        return Box(ptr: pointer, source: Global());
+    }
+}
+
+impl[T] Box[T] {
+    /// Gives the value away for as long as the program runs: nothing destroys it, and nothing frees its memory.
+    pub fn leak(self) effects [] -> static &mut T {
+        unsafe("nobody else has the pointer, and the value stays where it is for ever") {
+            return self.into_raw().to_mut();
+        }
+    }
+}
+
+impl[ref T, ref A: Allocator] Box[T, A] {
+    pub fn new_in(value: T, source: A) effects [alloc, trap] -> Box[T, A] in [value, source] {
+        return Box.try_new_in(value, source) catch _ => trap("out of memory");
+    }
+
+    pub fn try_new_in(
+        value: T,
+        source: A,
+    ) fails AllocError effects [alloc] -> Box[T, A] in [value, source] {
+        let memory: PtrMut[T] = (try source.allocate(Layout.of[T]())).cast[T]();
+        unsafe("the memory was allocated for a `T`") {
+            memory.write(value);
+        }
+        return Box(ptr: memory, source: source);
+    }
+
+    /// The value, moved out of the box, whose memory is given back.
+    pub fn into_inner(self) effects [] -> T in self {
+        unsafe("the box is forgotten, so its value and its allocator have one owner each again") {
+            let value: T = self.ptr.read();
+            let source: A = Ptr.from(&self.source).read();
+            source.deallocate(self.ptr.cast[u8](), Layout.of[T]());
+            forget(self);
+            return value;
+        }
+    }
+}
+
+unsafe("a box owns its value, so sending it sends that") impl[
+    ref T: Send,
+    ref A: Allocator + Send,
+] Send for Box[T, A] {
+}
+
+unsafe("a shared box only gives out shared borrows of its value") impl[
+    ref T: Sync,
+    ref A: Allocator + Sync,
+] Sync for Box[T, A] {
+}
+
+impl[ref T, ref A: Allocator] Drop for Box[T, A] {
+    fn drop(&mut self) effects [] {
+        let p: PtrMut[T] = self.ptr;
+        let layout: Layout = Layout(size: size_of_value(p), align: align_of_value(p));
+        unsafe("the box owns the value and its memory, and ends now") {
+            p.destroy();
+            self.source.deallocate(p.cast[u8](), layout);
+        }
+    }
+}
+
+impl[ref T: Clone] Clone for Box[T] {
+    /// A box of its own with a copy of the value.
+    fn clone(&self) effects [alloc, trap] -> Box[T] in *self {
+        return Box.new((**self).clone());
+    }
+}
+
+impl[ref T: Format, ref A: Allocator] Format for Box[T, A] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+impl[ref T: PartialEq, ref A: Allocator] PartialEq for Box[T, A] {
+    /// Whether the values are equal.
+    fn eq(&self, other: &Box[T, A]) -> bool {
+        return **self == **other;
+    }
+}
+
+impl[ref T: Eq, ref A: Allocator] Eq for Box[T, A] {
+}
+
+impl[ref T: PartialOrd, ref A: Allocator] PartialOrd for Box[T, A] {
+    fn partial_cmp(&self, other: &Box[T, A]) -> Option[core.cmp.Ordering] {
+        return (**self).partial_cmp(&**other);
+    }
+}
+
+impl[ref T: Ord, ref A: Allocator] Ord for Box[T, A] {
+    fn cmp(&self, other: &Box[T, A]) -> core.cmp.Ordering {
+        return (**self).cmp(&**other);
+    }
+}
+
+impl[ref T: Hash, ref A: Allocator] Hash for Box[T, A] {
+    fn hash[H: Hasher](&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+impl[T: Default] Default for Box[T] {
+    fn default() effects [alloc, trap] -> Box[T] {
+        return Box.new(T.default());
+    }
+}

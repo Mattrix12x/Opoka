@@ -1,0 +1,451 @@
+//! Locks and what is built on them. In the interpreter, each test runs in many orders.
+
+use alloc.arc.Arc;
+use core.cell.Cell;
+use core.spin.SpinLock;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.time.Duration;
+use std.sync.Barrier;
+use std.sync.Condvar;
+use std.sync.Mutex;
+use std.sync.MutexGuard;
+use std.sync.OnceLock;
+use std.sync.ReadGuard;
+use std.sync.RwLock;
+use std.sync.WriteGuard;
+use std.thread;
+use std.thread.JoinHandle;
+use std.thread.Scope;
+
+const ROUNDS: u32 = 5;
+
+/// Two numbers that belong together. Whoever sees them apart has no lock.
+struct Pair {
+    first: u64,
+    second: u64,
+}
+
+impl Pair {
+    fn change(&mut self) {
+        self.first += 1;
+        self.second += self.first;
+    }
+
+    fn check(&self) {
+        assert(self.second == self.first * (self.first + 1) / 2);
+    }
+}
+
+@test
+fn a_mutex_keeps_threads_apart() effects [alloc, block, trap] {
+    let pair: Mutex[Pair] = Mutex.new(Pair(first: 0, second: 0));
+    var s: Scope = Scope.new();
+    for _ in 0..3 {
+        s.spawn(fn [&pair] () effects [block, trap] {
+            for _ in 0..ROUNDS {
+                pair.lock().change();
+            }
+        });
+    }
+    s.wait();
+    let last: Pair = pair.into_inner();
+    last.check();
+    assert(last.first == 15);
+}
+
+/// Those who wait for a long time do so without using the processor.
+@test
+fn a_mutex_can_be_held_for_long() effects [alloc, block, io, trap] {
+    let pair: Mutex[Pair] = Mutex.new(Pair(first: 0, second: 0));
+    var s: Scope = Scope.new();
+    for _ in 0..3 {
+        s.spawn(fn [&pair] () effects [block, io, trap] {
+            for _ in 0..2 {
+                var now: MutexGuard[Pair] = pair.lock();
+                now.change();
+                thread.sleep(Duration.from_millis(1));
+                now.check();
+            }
+        });
+    }
+    s.wait();
+    assert(pair.lock().first == 6);
+}
+
+@test
+fn trying_is_locking() effects [alloc, block, trap] {
+    let pair: Mutex[Pair] = Mutex.new(Pair(first: 0, second: 0));
+    var s: Scope = Scope.new();
+    for _ in 0..2 {
+        s.spawn(fn [&pair] () effects [block, trap] {
+            for _ in 0..ROUNDS {
+                loop {
+                    thread.yield_now();
+                    var now: MutexGuard[Pair] = pair.try_lock() orelse continue;
+                    now.change();
+                    break;
+                }
+            }
+        });
+    }
+    s.wait();
+    assert(pair.lock().first == 10);
+}
+
+@test
+fn a_mutex_can_be_tried() effects [alloc, block, trap] {
+    let lock: Mutex[u32] = Mutex.new(1);
+    {
+        let guard: MutexGuard[u32] = lock.lock();
+        assert(*guard == 1 and lock.try_lock().is_none());
+    }
+    var guard: MutexGuard[u32] = lock.try_lock() orelse trap("nobody has the lock");
+    *guard = 2;
+    let _ = guard;
+    var mine: Mutex[u32] = lock;
+    *mine.get_mut() += 1;
+    assert(*mine.lock() == 3);
+}
+
+static TOTAL: Mutex[u64] = Mutex.new(0);
+
+@test
+fn a_mutex_can_be_a_static() effects [alloc, block, trap] {
+    let (a, b) = (thread.spawn(add_five), thread.spawn(add_five));
+    a.join();
+    b.join();
+    assert(*TOTAL.lock() == 10);
+}
+
+fn add_five() effects [block, trap] {
+    *TOTAL.lock() += 5;
+}
+
+/// A guard is given to another thread, which gives the lock back.
+@test
+fn a_guard_can_travel() effects [alloc, block, trap] {
+    let lock: Mutex[u32] = Mutex.new(0);
+    let guard: MutexGuard[u32] = lock.lock();
+    var s: Scope = Scope.new();
+    s.spawn(fn [guard] () {
+        var mine: MutexGuard[u32] = guard;
+        *mine += 1;
+    });
+    assert(*lock.lock() == 1);
+    s.wait();
+}
+
+@test
+fn a_condition_is_waited_for() effects [alloc, block, trap] {
+    let ready: Mutex[Option[u32]] = Mutex.new(Option.none);
+    let changed: Condvar = Condvar.new();
+    var s: Scope = Scope.new();
+    let handle: JoinHandle[u32] = s.spawn_with_result(
+        fn [&ready, &changed] () effects [block, trap] -> u32 {
+            var value: MutexGuard[Option[u32]] = ready.lock();
+            loop {
+                match value.take() {
+                    Option.some(v) => {
+                        return v;
+                    }
+                    Option.none => {
+                        value = changed.wait(value);
+                    }
+                }
+            }
+        },
+    );
+    s.spawn(fn [&ready, &changed] () effects [block] {
+        *ready.lock() = Option.some(7);
+        changed.notify_one();
+    });
+    assert(handle.join() == 7);
+    s.wait();
+}
+
+/// Two threads take turns.
+@test
+fn threads_take_turns() effects [alloc, block, trap] {
+    let turn: Mutex[u32] = Mutex.new(0);
+    let changed: Condvar = Condvar.new();
+    var s: Scope = Scope.new();
+    for me in 0_u32..2 {
+        s.spawn(fn [&turn, &changed, me] () effects [block, trap] {
+            for _ in 0..ROUNDS {
+                var now: MutexGuard[u32] = changed.wait_while(
+                    turn.lock(),
+                    fn [me] (t: &mut u32) -> bool {
+                        return *t % 2 != me;
+                    },
+                );
+                *now += 1;
+                changed.notify_all();
+            }
+        });
+    }
+    s.wait();
+    assert(*turn.lock() == 2 * ROUNDS);
+}
+
+@test
+fn a_wait_can_have_an_end() effects [alloc, block, io, trap] {
+    let ready: Mutex[bool] = Mutex.new(false);
+    let changed: Condvar = Condvar.new();
+    {
+        let (_, came) = changed.wait_while_for(
+            ready.lock(),
+            Duration.from_millis(3),
+            fn (r: &mut bool) effects [] -> bool {
+                return not *r;
+            },
+        );
+        assert(not came);
+    }
+    var s: Scope = Scope.new();
+    s.spawn(fn [&ready, &changed] () effects [block] {
+        *ready.lock() = true;
+        changed.notify_one();
+    });
+    {
+        let (_, came) = changed.wait_while_for(
+            ready.lock(),
+            Duration.from_secs(60),
+            fn (r: &mut bool) effects [] -> bool {
+                return not *r;
+            },
+        );
+        assert(came);
+    }
+    s.wait();
+}
+
+@test
+fn readers_and_writers() effects [alloc, block, trap] {
+    let pair: RwLock[Pair] = RwLock.new(Pair(first: 0, second: 0));
+    var s: Scope = Scope.new();
+    for _ in 0..2 {
+        s.spawn(fn [&pair] () effects [block, trap] {
+            for _ in 0..ROUNDS {
+                pair.write().change();
+            }
+        });
+        s.spawn(fn [&pair] () effects [block, trap] {
+            for _ in 0..ROUNDS {
+                let now: ReadGuard[Pair] = pair.read();
+                now.check();
+            }
+        });
+    }
+    s.wait();
+    assert(pair.read().first == 10);
+}
+
+@test
+fn readers_and_writers_that_take_long() effects [alloc, block, io, trap] {
+    let pair: RwLock[Pair] = RwLock.new(Pair(first: 0, second: 0));
+    var s: Scope = Scope.new();
+    for i in 0..4 {
+        s.spawn(fn [&pair, i] () effects [block, io, trap] {
+            if i % 2 == 0 {
+                var now: WriteGuard[Pair] = pair.write();
+                now.change();
+                thread.sleep(Duration.from_millis(1));
+                now.check();
+            } else {
+                let now: ReadGuard[Pair] = pair.read();
+                thread.sleep(Duration.from_millis(1));
+                now.check();
+            }
+        });
+    }
+    s.wait();
+    assert(pair.read().first == 2);
+}
+
+/// Several can read at once: each of these waits until the other one reads too.
+@test
+fn readers_do_not_wait_for_each_other() effects [alloc, block, trap] {
+    let lock: RwLock[u32] = RwLock.new(5);
+    let both: Barrier = Barrier.new(2);
+    var s: Scope = Scope.new();
+    for _ in 0..2 {
+        s.spawn(fn [&lock, &both] () effects [block, trap] {
+            let value: ReadGuard[u32] = lock.read();
+            let _ = both.wait();
+            assert(*value == 5);
+        });
+    }
+    s.wait();
+    {
+        var value: WriteGuard[u32] = lock.write();
+        *value += 1;
+    }
+    assert(lock.into_inner() == 6);
+}
+
+@test
+fn a_value_is_made_once() effects [alloc, block, trap] {
+    let made: Atomic[u32] = Atomic.new(0);
+    let value: OnceLock[u32] = OnceLock.new();
+    assert(value.get().is_none());
+    var s: Scope = Scope.new();
+    for _ in 0..3 {
+        s.spawn(fn [&made, &value] () effects [block, trap] {
+            let v: &u32 = value.get_or_init(fn [made] () -> u32 {
+                return made.fetch_add_wrapping(1, Ordering.relaxed) + 40;
+            });
+            assert(*v == 40);
+        });
+    }
+    s.wait();
+    assert(made.load(Ordering.relaxed) == 1);
+    value.set(3) catch left {
+        assert(left == 3 and value.into_inner() == Option.some(40));
+        return;
+    };
+    trap("a value was stored twice");
+}
+
+/// Who finds the value has all of it.
+@test
+fn a_value_is_there_as_a_whole() effects [alloc, block, trap] {
+    let value: OnceLock[Pair] = OnceLock.new();
+    var s: Scope = Scope.new();
+    s.spawn(fn [&value] () effects [block, trap] {
+        value.set(Pair(first: 3, second: 6)) catch _ => trap("nobody else stores one");
+    });
+    s.spawn(fn [&value] () effects [block, trap] {
+        loop {
+            match value.get() {
+                Option.some(p) => {
+                    p.check();
+                    return;
+                }
+                Option.none => {
+                    thread.yield_now();
+                }
+            }
+        }
+    });
+    s.wait();
+}
+
+@test
+fn all_come_to_a_barrier() effects [alloc, block, trap] {
+    let here: Atomic[u32] = Atomic.new(0);
+    let first: Atomic[u32] = Atomic.new(0);
+    let all: Barrier = Barrier.new(3);
+    var s: Scope = Scope.new();
+    for _ in 0..3 {
+        s.spawn(fn [&here, &first, &all] () effects [block, trap] {
+            for round in 1_u32..=2 {
+                let _ = here.fetch_add_wrapping(1, Ordering.relaxed);
+                if all.wait() {
+                    let _ = first.fetch_add_wrapping(1, Ordering.relaxed);
+                }
+                assert(here.load(Ordering.relaxed) >= 3 * round);
+            }
+        });
+    }
+    s.wait();
+    assert(first.load(Ordering.relaxed) == 2);
+}
+
+static ENDS: Atomic[u32] = Atomic.new(0);
+
+/// Its end is counted.
+struct Tracked {
+    value: u32,
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) effects [] {
+        let _ = ENDS.fetch_add_wrapping(1, Ordering.relaxed);
+    }
+}
+
+@test
+fn the_last_owner_destroys() effects [alloc, block, trap] {
+    let shared: Arc[Tracked] = Arc.new(Tracked(value: 9));
+    var s: Scope = Scope.new();
+    for _ in 0..3 {
+        let mine: Arc[Tracked] = shared.clone();
+        s.spawn(fn [mine] () {
+            assert(mine.value == 9);
+            let another: Arc[Tracked] = mine.clone();
+            assert(Arc.ptr_eq(&mine, &another));
+        });
+    }
+    let _ = shared;
+    s.wait();
+    assert(ENDS.load(Ordering.relaxed) == 1);
+}
+
+/// Whoever is the only owner left may change the value, because the others are done with it.
+@test
+fn the_only_owner_changes_the_value() effects [alloc, block, trap] {
+    var mine: Arc[Pair] = Arc.new(Pair(first: 0, second: 0));
+    var s: Scope = Scope.new();
+    let other: Arc[Pair] = mine.clone();
+    s.spawn(fn [other] () {
+        other.check();
+    });
+    loop {
+        match Arc.get_mut(&mut mine) {
+            Option.some(p) => {
+                p.change();
+                break;
+            }
+            Option.none => {
+                thread.yield_now();
+            }
+        }
+    }
+    s.wait();
+    assert(mine.first == 1);
+}
+
+@test
+fn exactly_one_gets_the_value() effects [alloc, block, trap] {
+    let shared: Arc[u32] = Arc.new(4);
+    let other: Arc[u32] = shared.clone();
+    var s: Scope = Scope.new();
+    let a: JoinHandle[Option[u32]] = s.spawn_with_result(fn [shared] () -> Option[u32] {
+        return Arc.into_inner(shared);
+    });
+    let b: JoinHandle[Option[u32]] = s.spawn_with_result(fn [other] () -> Option[u32] {
+        return Arc.into_inner(other);
+    });
+    assert(a.join().is_some() != b.join().is_some());
+    s.wait();
+    var alone: Arc[Cell[u32]] = Arc.new(Cell.new(1));
+    {
+        let more: Arc[Cell[u32]] = alone.clone();
+        assert(Arc.get_mut(&mut alone).is_none() and Arc.strong_count(&more) == 2);
+    }
+    assert(Arc.get_mut(&mut alone).is_some());
+}
+
+@test
+fn a_lock_can_spin() effects [alloc, block, trap] {
+    let pair: SpinLock[Pair] = SpinLock.new(Pair(first: 0, second: 0));
+    var s: Scope = Scope.new();
+    for _ in 0..2 {
+        s.spawn(fn [&pair] () effects [block, trap] {
+            for _ in 0..3 {
+                pair.lock().change();
+            }
+            match pair.try_lock() {
+                Option.some(guard) => guard.check(),
+                Option.none => {
+                }
+            }
+        });
+    }
+    s.wait();
+    assert(pair.try_lock().is_some());
+    let last: Pair = pair.into_inner();
+    last.check();
+    assert(last.first == 6);
+}

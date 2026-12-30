@@ -1,0 +1,4 @@
+// expect: hint: a block's last expression is not its value
+fn add(a: u32, b: u32) -> u32 {
+    a + b
+}

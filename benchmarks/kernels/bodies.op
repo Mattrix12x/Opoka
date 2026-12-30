@@ -1,0 +1,66 @@
+//! Five bodies that attract each other: floats in structs in an array.
+
+use std.io;
+
+@derive(Copy, Clone)
+struct Body {
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    mass: f64,
+}
+
+fn advance(b: &mut [Body; 5], dt: f64) {
+    for i in 0_usize..5 {
+        for j in i + 1..5 {
+            let dx: f64 = b[i].x - b[j].x;
+            let dy: f64 = b[i].y - b[j].y;
+            let dz: f64 = b[i].z - b[j].z;
+            let d: f64 = dx * dx + dy * dy + dz * dz;
+            let m: f64 = dt / (d * d.sqrt());
+            let (mi, mj): (f64, f64) = (b[i].mass * m, b[j].mass * m);
+            b[i].vx -= dx * mj;
+            b[i].vy -= dy * mj;
+            b[i].vz -= dz * mj;
+            b[j].vx += dx * mi;
+            b[j].vy += dy * mi;
+            b[j].vz += dz * mi;
+        }
+    }
+    for i in 0_usize..5 {
+        b[i].x += dt * b[i].vx;
+        b[i].y += dt * b[i].vy;
+        b[i].z += dt * b[i].vz;
+    }
+}
+
+fn energy(b: &[Body; 5]) -> f64 {
+    var e: f64 = 0.0;
+    for i in 0_usize..5 {
+        e += 0.5 * b[i].mass * (b[i].vx * b[i].vx + b[i].vy * b[i].vy + b[i].vz * b[i].vz);
+        for j in i + 1..5 {
+            let dx: f64 = b[i].x - b[j].x;
+            let dy: f64 = b[i].y - b[j].y;
+            let dz: f64 = b[i].z - b[j].z;
+            e -= b[i].mass * b[j].mass / (dx * dx + dy * dy + dz * dz).sqrt();
+        }
+    }
+    return e;
+}
+
+fn main() effects [io, trap] {
+    var b: [Body; 5] = [
+        Body(x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, mass: 39.478),
+        Body(x: 4.841, y: -1.160, z: -0.104, vx: 0.606, vy: 2.812, vz: -0.025, mass: 0.0377),
+        Body(x: 8.343, y: 4.125, z: -0.404, vx: -1.011, vy: 1.826, vz: 0.008, mass: 0.0113),
+        Body(x: 12.894, y: -15.111, z: -0.223, vx: 1.083, vy: 0.869, vz: -0.011, mass: 0.0017),
+        Body(x: 15.380, y: -25.919, z: 0.179, vx: 0.979, vy: 0.594, vz: -0.035, mass: 0.0020),
+    ];
+    for _ in 0..5000000 {
+        advance(&mut b, 0.01);
+    }
+    io.println(f"{energy(&b):.9}");
+}

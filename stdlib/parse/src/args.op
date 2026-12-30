@@ -1,0 +1,206 @@
+//! Command lines.
+//!
+//!     var args: Options = Options.new(env.args());
+//!     let loud: bool = args.flag("-v, --verbose");
+//!     let count: u32 = (try args.value("-n, --count")) orelse 10;
+//!     let out: Option[String] = try args.text("-o, --out");
+//!     let files: Vec[String] = try args.rest();
+//!
+//! `-n 5`, `-n5`, `--count 5` and `--count=5` are the same, and so are `-v -x` and `-vx`. After `--`, nothing is an
+//! option. The options come first and `rest` at the end, which fails if an option is left that nobody has asked for.
+
+use core.fmt.Formatter;
+use core.num.Parse;
+
+/// What is wrong with a command line.
+@derive(Clone, PartialEq, Eq)
+pub enum Error {
+    /// Nobody has asked for this option.
+    unknown(String),
+    /// The option needs a value.
+    no_value(String),
+    /// The value does not fit the option.
+    bad_value(option: String, value: String),
+    /// A word was expected. The text says what for.
+    missing(static str),
+    /// This word is one too many.
+    too_many(String),
+}
+
+impl Format for Error {
+    fn format(&self, out: &mut Formatter) {
+        match self {
+            Error.unknown(o) => out.write(f"unknown option {*o}"),
+            Error.no_value(o) => out.write(f"{*o} needs a value"),
+            Error.bad_value(option, value) => out.write(f"{*option} cannot be \"{*value}\""),
+            Error.missing(what) => out.write(f"missing: {*what}"),
+            Error.too_many(word) => out.write(f"unexpected \"{*word}\""),
+        }
+    }
+}
+
+/// The words of a command line that nobody has taken yet.
+@derive(Clone)
+pub struct Options {
+    words: Vec[String],
+    /// The words after `--`, which are no options.
+    plain: Vec[String],
+}
+
+impl Options {
+    /// All words as `env.args` gives them. The first one is the name of the program and is left out.
+    pub fn new(words: Vec[String]) effects [alloc, trap] -> Options {
+        var all: Vec[String] = words;
+        if not all.is_empty() {
+            let _ = all.remove(0);
+        }
+        var plain: Vec[String] = Vec.new();
+        let end: Option[usize] = all.iter().position(fn (w: &String) -> bool {
+            return w.as_str() == "--";
+        });
+        match end {
+            Option.some(i) => {
+                plain = all.split_off(i + 1);
+                let _ = all.pop();
+            }
+            Option.none => {
+            }
+        }
+        return Options(words: all, plain: plain);
+    }
+
+    /// How often an option without a value is there. `names` are its names, such as `-v, --verbose`.
+    pub fn count(&mut self, names: str) -> usize {
+        var n: usize = 0;
+        for name in names.split(", ") {
+            let before: usize = self.words.len();
+            self.words.retain(fn [name] (w: &String) -> bool {
+                return w.as_str() != name;
+            });
+            n += before - self.words.len();
+            // One letter can also stand between others: `-xvf`.
+            let letter: char = short(name) orelse continue;
+            var i: usize = 0;
+            while i < self.words.len() {
+                let w: &mut String = &mut self.words[i];
+                var is_empty: bool = false;
+                while is_short(w.as_str()) {
+                    let at: usize = w.as_str().find(letter) orelse break;
+                    let _ = w.remove(at);
+                    n += 1;
+                    is_empty = w.len() == 1;
+                }
+                if is_empty {
+                    let _ = self.words.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        return n;
+    }
+
+    /// Whether an option without a value is there.
+    pub fn flag(&mut self, names: str) -> bool {
+        return self.count(names) > 0;
+    }
+
+    /// The value of an option, as a text. If the option is there several times, the last one counts.
+    pub fn text(&mut self, names: str) fails Error effects [alloc, trap] -> Option[String] {
+        return (try self.texts(names)).pop();
+    }
+
+    /// The values of an option that can be there several times.
+    pub fn texts(&mut self, names: str) fails Error effects [alloc, trap] -> Vec[String] {
+        var all: Vec[String] = Vec.new();
+        var i: usize = 0;
+        while i < self.words.len() {
+            var found: Option[String] = Option.none;
+            var alone: bool = false;
+            for name in names.split(", ") {
+                let after: str = self.words[i].as_str().strip_prefix(name) orelse continue;
+                if after.is_empty() {
+                    alone = true;
+                } else if short(name).is_some() {
+                    found = Option.some(String.from(after.strip_prefix("=") orelse after));
+                } else {
+                    found = Option.some(String.from(after.strip_prefix("=") orelse continue));
+                }
+                break;
+            }
+            if not alone and found.is_none() {
+                i += 1;
+                continue;
+            }
+            let word: String = self.words.remove(i);
+            if alone {
+                if i == self.words.len() {
+                    fail Error.no_value(word);
+                }
+                found = Option.some(self.words.remove(i));
+            }
+            all.push(found orelse continue);
+        }
+        return all;
+    }
+
+    /// The value of an option, as a number or anything else that a text can be parsed to.
+    pub fn value[T: Parse](&mut self, names: str) fails Error effects [alloc, trap] -> Option[T] {
+        let text: String = try self.text(names) orelse return Option.none;
+        let v: T = text.as_str().parse() catch _ => fail Error.bad_value(
+            option: String.from(names),
+            value: text,
+        );
+        return Option.some(v);
+    }
+
+    /// The first word that is no option, which has to be there. `what` says what it is, for the error.
+    pub fn next(&mut self, what: static str) fails Error effects [alloc, trap] -> String {
+        try self.check();
+        if not self.words.is_empty() {
+            return self.words.remove(0);
+        }
+        if not self.plain.is_empty() {
+            return self.plain.remove(0);
+        }
+        fail Error.missing(what);
+    }
+
+    /// All words that are left. None of them may be an option.
+    pub fn rest(self) fails Error effects [alloc, trap] -> Vec[String] {
+        try self.check();
+        var all: Vec[String] = self.words;
+        all.extend(self.plain);
+        return all;
+    }
+
+    /// Nothing may be left.
+    pub fn end(self) fails Error effects [alloc, trap] {
+        let all: Vec[String] = try self.rest();
+        let word: String = all.into_iter().next() orelse return;
+        fail Error.too_many(word);
+    }
+
+    fn check(&self) fails Error effects [alloc, trap] {
+        for w in &self.words {
+            // `-` alone is a name for the standard input, and `-5` is a number.
+            if w.as_str().starts_with("--") or is_short(w.as_str()) {
+                fail Error.unknown(w.clone());
+            }
+        }
+    }
+}
+
+/// The letter of a name such as `-v`.
+fn short(name: str) -> Option[char] {
+    let rest: str = name.strip_prefix("-") orelse return Option.none;
+    let c: char = rest.chars().next() orelse return Option.none;
+    return c != '-' and c.len_utf8() == rest.len() ? Option.some(c) : Option.none;
+}
+
+/// Whether a word has options of one letter.
+fn is_short(word: str) -> bool {
+    let rest: str = word.strip_prefix("-") orelse return false;
+    let c: char = rest.chars().next() orelse return false;
+    return c != '-' and not c.is_ascii_digit() and c != '.';
+}

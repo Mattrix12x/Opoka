@@ -1,0 +1,96 @@
+//! A module for Python.
+
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use python;
+use python.PyMethodDef;
+use python.PyModuleDef;
+use python.PyObject;
+
+type Object = PtrMut[PyObject];
+
+/// The greatest common divisor of two numbers.
+extern "c" fn gcd(me: Object, args: Object) effects [alloc, block, io, trap] -> Object {
+    var a: i64 = 0;
+    var b: i64 = 0;
+    unsafe("Python gives a tuple, and `L` stands for a `long long`") {
+        if python.py_arg_parse_tuple(
+            args,
+            c"LL".ptr(),
+            PtrMut.from(&mut a),
+            PtrMut.from(&mut b),
+        ) == 0 {
+            return PtrMut.null();
+        }
+        while b != 0 {
+            let rest: i64 = a % b;
+            a = b;
+            b = rest;
+        }
+        return python.py_long_from_long_long(a < 0 ? a.wrapping_neg() : a);
+    }
+}
+
+/// The sum of the numbers in a list, or an error of Python.
+extern "c" fn total(me: Object, list: Object) effects [alloc, block, io, trap] -> Object {
+    var sum: f64 = 0.0;
+    unsafe("the list belongs to the caller and lives through the call") {
+        let count: python.PySsizeT = python.py_list_size(list);
+        if count < 0 {
+            return PtrMut.null();
+        }
+        for i in 0..count {
+            let x: f64 = python.py_float_as_double(python.py_list_get_item(list, i));
+            if x == -1.0 and not python.py_err_occurred().is_null() {
+                return PtrMut.null();
+            }
+            sum += x;
+        }
+        return python.py_float_from_double(sum);
+    }
+}
+
+struct Table {
+    methods: [PyMethodDef; 3],
+}
+
+unsafe("nothing changes the table") impl Sync for Table {
+}
+
+static TABLE: Table = Table(
+    methods: [
+        PyMethodDef(
+            ml_name: c"gcd".ptr(),
+            ml_meth: Option.some(gcd),
+            ml_flags: python.METH_VARARGS,
+            ml_doc: c"The greatest common divisor.".ptr(),
+        ),
+        PyMethodDef(
+            ml_name: c"total".ptr(),
+            ml_meth: Option.some(total),
+            ml_flags: python.METH_O,
+            ml_doc: c"The sum of a list.".ptr(),
+        ),
+        PyMethodDef(ml_name: Ptr.null(), ml_meth: Option.none, ml_flags: 0, ml_doc: Ptr.null()),
+    ],
+);
+
+static var MODULE: PyModuleDef = module();
+
+fn module() -> PyModuleDef {
+    var m: PyModuleDef = PyModuleDef.default();
+    m.m_name = c"opmath".ptr();
+    m.m_doc = c"Numbers, calculated in Opoka.".ptr();
+    m.m_size = -1;
+    m.m_methods = Ptr.from(&TABLE).cast[PyMethodDef]().as_mut_ptr();
+    return m;
+}
+
+@export("PyInit_opmath")
+pub extern "c" fn init() effects [alloc, block, io, trap] -> Object {
+    unsafe("Python calls this once, and `MODULE` stays") {
+        MODULE.m_base.ob_base.part1.ob_refcnt = 1;
+        return python.py_module_create2(PtrMut.from(&mut MODULE), python.PYTHON_API_VERSION);
+    }
+}

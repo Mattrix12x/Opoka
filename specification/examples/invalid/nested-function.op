@@ -1,0 +1,6 @@
+// expect: hint: functions are not declared inside functions
+fn outer() {
+    fn inner() {
+    }
+    inner();
+}

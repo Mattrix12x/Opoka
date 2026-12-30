@@ -1,0 +1,17 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    var t: Tree = Tree.new();
+    assert(t.depth() == 0 and not t.contains(5));
+    let keys: [i64; 7] = [5, 2, 8, 1, 9, 2, 10];
+    var added: usize = 0;
+    for k in keys.span() {
+        if t.insert(*k) {
+            added += 1;
+        }
+    }
+    assert(added == 6 and t.depth() == 4);
+    assert(t.contains(9) and t.contains(1) and not t.contains(3));
+    let all: alloc.vec.Vec[i64] = t.in_order();
+    let expected: [i64; 6] = [1, 2, 5, 8, 9, 10];
+    assert(all.span() == expected.span());
+}

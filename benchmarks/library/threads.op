@@ -1,0 +1,46 @@
+//! Two threads look for primes below four million, and take the numbers in blocks from a common counter.
+
+use core.sync.Atomic;
+use core.sync.Ordering;
+use std.io;
+use std.thread.Scope;
+
+fn is_prime(n: u32) -> bool {
+    var d: u32 = 3;
+    while d * d <= n {
+        if n % d == 0 {
+            return false;
+        }
+        d += 2;
+    }
+    return (n % 2 == 1 and n > 1) or n == 2;
+}
+
+fn work(next: &Atomic[u32], found: &Atomic[u32]) {
+    var mine: u32 = 0;
+    loop {
+        let from: u32 = next.fetch_add_wrapping(1000, Ordering.relaxed);
+        if from >= 4000000 {
+            break;
+        }
+        for n in from..from + 1000 {
+            if is_prime(n) {
+                mine += 1;
+            }
+        }
+    }
+    let _ = found.fetch_add_wrapping(mine, Ordering.relaxed);
+}
+
+fn main() effects [alloc, block, io, trap] {
+    let next: Atomic[u32] = Atomic.new(0);
+    let found: Atomic[u32] = Atomic.new(0);
+    var s: Scope = Scope.new();
+    for _ in 0..2 {
+        s.spawn(fn [&next, &found] () {
+            work(next, found);
+        });
+    }
+    s.wait();
+    io.println(f"{found.load(Ordering.relaxed)}");
+}

@@ -1,0 +1,4 @@
+// expect: hint: C and Rust read `a & b == c` in opposite ways
+fn ready(status: u32) -> bool {
+    return status & 0x20 == 0;
+}

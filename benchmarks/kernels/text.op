@@ -1,0 +1,20 @@
+//! Writes six million numbers as text and reads them back.
+
+use std.io;
+
+fn main() effects [alloc, io, trap] {
+    var s: String = String.new();
+    var length: usize = 0;
+    var sum: u64 = 0;
+    for i in 0_u32..6000000 {
+        s.clear();
+        s.write(f"{i.wrapping_mul(2654435761)}");
+        length += s.len();
+        var n: u64 = 0;
+        for b in s.as_str().as_bytes() {
+            n = n * 10 + u64.from(*b - 48);
+        }
+        sum += n;
+    }
+    io.println(f"{length} {sum}");
+}

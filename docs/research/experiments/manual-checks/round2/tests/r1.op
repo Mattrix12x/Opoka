@@ -1,0 +1,11 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    var box: Inbox = Inbox(messages: alloc.vec.Vec.new(), read: 0, letters: 0);
+    for m in "hey,,you there,a".split(',') {
+        box.messages.push(alloc.string.String.from(m));
+    }
+    box.read_all();
+    assert(box.read == 3 and box.letters == 13 and box.messages.len() == 4);
+    box.read_all();
+    assert(box.read == 6 and box.letters == 26);
+}

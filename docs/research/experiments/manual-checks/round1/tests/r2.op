@@ -1,0 +1,11 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    let good: alloc.vec.Vec[u32] = parse_all("12,7,30") catch _ => trap("no failure is expected");
+    let expected: [u32; 3] = [12, 7, 30];
+    assert(good.span() == expected.span());
+    let _ = parse_all("1,2x,3") catch e {
+        assert(e == ParseError.bad_digit(at: 1));
+        return;
+    };
+    trap("a failure is expected");
+}

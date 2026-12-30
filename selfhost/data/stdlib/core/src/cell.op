@@ -1,0 +1,220 @@
+//! Storage that can change behind a shared borrow (MEM-12).
+
+use core.fmt.Formatter;
+use core.ops.Deref;
+use core.ops.DerefMut;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+/// The one type whose content may change while it is borrowed shared. Everything that offers that
+/// safely is built on it. What offers it for a `T` takes no `T` that borrows (`ref T`): nobody could
+/// tell what a value borrows that others replace.
+@layout(c)
+pub struct Interior[ref T] {
+    value: T,
+}
+
+impl[ref T] Interior[T] {
+    pub fn new(value: T) effects [] -> Interior[T] in value {
+        return Interior(value: value);
+    }
+
+    /// A pointer to the content. Whoever uses it keeps the accesses apart. It is made without a
+    /// borrow of the content alone, because that would say that the content does not change (UNS-6).
+    pub fn get(&self) effects [] -> PtrMut[T] {
+        return Ptr.from(self).cast[T]().as_mut_ptr();
+    }
+
+    pub fn into_inner(self) effects [] -> T in self {
+        return self.value;
+    }
+}
+
+/// A place on one thread that is read and replaced as a whole.
+pub struct Cell[T: Copy] {
+    value: Interior[T],
+}
+
+impl[T: Copy] Cell[T] {
+    pub fn new(value: T) effects [] -> Cell[T] {
+        return Cell(value: Interior.new(value));
+    }
+
+    pub fn get(&self) effects [] -> T {
+        unsafe("a cell is used by one thread, and no borrow of its content exists") {
+            return self.value.get().read();
+        }
+    }
+
+    pub fn set(&self, value: T) effects [] {
+        unsafe("a cell is used by one thread, and no borrow of its content exists") {
+            self.value.get().write(value);
+        }
+    }
+}
+
+impl[T: Copy] Clone for Cell[T] {
+    fn clone(&self) -> Cell[T] {
+        return Cell.new(self.get());
+    }
+}
+
+impl[T: Copy + Default] Default for Cell[T] {
+    fn default() effects [alloc, trap] -> Cell[T] {
+        return Cell.new(T.default());
+    }
+}
+
+impl[T: Copy + Format] Format for Cell[T] {
+    fn format(&self, out: &mut Formatter) {
+        self.get().format(out);
+    }
+}
+
+/// A place on one thread that can be changed behind a shared borrow, such as in an `Rc`:
+///
+///     let log: Rc[RefCell[Vec[u32]]] = Rc.new(RefCell.new(Vec.new()));
+///     log.borrow_mut().push(1);
+///
+/// `borrow_mut` traps while anybody has another borrow, and `borrow` while anybody has an exclusive one.
+pub struct RefCell[T] {
+    /// How many shared borrows there are, or `EXCLUSIVE`.
+    borrows: Cell[usize],
+    value: Interior[T],
+}
+
+const EXCLUSIVE: usize = usize.MAX;
+
+impl[T] RefCell[T] {
+    pub fn new(value: T) effects [] -> RefCell[T] {
+        return RefCell(borrows: Cell.new(0), value: Interior.new(value));
+    }
+
+    pub fn borrow(&self) -> Ref[T] in self {
+        return self.try_borrow() orelse trap("this `RefCell` is borrowed exclusively");
+    }
+
+    /// A shared borrow, or `none` while somebody has an exclusive one.
+    pub fn try_borrow(&self) effects [] -> Option[Ref[T]] in self {
+        let count: usize = self.borrows.get();
+        if count == EXCLUSIVE {
+            return Option.none;
+        }
+        // There cannot be more borrows than memory has room for, so the count never gets that far.
+        self.borrows.set(count.wrapping_add(1));
+        return Option.some(Ref(cell: self));
+    }
+
+    pub fn borrow_mut(&self) -> RefMut[T] in self {
+        return self.try_borrow_mut() orelse trap("this `RefCell` is borrowed already");
+    }
+
+    /// An exclusive borrow, or `none` while somebody has any other.
+    pub fn try_borrow_mut(&self) effects [] -> Option[RefMut[T]] in self {
+        if self.borrows.get() != 0 {
+            return Option.none;
+        }
+        self.borrows.set(EXCLUSIVE);
+        return Option.some(RefMut(cell: self));
+    }
+
+    /// Puts another value there and gives the old one.
+    pub fn replace(&self, value: T) -> T {
+        return core.mem.replace(&mut *self.borrow_mut(), value);
+    }
+
+    /// The value for changing it. Nobody else can have it now.
+    pub fn get_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the cell is borrowed exclusively, so no other borrow of its content exists") {
+            return self.value.get().to_mut();
+        }
+    }
+
+    pub fn into_inner(self) effects [] -> T {
+        return self.value.into_inner();
+    }
+}
+
+impl[T: Default] Default for RefCell[T] {
+    fn default() effects [alloc, trap] -> RefCell[T] {
+        return RefCell.new(T.default());
+    }
+}
+
+impl[T: Format] Format for RefCell[T] {
+    fn format(&self, out: &mut Formatter) {
+        match self.try_borrow() {
+            Option.some(value) => (*value).format(out),
+            Option.none => out.write_str("<borrowed>"),
+        }
+    }
+}
+
+/// A shared borrow of what is in a `RefCell`: `*r` is that value.
+pub ref struct Ref[T] {
+    cell: &RefCell[T],
+}
+
+impl[T] Deref for Ref[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        unsafe("the count keeps others from changing the value") {
+            return self.cell.value.get().to_ref();
+        }
+    }
+}
+
+impl[T] Clone for Ref[T] {
+    fn clone(&self) effects [] -> Ref[T] in *self {
+        self.cell.borrows.set(self.cell.borrows.get().wrapping_add(1));
+        return Ref(cell: self.cell);
+    }
+}
+
+impl[T] Drop for Ref[T] {
+    fn drop(&mut self) effects [] {
+        self.cell.borrows.set(self.cell.borrows.get().wrapping_sub(1));
+    }
+}
+
+impl[T: Format] Format for Ref[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}
+
+/// An exclusive borrow of what is in a `RefCell`: `*r` is that value.
+pub ref struct RefMut[T] {
+    cell: &RefCell[T],
+}
+
+impl[T] Deref for RefMut[T] {
+    type Target = T;
+
+    fn target(&self) effects [] -> &T in self {
+        unsafe("the count keeps all others from the value") {
+            return self.cell.value.get().to_ref();
+        }
+    }
+}
+
+impl[T] DerefMut for RefMut[T] {
+    fn target_mut(&mut self) effects [] -> &mut T in self {
+        unsafe("the count keeps all others from the value, and this is borrowed exclusively") {
+            return self.cell.value.get().to_mut();
+        }
+    }
+}
+
+impl[T] Drop for RefMut[T] {
+    fn drop(&mut self) effects [] {
+        self.cell.borrows.set(0);
+    }
+}
+
+impl[T: Format] Format for RefMut[T] {
+    fn format(&self, out: &mut Formatter) {
+        (**self).format(out);
+    }
+}

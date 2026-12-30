@@ -1,0 +1,1213 @@
+//! Iteration (TYP-51, TYP-52).
+
+use core.cmp.Ordering;
+use core.num.Integer;
+use core.num.Number;
+use core.ptr.PtrMut;
+use core.range.Range;
+
+/// A source of elements, one at a time. `for` uses it.
+pub trait Iterator {
+    type ref Item;
+
+    /// Going on without looking is fine, so the result may be left alone.
+    @discardable
+    fn next(&mut self) effects [trap, Self] -> Option[Self.Item] in *self;
+
+    /// How many elements there still are, as far as that is known without looking at them. There may be more.
+    fn at_least(&self) effects [] -> usize {
+        return 0;
+    }
+
+    /// The elements with their positions, from 0.
+    fn enumerate(self) effects [] -> Enumerate[Self] in self {
+        return Enumerate(inner: self, count: 0);
+    }
+
+    /// The results of `f` for the elements.
+    fn map[ref U, F: FnMut(Self.Item) effects [trap, F] -> U](
+        self,
+        f: F,
+    ) effects [] -> Map[Self, U, F] in [self, f] {
+        return Map(inner: self, f: f);
+    }
+
+    /// The elements for which `keep` is true.
+    fn filter[F: FnMut(&Self.Item) effects [trap, F] -> bool](
+        self,
+        keep: F,
+    ) effects [] -> Filter[Self, F] in [self, keep] {
+        return Filter(inner: self, keep: keep);
+    }
+
+    /// The values in the results of `f` that have one.
+    fn filter_map[ref U, F: FnMut(Self.Item) effects [trap, F] -> Option[U]](
+        self,
+        f: F,
+    ) effects [] -> FilterMap[Self, U, F] in [self, f] {
+        return FilterMap(inner: self, f: f);
+    }
+
+    /// The elements of all iterators that `f` gives, one iterator after the other.
+    fn flat_map[ref U: Iterator, F: FnMut(Self.Item) effects [trap, F] -> U](
+        self,
+        f: F,
+    ) effects [] -> FlatMap[Self, U, F] in [self, f] {
+        return FlatMap(inner: self, now: Option.none, f: f);
+    }
+
+    /// The first `count` elements.
+    fn take(self, count: usize) effects [] -> Take[Self] in self {
+        return Take(inner: self, left: count);
+    }
+
+    /// The elements after the first `count`.
+    fn skip(self, count: usize) effects [] -> Skip[Self] in self {
+        return Skip(inner: self, left: count);
+    }
+
+    /// The first element and then every `step`th one after it.
+    fn step_by(self, step: usize) -> StepBy[Self] in self {
+        assert(step > 0);
+        return StepBy(inner: self, step: step - 1, first: true);
+    }
+
+    /// The elements before the first one for which `test` is false.
+    fn take_while[F: FnMut(&Self.Item) effects [trap, F] -> bool](
+        self,
+        test: F,
+    ) effects [] -> TakeWhile[Self, F] in [self, test] {
+        return TakeWhile(inner: self, test: test, done: false);
+    }
+
+    /// The elements from the first one on for which `test` is false.
+    fn skip_while[F: FnMut(&Self.Item) effects [trap, F] -> bool](
+        self,
+        test: F,
+    ) effects [] -> SkipWhile[Self, F] in [self, test] {
+        return SkipWhile(inner: self, test: test, found: false);
+    }
+
+    /// Pairs of an element of this iterator and one of `other`, until one of them ends.
+    fn zip[ref J: IntoIterator](self, other: J) effects [] -> Zip[Self, J.Iter] in [self, other] {
+        return Zip(first: self, second: other.into_iter());
+    }
+
+    /// The elements of this iterator, and then those of `other`.
+    fn chain[ref J: Iterator](self, other: J) effects [] -> Chain[Self, J] in [self, other] {
+        return Chain(first: Option.some(self), second: other);
+    }
+
+    /// The same elements; `peek` shows the next one before it is taken.
+    fn peekable(self) effects [] -> Peekable[Self, Self.Item] in self {
+        return Peekable(inner: self, ahead: Option.none);
+    }
+
+    /// Copies of the elements, which are borrows.
+    fn copied[ref T: Copy, Self.Item = &T](self) effects [] -> Copied[Self] in self {
+        return Copied(inner: self);
+    }
+
+    /// Clones of the elements, which are borrows.
+    fn cloned[ref T: Clone, Self.Item = &T](self) effects [] -> Cloned[Self] in self {
+        return Cloned(inner: self);
+    }
+
+    /// The same elements; `f` looks at each when it is taken.
+    fn inspect[F: FnMut(&Self.Item) effects [trap, F]](
+        self,
+        f: F,
+    ) effects [] -> Inspect[Self, F] in [self, f] {
+        return Inspect(inner: self, f: f);
+    }
+
+    /// The results of `f`, until it gives `none`.
+    fn map_while[ref U, F: FnMut(Self.Item) effects [trap, F] -> Option[U]](
+        self,
+        f: F,
+    ) effects [] -> MapWhile[Self, U, F] in [self, f] {
+        return MapWhile(inner: self, f: f);
+    }
+
+    /// The results of `f`, until it gives `none`. `f` can change a state that begins with `start`.
+    fn scan[S, U, F: FnMut(&mut S, Self.Item) effects [trap, F] -> Option[U]](
+        self,
+        start: S,
+        f: F,
+    ) effects [] -> Scan[Self, S, U, F] in [self, f] {
+        return Scan(inner: self, state: start, f: f);
+    }
+
+    /// The elements for which `test` is true, and the others, each in a new collection.
+    fn partition[
+        ref C: Default + Extend[Self.Item],
+        F: FnMut(&Self.Item) effects [trap, F] -> bool,
+    ](self, test: F) effects [alloc, trap, Self, F] -> (C, C) in self {
+        var rest: Self = self;
+        var f: F = test;
+        var yes: C = C.default();
+        var no: C = C.default();
+        for x in &mut rest {
+            let to: PtrMut[C] = f(&x) ? PtrMut.from(&mut yes) : PtrMut.from(&mut no);
+            unsafe("the result says that the collections borrow from what gives the elements") {
+                to.write(to.read().with_one(x));
+            }
+        }
+        return (yes, no);
+    }
+
+    /// The first and the second parts of the elements, which are pairs, each in a new collection.
+    fn unzip[
+        ref A,
+        ref B,
+        ref C: Default + Extend[A],
+        ref D: Default + Extend[B],
+        Self.Item = (A, B),
+    ](self) effects [alloc, trap, Self] -> (C, D) in self {
+        var rest: Self = self;
+        var first: C = C.default();
+        var second: D = D.default();
+        for (a, b) in &mut rest {
+            let (p, q) = (PtrMut.from(&mut first), PtrMut.from(&mut second));
+            unsafe("the result says that the collections borrow from what gives the elements") {
+                p.write(p.read().with_one(a));
+                q.write(q.read().with_one(b));
+            }
+        }
+        return (first, second);
+    }
+
+    /// Whether both have equal elements in the same order.
+    fn eq[Self.Item: PartialEq, ref J: Iterator, J.Item = Self.Item](
+        self,
+        other: J,
+    ) effects [trap, Self, J] -> bool {
+        var a: Self = self;
+        var b: J = other;
+        loop {
+            match (a.next(), b.next()) {
+                (Option.none, Option.none) => {
+                    return true;
+                }
+                (Option.some(x), Option.some(y)) => {
+                    if x != y {
+                        return false;
+                    }
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// The order of the first two elements that differ. If there are none, the shorter one comes first.
+    fn cmp[Self.Item: Ord, ref J: Iterator, J.Item = Self.Item](
+        self,
+        other: J,
+    ) effects [trap, Self, J] -> Ordering {
+        var a: Self = self;
+        var b: J = other;
+        loop {
+            match (a.next(), b.next()) {
+                (Option.none, Option.none) => {
+                    return Ordering.equal;
+                }
+                (Option.none, _) => {
+                    return Ordering.less;
+                }
+                (_, Option.none) => {
+                    return Ordering.greater;
+                }
+                (Option.some(x), Option.some(y)) => {
+                    let order: Ordering = x.cmp(&y);
+                    if order != Ordering.equal {
+                        return order;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Combines all elements, starting from the first one.
+    fn reduce[F: FnMut(Self.Item, Self.Item) effects [trap, F] -> Self.Item](
+        self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[Self.Item] in [self, f] {
+        var rest: Self = self;
+        var step: F = f;
+        var total: Self.Item = rest.next() orelse return Option.none;
+        loop {
+            let x: Self.Item = rest.next() orelse return Option.some(total);
+            total = step(total, x);
+        }
+    }
+
+    /// Combines all elements, starting from `start`.
+    fn fold[A, F: FnMut(A, Self.Item) effects [trap, F] -> A](
+        self,
+        start: A,
+        f: F,
+    ) effects [trap, Self, F] -> A {
+        var rest: Self = self;
+        var step: F = f;
+        var total: A = start;
+        for x in &mut rest {
+            total = step(total, x);
+        }
+        return total;
+    }
+
+    /// Calls `f` with each element.
+    fn for_each[F: FnMut(Self.Item) effects [trap, F]](self, f: F) effects [trap, Self, F] {
+        var rest: Self = self;
+        var step: F = f;
+        for x in &mut rest {
+            step(x);
+        }
+    }
+
+    /// All elements in a new collection, whose type the place that takes it says.
+    fn collect[ref C: FromIterator[Self.Item]](self) effects [alloc, trap, Self] -> C in self {
+        return C.from_iter(self);
+    }
+
+    fn count(self) effects [trap, Self] -> usize {
+        var rest: Self = self;
+        var n: usize = 0;
+        for _ in &mut rest {
+            n += 1;
+        }
+        return n;
+    }
+
+    /// The sum of numbers or of borrows of numbers.
+    fn sum[S: Sum[Self.Item]](self) effects [trap, Self] -> S {
+        return S.sum_of(self);
+    }
+
+    /// The product of numbers or of borrows of numbers.
+    fn product[S: Sum[Self.Item]](self) effects [trap, Self] -> S {
+        return S.product_of(self);
+    }
+
+    fn all[F: FnMut(Self.Item) effects [trap, F] -> bool](
+        self,
+        f: F,
+    ) effects [trap, Self, F] -> bool {
+        var rest: Self = self;
+        var test: F = f;
+        for x in &mut rest {
+            if not test(x) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    fn any[F: FnMut(Self.Item) effects [trap, F] -> bool](
+        self,
+        f: F,
+    ) effects [trap, Self, F] -> bool {
+        var rest: Self = self;
+        var test: F = f;
+        for x in &mut rest {
+            if test(x) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The first element for which `f` is true.
+    fn find[F: FnMut(&Self.Item) effects [trap, F] -> bool](
+        &mut self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[Self.Item] in *self {
+        var test: F = f;
+        loop {
+            let x: Self.Item = self.next() orelse return Option.none;
+            if test(&x) {
+                return Option.some(x);
+            }
+        }
+    }
+
+    /// The first value that `f` gives.
+    fn find_map[ref U, F: FnMut(Self.Item) effects [trap, F] -> Option[U]](
+        &mut self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[U] in [f, *self] {
+        var test: F = f;
+        loop {
+            let x: Self.Item = self.next() orelse return Option.none;
+            let y: Option[U] = test(x);
+            if y.is_some() {
+                return y;
+            }
+        }
+    }
+
+    /// How many elements stand before the first one for which `f` is true.
+    fn position[F: FnMut(Self.Item) effects [trap, F] -> bool](
+        &mut self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[usize] {
+        var test: F = f;
+        var i: usize = 0;
+        loop {
+            let x: Self.Item = self.next() orelse return Option.none;
+            if test(x) {
+                return Option.some(i);
+            }
+            i += 1;
+        }
+    }
+
+    /// The element after `count` others.
+    fn nth(&mut self, count: usize) effects [trap, Self] -> Option[Self.Item] in *self {
+        for _ in 0..count {
+            let _ = self.next() orelse return Option.none;
+        }
+        return self.next();
+    }
+
+    fn last(self) effects [trap, Self] -> Option[Self.Item] in self {
+        var rest: Self = self;
+        var found: Option[Self.Item] = Option.none;
+        for x in &mut rest {
+            found = Option.some(x);
+        }
+        return found;
+    }
+
+    /// The smallest element; the first one of several that are equal.
+    fn min[Self.Item: Ord](self) effects [trap, Self] -> Option[Self.Item] in self {
+        var rest: Self = self;
+        var best: Self.Item = rest.next() orelse return Option.none;
+        for x in &mut rest {
+            if x.cmp(&best) == Ordering.less {
+                best = x;
+            }
+        }
+        return Option.some(best);
+    }
+
+    /// The largest element; the last one of several that are equal.
+    fn max[Self.Item: Ord](self) effects [trap, Self] -> Option[Self.Item] in self {
+        var rest: Self = self;
+        var best: Self.Item = rest.next() orelse return Option.none;
+        for x in &mut rest {
+            if x.cmp(&best) != Ordering.less {
+                best = x;
+            }
+        }
+        return Option.some(best);
+    }
+
+    /// The smallest element by the order that `f` gives; the first one of several that are equal.
+    fn min_by[F: FnMut(&Self.Item, &Self.Item) effects [trap, F] -> Ordering](
+        self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[Self.Item] in self {
+        var rest: Self = self;
+        var order: F = f;
+        var best: Self.Item = rest.next() orelse return Option.none;
+        for x in &mut rest {
+            if order(&x, &best) == Ordering.less {
+                best = x;
+            }
+        }
+        return Option.some(best);
+    }
+
+    /// The largest element by the order that `f` gives; the last one of several that are equal.
+    fn max_by[F: FnMut(&Self.Item, &Self.Item) effects [trap, F] -> Ordering](
+        self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[Self.Item] in self {
+        var rest: Self = self;
+        var order: F = f;
+        var best: Self.Item = rest.next() orelse return Option.none;
+        for x in &mut rest {
+            if order(&x, &best) != Ordering.less {
+                best = x;
+            }
+        }
+        return Option.some(best);
+    }
+
+    /// The element whose key is the smallest; the first one of several.
+    fn min_by_key[ref K: Ord, F: FnMut(&Self.Item) effects [trap, F] -> K](
+        self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[Self.Item] in self {
+        var key: F = f;
+        return self.min_by(fn [&mut key] (a: &Self.Item, b: &Self.Item) -> Ordering {
+            return key(a).cmp(&key(b));
+        });
+    }
+
+    /// The element whose key is the largest; the last one of several.
+    fn max_by_key[ref K: Ord, F: FnMut(&Self.Item) effects [trap, F] -> K](
+        self,
+        f: F,
+    ) effects [trap, Self, F] -> Option[Self.Item] in self {
+        var key: F = f;
+        return self.max_by(fn [&mut key] (a: &Self.Item, b: &Self.Item) -> Ordering {
+            return key(a).cmp(&key(b));
+        });
+    }
+}
+
+/// An iterator that can also be asked for its last element.
+pub trait DoubleEndedIterator: Iterator {
+    @discardable
+    fn next_back(&mut self) effects [trap, Self] -> Option[Self.Item] in *self;
+
+    /// The elements from the last to the first.
+    fn rev(self) effects [] -> Rev[Self] in self {
+        return Rev(inner: self);
+    }
+}
+
+/// An iterator whose `at_least` is always the exact number of the elements that are left.
+pub trait ExactSizeIterator: Iterator {
+    fn len(&self) effects [] -> usize {
+        return self.at_least();
+    }
+}
+
+/// A collection to which single elements can be added.
+pub trait Extend[ref T] {
+    /// The collection with one more element.
+    fn with_one(self, value: T) effects [alloc, trap] -> Self in [self, value];
+}
+
+/// What a `for` loop can take apart: `for x in v` moves `v` into the loop, which goes over the iterator that it
+/// becomes. `&v` and `&mut v` can become iterators of their own.
+pub trait IntoIterator {
+    type ref Iter: Iterator;
+
+    fn into_iter(self) effects [] -> Self.Iter in self;
+}
+
+impl[ref I: Iterator] IntoIterator for I {
+    type Iter = I;
+
+    fn into_iter(self) effects [] -> I in self {
+        return self;
+    }
+}
+
+/// A collection that can be made of elements of type `T`, for `collect`.
+pub trait FromIterator[ref T] {
+    fn from_iter[ref I: Iterator, I.Item = T](source: I) effects [alloc, trap, I] -> Self in source;
+}
+
+/// A number that values of type `T` add up to, for `sum` and `product`.
+pub trait Sum[ref T] {
+    fn sum_of[ref I: Iterator, I.Item = T](source: I) effects [trap, I] -> Self in source;
+    fn product_of[ref I: Iterator, I.Item = T](source: I) effects [trap, I] -> Self in source;
+}
+
+impl[N: Number] Sum[N] for N {
+    fn sum_of[ref I: Iterator, I.Item = N](source: I) effects [trap, I] -> N {
+        var rest: I = source;
+        var total: N = N.ZERO;
+        for x in &mut rest {
+            total = total.plus(x);
+        }
+        return total;
+    }
+
+    fn product_of[ref I: Iterator, I.Item = N](source: I) effects [trap, I] -> N {
+        var rest: I = source;
+        var total: N = N.ONE;
+        for x in &mut rest {
+            total = total.times(x);
+        }
+        return total;
+    }
+}
+
+impl[N: Number] Sum[&N] for N {
+    fn sum_of[ref I: Iterator, I.Item = &N](source: I) effects [trap, I] -> N {
+        return N.sum_of(source.copied());
+    }
+
+    fn product_of[ref I: Iterator, I.Item = &N](source: I) effects [trap, I] -> N {
+        return N.product_of(source.copied());
+    }
+}
+
+impl[T: Integer] Iterator for Range[T] {
+    type Item = T;
+
+    fn next(&mut self) -> Option[T] {
+        let x: T = self.start;
+        if self.inclusive ? x > self.end : x >= self.end {
+            return Option.none;
+        }
+        if x == self.end {
+            self.inclusive = false;
+        } else {
+            self.start = x.plus(T.ONE);
+        }
+        return Option.some(x);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        let count: usize = self.start.up_to(self.end);
+        return self.inclusive and self.end.up_to(self.start) == 0 ? count.saturating_add(1) : count;
+    }
+}
+
+impl[T: Integer] ExactSizeIterator for Range[T] {
+}
+
+impl[T: Integer] DoubleEndedIterator for Range[T] {
+    fn next_back(&mut self) -> Option[T] {
+        let x: T = self.end;
+        if self.inclusive ? self.start > x : self.start >= x {
+            return Option.none;
+        }
+        if self.start == x {
+            self.inclusive = false;
+            return Option.some(x);
+        }
+        self.end = x.minus(T.ONE);
+        return Option.some(self.inclusive ? x : self.end);
+    }
+}
+
+pub struct Enumerate[ref I] {
+    inner: I,
+    count: usize,
+}
+
+impl[ref I: Iterator] Iterator for Enumerate[I] {
+    type Item = (usize, I.Item);
+
+    fn next(&mut self) effects [trap, I] -> Option[(usize, I.Item)] in *self {
+        let x: I.Item = self.inner.next() orelse return Option.none;
+        let i: usize = self.count;
+        self.count += 1;
+        return Option.some((i, x));
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least();
+    }
+}
+
+impl[ref I: ExactSizeIterator] ExactSizeIterator for Enumerate[I] {
+}
+
+impl[ref I: DoubleEndedIterator + ExactSizeIterator] DoubleEndedIterator for Enumerate[I] {
+    fn next_back(&mut self) effects [trap, I] -> Option[(usize, I.Item)] in *self {
+        let x: I.Item = self.inner.next_back() orelse return Option.none;
+        return Option.some((self.count + self.inner.len(), x));
+    }
+}
+
+pub struct Map[ref I, ref U, ref F] {
+    inner: I,
+    f: F,
+}
+
+impl[ref I: Iterator, ref U, ref F: FnMut(I.Item) effects [trap, F] -> U] Iterator for Map[
+    I,
+    U,
+    F,
+] {
+    type Item = U;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[U] in *self {
+        let x: I.Item = self.inner.next() orelse return Option.none;
+        return Option.some(self.f(x));
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least();
+    }
+}
+
+impl[
+    ref I: DoubleEndedIterator,
+    ref U,
+    ref F: FnMut(I.Item) effects [trap, F] -> U,
+] DoubleEndedIterator for Map[I, U, F] {
+    fn next_back(&mut self) effects [trap, I, F] -> Option[U] in *self {
+        let x: I.Item = self.inner.next_back() orelse return Option.none;
+        return Option.some(self.f(x));
+    }
+}
+
+impl[
+    ref I: ExactSizeIterator,
+    ref U,
+    ref F: FnMut(I.Item) effects [trap, F] -> U,
+] ExactSizeIterator for Map[I, U, F] {
+}
+
+pub struct Filter[ref I, ref F] {
+    inner: I,
+    keep: F,
+}
+
+impl[ref I: Iterator, ref F: FnMut(&I.Item) effects [trap, F] -> bool] Iterator for Filter[I, F] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[I.Item] in *self {
+        loop {
+            let x: I.Item = self.inner.next() orelse return Option.none;
+            if self.keep(&x) {
+                return Option.some(x);
+            }
+        }
+    }
+}
+
+impl[
+    ref I: DoubleEndedIterator,
+    ref F: FnMut(&I.Item) effects [trap, F] -> bool,
+] DoubleEndedIterator for Filter[I, F] {
+    fn next_back(&mut self) effects [trap, I, F] -> Option[I.Item] in *self {
+        loop {
+            let x: I.Item = self.inner.next_back() orelse return Option.none;
+            if self.keep(&x) {
+                return Option.some(x);
+            }
+        }
+    }
+}
+
+pub struct FilterMap[ref I, ref U, ref F] {
+    inner: I,
+    f: F,
+}
+
+impl[
+    ref I: Iterator,
+    ref U,
+    ref F: FnMut(I.Item) effects [trap, F] -> Option[U],
+] Iterator for FilterMap[I, U, F] {
+    type Item = U;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[U] in *self {
+        loop {
+            let x: I.Item = self.inner.next() orelse return Option.none;
+            let y: Option[U] = self.f(x);
+            if y.is_some() {
+                return y;
+            }
+        }
+    }
+}
+
+pub struct FlatMap[ref I, ref U, ref F] {
+    inner: I,
+    now: Option[U],
+    f: F,
+}
+
+impl[
+    ref I: Iterator,
+    ref U: Iterator,
+    ref F: FnMut(I.Item) effects [trap, F] -> U,
+] Iterator for FlatMap[I, U, F] {
+    type Item = U.Item;
+
+    fn next(&mut self) effects [trap, I, U, F] -> Option[U.Item] in *self {
+        loop {
+            if self.now.is_some() {
+                let x: Option[U.Item] = (self.now.as_mut() orelse return Option.none).next();
+                if x.is_some() {
+                    return x;
+                }
+            }
+            let next: I.Item = self.inner.next() orelse return Option.none;
+            self.now = Option.none;
+            let now: U = self.f(next);
+            unsafe("`flat_map` made this value, whose `U` borrows from all that `f` and `inner` do") {
+                PtrMut.from(&mut self.now).write(Option.some(now));
+            }
+        }
+    }
+}
+
+pub struct Take[ref I] {
+    inner: I,
+    left: usize,
+}
+
+impl[ref I: Iterator] Iterator for Take[I] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I] -> Option[I.Item] in *self {
+        if self.left == 0 {
+            return Option.none;
+        }
+        self.left -= 1;
+        return self.inner.next();
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least().min(self.left);
+    }
+}
+
+impl[ref I: ExactSizeIterator] ExactSizeIterator for Take[I] {
+}
+
+pub struct Skip[ref I] {
+    inner: I,
+    left: usize,
+}
+
+impl[ref I: Iterator] Iterator for Skip[I] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I] -> Option[I.Item] in *self {
+        while self.left > 0 {
+            self.left -= 1;
+            let _ = self.inner.next() orelse return Option.none;
+        }
+        return self.inner.next();
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least().saturating_sub(self.left);
+    }
+}
+
+impl[ref I: ExactSizeIterator] ExactSizeIterator for Skip[I] {
+}
+
+impl[ref I: DoubleEndedIterator + ExactSizeIterator] DoubleEndedIterator for Skip[I] {
+    fn next_back(&mut self) effects [trap, I] -> Option[I.Item] in *self {
+        return self.inner.len() > self.left ? self.inner.next_back() : Option.none;
+    }
+}
+
+pub struct StepBy[ref I] {
+    inner: I,
+    /// How many elements are left out between two
+    step: usize,
+    first: bool,
+}
+
+impl[ref I: Iterator] Iterator for StepBy[I] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I] -> Option[I.Item] in *self {
+        if self.first {
+            self.first = false;
+            return self.inner.next();
+        }
+        return self.inner.nth(self.step);
+    }
+}
+
+pub struct TakeWhile[ref I, ref F] {
+    inner: I,
+    test: F,
+    done: bool,
+}
+
+impl[ref I: Iterator, ref F: FnMut(&I.Item) effects [trap, F] -> bool] Iterator for TakeWhile[
+    I,
+    F,
+] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[I.Item] in *self {
+        if self.done {
+            return Option.none;
+        }
+        let x: I.Item = self.inner.next() orelse return Option.none;
+        if self.test(&x) {
+            return Option.some(x);
+        }
+        self.done = true;
+        return Option.none;
+    }
+}
+
+pub struct SkipWhile[ref I, ref F] {
+    inner: I,
+    test: F,
+    found: bool,
+}
+
+impl[ref I: Iterator, ref F: FnMut(&I.Item) effects [trap, F] -> bool] Iterator for SkipWhile[
+    I,
+    F,
+] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[I.Item] in *self {
+        loop {
+            let x: I.Item = self.inner.next() orelse return Option.none;
+            if self.found {
+                return Option.some(x);
+            }
+            if not self.test(&x) {
+                self.found = true;
+                return Option.some(x);
+            }
+        }
+    }
+}
+
+pub struct Zip[ref I, ref J] {
+    first: I,
+    second: J,
+}
+
+impl[ref I: Iterator, ref J: Iterator] Iterator for Zip[I, J] {
+    type Item = (I.Item, J.Item);
+
+    fn next(&mut self) effects [trap, I, J] -> Option[(I.Item, J.Item)] in *self {
+        let x: I.Item = self.first.next() orelse return Option.none;
+        let y: J.Item = self.second.next() orelse return Option.none;
+        return Option.some((x, y));
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.first.at_least().min(self.second.at_least());
+    }
+}
+
+impl[ref I: ExactSizeIterator, ref J: ExactSizeIterator] ExactSizeIterator for Zip[I, J] {
+}
+
+impl[
+    ref I: DoubleEndedIterator + ExactSizeIterator,
+    ref J: DoubleEndedIterator + ExactSizeIterator,
+] DoubleEndedIterator for Zip[I, J] {
+    fn next_back(&mut self) effects [trap, I, J] -> Option[(I.Item, J.Item)] in *self {
+        while self.first.len() > self.second.len() {
+            let _ = self.first.next_back();
+        }
+        while self.second.len() > self.first.len() {
+            let _ = self.second.next_back();
+        }
+        let x: I.Item = self.first.next_back() orelse return Option.none;
+        let y: J.Item = self.second.next_back() orelse return Option.none;
+        return Option.some((x, y));
+    }
+}
+
+pub struct Chain[ref I, ref J] {
+    /// Until it has ended
+    first: Option[I],
+    second: J,
+}
+
+impl[ref I: Iterator, ref J: Iterator, J.Item = I.Item] Iterator for Chain[I, J] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I, J] -> Option[I.Item] in *self {
+        if self.first.is_some() {
+            let x: Option[I.Item] = (self.first.as_mut() orelse return Option.none).next();
+            if x.is_some() {
+                return x;
+            }
+            self.first = Option.none;
+        }
+        return self.second.next();
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        let first: usize = self.first.is_some() ? (self.first.as_ref() orelse return 0).at_least() : 0;
+        return first.saturating_add(self.second.at_least());
+    }
+}
+
+impl[
+    ref I: DoubleEndedIterator,
+    ref J: DoubleEndedIterator,
+    J.Item = I.Item,
+] DoubleEndedIterator for Chain[I, J] {
+    fn next_back(&mut self) effects [trap, I, J] -> Option[I.Item] in *self {
+        let x: Option[I.Item] = self.second.next_back();
+        if x.is_some() {
+            return x;
+        }
+        return (self.first.as_mut() orelse return Option.none).next_back();
+    }
+}
+
+pub struct Copied[ref I] {
+    inner: I,
+}
+
+impl[ref I: Iterator, ref T: Copy, I.Item = &T] Iterator for Copied[I] {
+    type Item = T;
+
+    fn next(&mut self) effects [trap, I] -> Option[T] in *self {
+        return Option.some(*(self.inner.next() orelse return Option.none));
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least();
+    }
+}
+
+impl[ref I: DoubleEndedIterator, ref T: Copy, I.Item = &T] DoubleEndedIterator for Copied[I] {
+    fn next_back(&mut self) effects [trap, I] -> Option[T] in *self {
+        return Option.some(*(self.inner.next_back() orelse return Option.none));
+    }
+}
+
+impl[ref I: ExactSizeIterator, ref T: Copy, I.Item = &T] ExactSizeIterator for Copied[I] {
+}
+
+pub struct Cloned[ref I] {
+    inner: I,
+}
+
+impl[ref I: Iterator, ref T: Clone, I.Item = &T] Iterator for Cloned[I] {
+    type Item = T;
+
+    fn next(&mut self) effects [alloc, trap, I] -> Option[T] in *self {
+        return Option.some((self.inner.next() orelse return Option.none).clone());
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least();
+    }
+}
+
+impl[ref I: ExactSizeIterator, ref T: Clone, I.Item = &T] ExactSizeIterator for Cloned[I] {
+}
+
+impl[ref I: DoubleEndedIterator, ref T: Clone, I.Item = &T] DoubleEndedIterator for Cloned[I] {
+    fn next_back(&mut self) effects [alloc, trap, I] -> Option[T] in *self {
+        return Option.some((self.inner.next_back() orelse return Option.none).clone());
+    }
+}
+
+pub struct Rev[ref I] {
+    inner: I,
+}
+
+impl[ref I: DoubleEndedIterator] Iterator for Rev[I] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I] -> Option[I.Item] in *self {
+        return self.inner.next_back();
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least();
+    }
+}
+
+impl[ref I: DoubleEndedIterator] DoubleEndedIterator for Rev[I] {
+    fn next_back(&mut self) effects [trap, I] -> Option[I.Item] in *self {
+        return self.inner.next();
+    }
+}
+
+impl[ref I: DoubleEndedIterator + ExactSizeIterator] ExactSizeIterator for Rev[I] {
+}
+
+pub struct Peekable[ref I: Iterator, ref T = I.Item] {
+    inner: I,
+    /// What `peek` has taken from it, which may be that there is nothing
+    ahead: Option[Option[T]],
+}
+
+impl[ref I: Iterator, ref T, I.Item = T] Iterator for Peekable[I, T] {
+    type Item = T;
+
+    fn next(&mut self) effects [trap, I] -> Option[T] in *self {
+        return self.ahead.take() orelse self.inner.next();
+    }
+}
+
+impl[ref I: Iterator, ref T, I.Item = T] Peekable[I, T] {
+    /// Takes the next element from the iterator, unless that has been done.
+    fn look(&mut self) effects [trap, I] {
+        if self.ahead.is_none() {
+            let next: Option[T] = self.inner.next();
+            unsafe("`peekable` made this value, whose `T` borrows from all that `inner` does") {
+                PtrMut.from(&mut self.ahead).write(Option.some(next));
+            }
+        }
+    }
+
+    /// The next element, which stays there.
+    pub fn peek(&mut self) effects [trap, I] -> Option[&T] in self {
+        self.look();
+        return (self.ahead.as_ref() orelse return Option.none).as_ref();
+    }
+
+    /// The next element, which stays there and can be changed.
+    pub fn peek_mut(&mut self) effects [trap, I] -> Option[&mut T] in self {
+        self.look();
+        return (self.ahead.as_mut() orelse return Option.none).as_mut();
+    }
+
+    /// The next element, if `test` is true for it. Otherwise it stays there.
+    pub fn next_if[F: FnOnce(&T) effects [trap, F] -> bool](
+        &mut self,
+        test: F,
+    ) effects [trap, I, F] -> Option[T] in *self {
+        let x: &T = self.peek() orelse return Option.none;
+        return test(x) ? (self.ahead.take() orelse Option.none) : Option.none;
+    }
+}
+
+pub struct Inspect[ref I, ref F] {
+    inner: I,
+    f: F,
+}
+
+impl[ref I: Iterator, ref F: FnMut(&I.Item) effects [trap, F]] Iterator for Inspect[I, F] {
+    type Item = I.Item;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[I.Item] in *self {
+        let x: I.Item = self.inner.next() orelse return Option.none;
+        self.f(&x);
+        return Option.some(x);
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.inner.at_least();
+    }
+}
+
+pub struct MapWhile[ref I, ref U, ref F] {
+    inner: I,
+    f: F,
+}
+
+impl[
+    ref I: Iterator,
+    ref U,
+    ref F: FnMut(I.Item) effects [trap, F] -> Option[U],
+] Iterator for MapWhile[I, U, F] {
+    type Item = U;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[U] in *self {
+        let x: I.Item = self.inner.next() orelse return Option.none;
+        return self.f(x);
+    }
+}
+
+pub struct Scan[ref I, S, U, ref F] {
+    inner: I,
+    state: S,
+    f: F,
+}
+
+impl[
+    ref I: Iterator,
+    S,
+    U,
+    ref F: FnMut(&mut S, I.Item) effects [trap, F] -> Option[U],
+] Iterator for Scan[I, S, U, F] {
+    type Item = U;
+
+    fn next(&mut self) effects [trap, I, F] -> Option[U] {
+        let x: I.Item = self.inner.next() orelse return Option.none;
+        return self.f(&mut self.state, x);
+    }
+}
+
+/// What `from_fn` makes.
+pub struct FromFn[ref T, ref F] {
+    f: F,
+}
+
+/// An iterator whose elements are what `f` gives, until that is `none`.
+pub fn from_fn[ref T, F: FnMut() effects [trap, F] -> Option[T]](
+    f: F,
+) effects [] -> FromFn[T, F] in f {
+    return FromFn(f: f);
+}
+
+impl[ref T, ref F: FnMut() effects [trap, F] -> Option[T]] Iterator for FromFn[T, F] {
+    type Item = T;
+
+    fn next(&mut self) effects [trap, F] -> Option[T] in *self {
+        return self.f();
+    }
+}
+
+/// What `successors` makes.
+pub struct Successors[T, ref F] {
+    next: Option[T],
+    f: F,
+}
+
+/// `first`, and then always what `f` gives for the element before, until that is `none`.
+pub fn successors[T, F: FnMut(&T) effects [trap, F] -> Option[T]](
+    first: Option[T],
+    f: F,
+) effects [] -> Successors[T, F] in f {
+    return Successors(next: first, f: f);
+}
+
+impl[T, ref F: FnMut(&T) effects [trap, F] -> Option[T]] Iterator for Successors[T, F] {
+    type Item = T;
+
+    fn next(&mut self) effects [trap, F] -> Option[T] {
+        let x: T = self.next.take() orelse return Option.none;
+        self.next = self.f(&x);
+        return Option.some(x);
+    }
+}
+
+/// What `once` makes.
+pub struct Once[ref T] {
+    value: Option[T],
+}
+
+/// An iterator with one element.
+pub fn once[ref T](value: T) effects [] -> Once[T] in value {
+    return Once(value: Option.some(value));
+}
+
+impl[ref T] Iterator for Once[T] {
+    type Item = T;
+
+    fn next(&mut self) effects [] -> Option[T] in *self {
+        return self.value.take();
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.value.is_some() ? 1 : 0;
+    }
+}
+
+/// What `repeat_n` makes.
+pub struct RepeatN[ref T] {
+    value: T,
+    left: usize,
+}
+
+/// An iterator with `count` clones of a value. With `usize.MAX`, it practically never ends.
+pub fn repeat_n[ref T: Clone](value: T, count: usize) effects [] -> RepeatN[T] in value {
+    return RepeatN(value: value, left: count);
+}
+
+impl[ref T: Clone] Iterator for RepeatN[T] {
+    type Item = T;
+
+    fn next(&mut self) effects [alloc, trap] -> Option[T] in *self {
+        if self.left == 0 {
+            return Option.none;
+        }
+        self.left -= 1;
+        return Option.some(self.value.clone());
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.left;
+    }
+}

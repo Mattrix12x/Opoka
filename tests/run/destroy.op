@@ -1,0 +1,270 @@
+//! What is destroyed, when and in which order (MEM-7 to MEM-9), and how failures move.
+
+use alloc.boxed.Box;
+use alloc.vec.Vec;
+use core.cell.Cell;
+use core.mem;
+use core.ptr.Ptr;
+
+/// Writes down the digits of what is destroyed, in order.
+struct Log {
+    digits: Cell[u64],
+}
+
+impl Log {
+    fn new() -> Log {
+        return Log(digits: Cell.new(0));
+    }
+
+    fn add(&self, digit: u64) effects [] {
+        self.digits.set(self.digits.get().wrapping_mul(10).wrapping_add(digit));
+    }
+
+    fn take(&self) -> u64 {
+        let all: u64 = self.digits.get();
+        self.digits.set(0);
+        return all;
+    }
+}
+
+ref struct Noisy {
+    digit: u64,
+    log: &Log,
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) effects [] {
+        self.log.add(self.digit);
+    }
+}
+
+fn noisy(log: &Log, digit: u64) -> Noisy in log {
+    return Noisy(digit: digit, log: log);
+}
+
+fn keep(n: Noisy) -> Noisy in n {
+    return n;
+}
+
+fn lose(n: Noisy) {
+    let _ = n.digit;
+}
+
+@test
+fn scopes_end_in_reverse() {
+    let log: Log = Log.new();
+    {
+        let a: Noisy = noisy(&log, 1);
+        let b: Noisy = noisy(&log, 2);
+        {
+            let c: Noisy = noisy(&log, 3);
+        }
+        let d: Noisy = noisy(&log, 4);
+    }
+    assert(log.take() == 3421);
+}
+
+@test
+fn moved_values_are_destroyed_once() {
+    let log: Log = Log.new();
+    {
+        let a: Noisy = noisy(&log, 1);
+        let b: Noisy = keep(a);
+        lose(b);
+        log.add(9);
+        let _ = noisy(&log, 5);
+        log.add(8);
+    }
+    assert(log.take() == 1958);
+    for i in 0..4_u64 {
+        let a: Noisy = noisy(&log, i + 1);
+        if i % 2 == 0 {
+            lose(a);
+            log.add(7);
+        }
+    }
+    assert(log.take() == 172374);
+}
+
+@test
+fn assignment_destroys_the_old_value() {
+    let log: Log = Log.new();
+    {
+        var a: Noisy = noisy(&log, 1);
+        a = noisy(&log, 2);
+        log.add(9);
+        var b: Noisy;
+        b = noisy(&log, 3);
+        lose(a);
+        a = noisy(&log, 4);
+    }
+    assert(log.take() == 19234);
+}
+
+ref struct Pair {
+    left: Noisy,
+    right: Noisy,
+}
+
+@test
+fn parts_are_destroyed_on_their_own() {
+    let log: Log = Log.new();
+    {
+        let p: Pair = Pair(left: noisy(&log, 1), right: noisy(&log, 2));
+        lose(p.left);
+        log.add(9);
+    }
+    assert(log.take() == 192);
+    {
+        let p: (Noisy, Noisy) = (noisy(&log, 3), noisy(&log, 4));
+        let (a, _) = p;
+        log.add(9);
+    }
+    assert(log.take() == 934);
+    {
+        let o: Option[Noisy] = Option.some(noisy(&log, 6));
+        match o {
+            Option.some(n) => {
+                log.add(5);
+            }
+            Option.none => {
+            }
+        }
+        log.add(8);
+    }
+    assert(log.take() == 568);
+}
+
+enum Trouble {
+    bad(u32),
+}
+
+fn maybe(log: &Log, digit: u64, fine: bool) fails Trouble -> Noisy in log {
+    let n: Noisy = noisy(log, digit);
+    if not fine {
+        fail Trouble.bad(7);
+    }
+    return n;
+}
+
+fn chain(log: &Log, second: bool) fails Trouble -> u64 {
+    let a: Noisy = try maybe(log, 1, true);
+    defer {
+        log.add(5);
+    }
+    let b: Noisy = try maybe(log, 2, second);
+    log.add(9);
+    return b.digit;
+}
+
+@test
+fn failures_clean_up() {
+    let log: Log = Log.new();
+    let x: u64 = chain(&log, true) catch _ => 0;
+    assert(x == 2 and log.take() == 9251);
+    let y: u64 = chain(&log, false) catch _ => 70;
+    assert(y == 70 and log.take() == 251);
+    var tries: u64 = 0;
+    loop {
+        tries += 1;
+        let n: Noisy = maybe(&log, tries, tries == 3) catch e {
+            match e {
+                Trouble.bad(7) => {
+                    continue;
+                }
+                _ => {
+                    break;
+                }
+            }
+        };
+        log.add(n.digit);
+        break;
+    }
+    assert(log.take() == 1233);
+}
+
+fn early(log: &Log, n: u32) -> u32 {
+    let a: Noisy = noisy(log, 1);
+    for i in 0..10_u32 {
+        let b: Noisy = noisy(log, 2);
+        defer {
+            log.add(3);
+        }
+        if i == n {
+            return i;
+        }
+        if i == 1 {
+            break;
+        }
+    }
+    log.add(4);
+    return 99;
+}
+
+@test
+fn jumps_clean_up() {
+    let log: Log = Log.new();
+    assert(early(&log, 0) == 0 and log.take() == 321);
+    assert(early(&log, 5) == 99 and log.take() == 323241);
+}
+
+@test
+fn containers_destroy_their_elements() effects [alloc, trap] {
+    let count: Cell[u32] = Cell.new(0);
+    var v: Vec[Counted] = Vec.new();
+    for i in 0..5_u32 {
+        v.push(Counted(id: i, count: Ptr.from(&count)));
+    }
+    let last: Option[Counted] = v.pop();
+    assert(count.get() == 0);
+    v.truncate(2);
+    assert(count.get() == 2);
+    let old: Counted = v.swap_remove(0);
+    assert(old.id == 0 and v.len() == 1 and v[0].id == 1);
+    let boxed: Box[Counted] = Box.new(old);
+    assert(boxed.id == 0);
+    v.clear();
+    assert(count.get() == 3);
+    finish(boxed, last);
+    assert(count.get() == 5);
+    var a: Box[u32] = Box.new(5);
+    *a += 1;
+    let b: u32 = mem.replace(&mut *a, 9);
+    assert(b == 6 and *a == 9 and a.into_inner() == 9);
+    let again: Box[Counted] = Box.new(Counted(id: 7, count: Ptr.from(&count)));
+    let out: Counted = again.into_inner();
+    assert(out.id == 7 and count.get() == 5);
+    let _ = [out];
+    assert(count.get() == 6);
+}
+
+fn finish(a: Box[Counted], b: Option[Counted]) {
+}
+
+/// Counts how many of them have been destroyed.
+struct Counted {
+    id: u32,
+    count: Ptr[Cell[u32]],
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) effects [] {
+        unsafe("the counter outlives everything that counts in it") {
+            let c: &Cell[u32] = self.count.as_ref();
+            c.set(c.get().wrapping_add(1));
+        }
+    }
+}
+
+/// An array that repeats a value takes it once, or not at all.
+@test
+fn repeated() {
+    let log: Log = Log.new();
+    {
+        let none: [Noisy; 0] = [Noisy(digit: 1, log: &log); 0];
+        assert(none.len() == 0 and log.take() == 1);
+        let one: [Noisy; 1] = [Noisy(digit: 2, log: &log); 1];
+        assert(one.len() == 1 and log.take() == 0);
+    }
+    assert(log.take() == 2);
+}

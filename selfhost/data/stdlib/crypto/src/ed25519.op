@@ -1,0 +1,291 @@
+//! Ed25519 (RFC 8032): signatures, which only the owner of a secret key can make, and which everybody can check.
+//!
+//!     // The seed is 32 random bytes, from `std.random.fill`.
+//!     let key: SigningKey = SigningKey.new(&seed);
+//!     let signature: [u8; 64] = key.sign(message);
+//!     assert(verify(&key.public, message, &signature));
+
+use crypto.digest.equal;
+use crypto.field25519.Field;
+use crypto.sha2.Sha512;
+
+const D: Field = Field(
+    parts: [929955233495203, 466365720129213, 1662059464998953, 2033849074728123, 1442794654840575],
+);
+
+const D2: Field = Field(
+    parts: [1859910466990425, 932731440258426, 1072319116312658, 1815898335770999, 633789495995903],
+);
+
+/// A root of -1.
+const ROOT: Field = Field(
+    parts: [1718705420411056, 234908883556509, 2233514472574048, 2117202627021982, 765476049583133],
+);
+
+/// A point of the curve -x^2 + y^2 = 1 + d x^2 y^2, as x = X/Z, y = Y/Z and xy = T/Z.
+@derive(Copy, Clone)
+struct Point {
+    x: Field,
+    y: Field,
+    z: Field,
+    t: Field,
+}
+
+const NOTHING: Point = Point(x: Field.ZERO, y: Field.ONE, z: Field.ONE, t: Field.ZERO);
+
+const BASE: Point = Point(
+    x: Field(
+        parts: [
+            1738742601995546,
+            1146398526822698,
+            2070867633025821,
+            562264141797630,
+            587772402128613,
+        ],
+    ),
+    y: Field(
+        parts: [
+            1801439850948184,
+            1351079888211148,
+            450359962737049,
+            900719925474099,
+            1801439850948198,
+        ],
+    ),
+    z: Field.ONE,
+    t: Field(
+        parts: [
+            1841354044333475,
+            16398895984059,
+            755974180946558,
+            900171276175154,
+            1821297809914039,
+        ],
+    ),
+);
+
+impl Point {
+    fn plus(self, b: Point) -> Point {
+        let a1: Field = self.y.minus(self.x).times(b.y.minus(b.x));
+        let b1: Field = self.y.plus(self.x).times(b.y.plus(b.x));
+        let c: Field = self.t.times(D2).times(b.t);
+        let d: Field = self.z.times(b.z);
+        let d1: Field = d.plus(d);
+        return Point.made(b1.minus(a1), d1.minus(c), d1.plus(c), b1.plus(a1));
+    }
+
+    fn doubled(self) -> Point {
+        let (a, b, z) = (self.x.squared(), self.y.squared(), self.z.squared());
+        let h: Field = a.plus(b);
+        let e: Field = h.minus(self.x.plus(self.y).squared());
+        let g: Field = a.minus(b);
+        let f: Field = z.plus(z).plus(g);
+        return Point.made(e, f, g, h);
+    }
+
+    fn made(e: Field, f: Field, g: Field, h: Field) -> Point {
+        return Point(x: e.times(f), y: g.times(h), z: f.times(g), t: e.times(h));
+    }
+
+    /// The point so many times, in a time that does not depend on how many.
+    fn times(self, k: &[u8; 32]) -> Point {
+        // The point 0 to 15 times
+        var table: [Point; 16] = [NOTHING; 16];
+        for i in 1..16_usize {
+            table[i] = table[i - 1].plus(self);
+        }
+        var out: Point = NOTHING;
+        for i in (0_usize..64).rev() {
+            for _ in 0..4 {
+                out = out.doubled();
+            }
+            let digit: u64 = u64.from((k[i / 2] >> u8.truncate(i % 2 * 4)) & 15);
+            // All of them are looked at, so that the memory does not show which one is taken.
+            var chosen: Point = NOTHING;
+            for n in 0..16_usize {
+                let yes: u64 = (u64.from(n) ^ digit).wrapping_sub(1) >> 63;
+                chosen = Point(
+                    x: chosen.x.or_other(table[n].x, yes),
+                    y: chosen.y.or_other(table[n].y, yes),
+                    z: chosen.z.or_other(table[n].z, yes),
+                    t: chosen.t.or_other(table[n].t, yes),
+                );
+            }
+            out = out.plus(chosen);
+        }
+        return out;
+    }
+
+    fn to_bytes(self) -> [u8; 32] {
+        let z: Field = self.z.inverse();
+        let x: Field = self.x.times(z);
+        var out: [u8; 32] = self.y.times(z).to_bytes();
+        out[31] |= u8.truncate(x.is_odd()) << 7;
+        return out;
+    }
+
+    /// The point for 32 bytes, if they are one. Only what is public comes here, so it may take different times.
+    fn from_bytes(bytes: &[u8; 32]) -> Option[Point] {
+        let y: Field = Field.from_bytes(bytes.span());
+        // Every point has one form only.
+        var own: [u8; 32] = y.to_bytes();
+        own[31] |= bytes[31] & 128;
+        if own != *bytes {
+            return Option.none;
+        }
+        let square: Field = y.squared();
+        let (u, v) = (square.minus(Field.ONE), square.times(D).plus(Field.ONE));
+        let v3: Field = v.squared().times(v);
+        var x: Field = u.times(v3).times(u.times(v3).times(v3).times(v).root_power());
+        let check: Field = v.times(x.squared());
+        if not check.is(u) {
+            if not check.is(u.negated()) {
+                return Option.none;
+            }
+            x = x.times(ROOT);
+        }
+        let odd: u64 = u64.from(bytes[31] >> 7);
+        if x.is(Field.ZERO) and odd == 1 {
+            return Option.none;
+        }
+        if x.is_odd() != odd {
+            x = x.negated();
+        }
+        return Option.some(Point(x: x, y: y, z: Field.ONE, t: x.times(y)));
+    }
+}
+
+/// The number of points in the group that the signatures use: 2^252 and a bit.
+const ORDER: [u64; 4] = [0x5812631a5cf5d3ed, 0x14def9dea2f79cd6, 0x0, 0x1000000000000000];
+
+/// A number of up to 512 bits modulo `ORDER`, by adding its bits one after the other. That is slow and has no branch.
+fn modulo(bytes: Span[u8]) -> [u64; 4] {
+    var r: [u64; 4] = [0; 4];
+    for i in (0..bytes.len() * 8).rev() {
+        let bit: u64 = u64.from((bytes[i / 8] >> u8.truncate(i % 8)) & 1);
+        r = [
+            (r[0] << 1) | bit,
+            (r[1] << 1) | (r[0] >> 63),
+            (r[2] << 1) | (r[1] >> 63),
+            (r[3] << 1) | (r[2] >> 63),
+        ];
+        r = lessened(r);
+    }
+    return r;
+}
+
+/// Takes `ORDER` away if the number is not below it.
+fn lessened(r: [u64; 4]) -> [u64; 4] {
+    var less: [u64; 4] = [0; 4];
+    var borrow: u64 = 0;
+    for i in 0..4_usize {
+        let (a, b) = r[i].overflowing_sub(ORDER[i]);
+        let (c, d) = a.overflowing_sub(borrow);
+        less[i] = c;
+        borrow = u64.from(b) | u64.from(d);
+    }
+    let keep: u64 = borrow.wrapping_neg();
+    for i in 0..4_usize {
+        less[i] = (r[i] & keep) | (less[i] & ~keep);
+    }
+    return less;
+}
+
+/// a * b + c modulo `ORDER`.
+fn combined(a: [u64; 4], b: [u64; 4], c: [u64; 4]) -> [u64; 4] {
+    var p: [u64; 8] = [0; 8];
+    for i in 0..4_usize {
+        p[i] = c[i];
+    }
+    for i in 0..4_usize {
+        var carry: u64 = 0;
+        for k in 0..4_usize {
+            let x: u128 = u128.from(a[i]).wrapping_mul(u128.from(b[k])).wrapping_add(
+                u128.from(p[i + k]),
+            ).wrapping_add(u128.from(carry));
+            p[i + k] = u64.truncate(x);
+            carry = u64.truncate(x >> 64);
+        }
+        p[i + 4] = carry;
+    }
+    var bytes: [u8; 64] = [0; 64];
+    for i in 0..64_usize {
+        bytes[i] = u8.truncate(p[i / 8] >> u64.from(i % 8 * 8));
+    }
+    return modulo(bytes.span());
+}
+
+fn scalar_bytes(x: [u64; 4]) -> [u8; 32] {
+    var out: [u8; 32] = [0; 32];
+    for i in 0..32_usize {
+        out[i] = u8.truncate(x[i / 8] >> u64.from(i % 8 * 8));
+    }
+    return out;
+}
+
+/// What signatures are made with.
+@derive(Clone)
+pub struct SigningKey {
+    /// Everybody may know this.
+    pub public: [u8; 32],
+    scalar: [u8; 32],
+    prefix: [u8; 32],
+}
+
+impl SigningKey {
+    /// The key for a seed of 32 random bytes. Whoever has the seed can sign.
+    pub fn new(seed: &[u8; 32]) -> SigningKey {
+        let h: [u8; 64] = crypto.sha2.sha512(seed.span());
+        var scalar: [u8; 32] = [0; 32];
+        var prefix: [u8; 32] = [0; 32];
+        for i in 0..32_usize {
+            scalar[i] = h[i];
+            prefix[i] = h[32 + i];
+        }
+        scalar[0] &= 248;
+        scalar[31] = (scalar[31] & 127) | 64;
+        return SigningKey(public: BASE.times(&scalar).to_bytes(), scalar: scalar, prefix: prefix);
+    }
+
+    pub fn sign(&self, message: Span[u8]) -> [u8; 64] {
+        var h: Sha512 = Sha512.new();
+        h.update(self.prefix.span());
+        h.update(message);
+        let r: [u64; 4] = modulo(h.finish().span());
+        let point: [u8; 32] = BASE.times(&scalar_bytes(r)).to_bytes();
+        let k: [u64; 4] = challenge(&point, &self.public, message);
+        let s: [u8; 32] = scalar_bytes(combined(k, modulo(self.scalar.span()), r));
+        var out: [u8; 64] = [0; 64];
+        for i in 0..32_usize {
+            out[i] = point[i];
+            out[32 + i] = s[i];
+        }
+        return out;
+    }
+}
+
+fn challenge(point: &[u8; 32], public: &[u8; 32], message: Span[u8]) -> [u64; 4] {
+    var h: Sha512 = Sha512.new();
+    h.update(point.span());
+    h.update(public.span());
+    h.update(message);
+    return modulo(h.finish().span());
+}
+
+/// Whether a signature belongs to a message and a public key.
+pub fn verify(public: &[u8; 32], message: Span[u8], signature: &[u8; 64]) -> bool {
+    let key: Point = Point.from_bytes(public) orelse return false;
+    var point: [u8; 32] = [0; 32];
+    var s: [u8; 32] = [0; 32];
+    for i in 0..32_usize {
+        point[i] = signature[i];
+        s[i] = signature[32 + i];
+    }
+    // Only the smallest form of the number counts, so that nobody can make a second signature of one.
+    if scalar_bytes(modulo(s.span())) != s {
+        return false;
+    }
+    let k: [u8; 32] = scalar_bytes(challenge(&point, public, message));
+    let minus: Point = Point(x: key.x.negated(), y: key.y, z: key.z, t: key.t.negated());
+    return equal(BASE.times(&s).plus(minus.times(&k)).to_bytes().span(), point.span());
+}

@@ -1,0 +1,23 @@
+[package]
+name = "opoka-protocol"
+description = "The AI Interaction Protocol: a workspace of modules that agents check, query and edit by address"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opoka-diag.workspace = true
+opoka-interp.workspace = true
+opoka-library.workspace = true
+opoka-lint.workspace = true
+opoka-query.workspace = true
+opoka-syntax.workspace = true
+opoka-target.workspace = true
+opoka-tree.workspace = true
+opoka-types.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

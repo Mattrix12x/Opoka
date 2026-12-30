@@ -1,0 +1,137 @@
+//! Functions for processors that have more than others, and how a program asks before it calls them.
+
+use core.arch.has_feature;
+
+/// The products of two lists, added up. This one runs everywhere.
+fn dot(a: Span[u32], b: Span[u32]) -> u32 {
+    var total: u32 = 0;
+    for i in 0..a.len() {
+        total = total.wrapping_add(a[i].wrapping_mul(b[i]));
+    }
+    return total;
+}
+
+/// The same with twice as many numbers at once.
+@cfg(arch("x86_64"))
+@target_feature("avx2")
+fn dot_wide(a: Span[u32], b: Span[u32]) -> u32 {
+    var total: u32 = 0;
+    for i in 0..a.len() {
+        total = total.wrapping_add(a[i].wrapping_mul(b[i]));
+    }
+    return total;
+}
+
+@cfg(arch("aarch64"))
+@target_feature("dotprod")
+fn dot_wide(a: Span[u32], b: Span[u32]) -> u32 {
+    var total: u32 = 0;
+    for i in 0..a.len() {
+        total = total.wrapping_add(a[i].wrapping_mul(b[i]));
+    }
+    return total;
+}
+
+/// Takes the better one.
+fn dot_best(a: Span[u32], b: Span[u32]) -> u32 {
+    if has_feature("avx2") or has_feature("dotprod") {
+        unsafe("the processor has just said so") {
+            return dot_wide(a, b);
+        }
+    }
+    return dot(a, b);
+}
+
+@test
+fn both_ways_calculate_the_same() {
+    var a: [u32; 100] = [0; 100];
+    var b: [u32; 100] = [0; 100];
+    var x: u32 = 1;
+    for i in 0..100_usize {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345);
+        a[i] = x;
+        b[i] = x.rotate_left(7);
+    }
+    for n in 0..100_usize {
+        assert(dot(a.span()[0..n], b.span()[0..n]) == dot_best(a.span()[0..n], b.span()[0..n]));
+    }
+}
+
+/// The remainder of a cyclic check with the processor's own instruction for 8 bytes.
+@cfg(arch("x86_64"))
+@target_feature("sse4.2")
+fn crc32c(start: u32, value: u64) effects [] -> u32 {
+    var crc: u64 = u64.from(start);
+    unsafe("only a register changes") {
+        asm("crc32 {0:r}, {1:r}", inout(reg) crc, in(reg) value, options(pure, nomem, nostack));
+    }
+    return u32.truncate(crc);
+}
+
+@cfg(arch("aarch64"))
+@target_feature("crc")
+fn crc32c(start: u32, value: u64) effects [] -> u32 {
+    var crc: u32 = start;
+    unsafe("only a register changes") {
+        asm(
+            "crc32cx {0:w}, {0:w}, {1}",
+            inout(reg) crc,
+            in(reg) value,
+            options(pure, nomem, nostack),
+        );
+    }
+    return crc;
+}
+
+/// The same bit by bit.
+fn crc32c_slow(start: u32, value: u64) effects [] -> u32 {
+    var crc: u32 = start;
+    var rest: u64 = value;
+    for _ in 0..64_u32 {
+        let odd: bool = ((crc ^ u32.truncate(rest)) & 1) == 1;
+        crc = (crc >> 1) ^ (odd ? 0x82f6_3b78_u32 : 0);
+        rest = rest >> 1;
+    }
+    return crc;
+}
+
+@test
+fn an_instruction_that_not_all_have() {
+    if not (has_feature("sse4.2") or has_feature("crc")) {
+        return;
+    }
+    var crc: u32 = 0xffff_ffff;
+    var slow: u32 = crc;
+    for i in 0..20_u64 {
+        let value: u64 = i.wrapping_mul(6364136223846793005);
+        unsafe("the processor has just said so") {
+            crc = crc32c(crc, value);
+        }
+        slow = crc32c_slow(slow, value);
+        assert(crc == slow);
+    }
+}
+
+/// A closure in a function with a feature has it too.
+@cfg(arch("x86_64"))
+@target_feature("popcnt")
+fn count(list: Span[u64]) effects [] -> u32 {
+    var total: u32 = 0;
+    let add: fn(u64) effects [] -> u32 = fn (x: u64) effects [] -> u32 {
+        return x.count_ones();
+    };
+    for x in list {
+        total = total.wrapping_add(add(*x));
+    }
+    return total;
+}
+
+@cfg(arch("x86_64"))
+@test
+fn closures_have_what_is_around_them() {
+    if has_feature("popcnt") {
+        unsafe("the processor has just said so") {
+            assert(count([1, 3, 7, 0xffff].span()) == 22);
+        }
+    }
+}

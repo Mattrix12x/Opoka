@@ -1,0 +1,54 @@
+//! Counts words in a table of GLib, and reads a file that is not there. It is run with `-l glib-2.0`.
+
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use glib;
+use glib.GError;
+use glib.GHashTable;
+use std.io;
+
+extern "c" fn show(
+    key: glib.Gpointer,
+    value: glib.Gpointer,
+    sum: glib.Gpointer,
+) effects [alloc, block, io, trap] {
+    unsafe("the keys are strings, the values are numbers, and `sum` is that of `main`") {
+        let word: str = CStr.from_ptr(key.cast[u8]().as_ptr()).to_str() orelse "?";
+        *sum.cast[usize]().to_mut() += word.len() * value.addr();
+    }
+}
+
+fn main() effects [alloc, block, io, trap] {
+    var sum: usize = 0;
+    unsafe("the table owns its keys, and is destroyed once") {
+        let table: PtrMut[GHashTable] = glib.g_hash_table_new_full(
+            Option.some(glib.g_str_hash),
+            Option.some(glib.g_str_equal),
+            Option.some(glib.g_free),
+            Option.none,
+        );
+        for w in [c"one", c"two", c"one", c"three"].span() {
+            let old: glib.Gpointer = glib.g_hash_table_lookup(table, w.ptr().cast[c.Void]());
+            let _ = glib.g_hash_table_insert(
+                table,
+                glib.g_strdup(w.ptr()).cast[c.Void](),
+                PtrMut.from_address(old.addr() + 1),
+            );
+        }
+        glib.g_hash_table_foreach(table, Option.some(show), PtrMut.from(&mut sum).cast[c.Void]());
+        io.println(f"{glib.g_hash_table_size(table)} words, {sum} letters");
+        glib.g_hash_table_destroy(table);
+        var content: PtrMut[u8] = PtrMut.null();
+        var error: PtrMut[GError] = PtrMut.null();
+        let done: glib.Gboolean = glib.g_file_get_contents(
+            c"/no/such/file".ptr(),
+            PtrMut.from(&mut content),
+            PtrMut.null(),
+            PtrMut.from(&mut error),
+        );
+        io.println(f"{done} {CStr.from_ptr(error.to_ref().message.as_ptr()).to_str() orelse "?"}");
+        glib.g_error_free(error);
+    }
+}

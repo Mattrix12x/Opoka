@@ -1,0 +1,19 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    let shelf: [Book; 4] = [
+        Book(title: alloc.string.String.from("a"), cents: 900),
+        Book(title: alloc.string.String.from("b"), cents: 450),
+        Book(title: alloc.string.String.from("c"), cents: 450),
+        Book(title: alloc.string.String.from("d"), cents: 1200),
+    ];
+    match cheapest(shelf.span()) {
+        Option.some(b) => {
+            assert(b.title.as_str() == "b" and b.price() == 450);
+        }
+        Option.none => {
+            assert(false);
+        }
+    }
+    let none: [Book; 0] = [];
+    assert(cheapest(none.span()).is_none());
+}

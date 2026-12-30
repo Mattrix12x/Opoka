@@ -1,0 +1,53 @@
+use alloc.vec.Vec;
+
+struct Heap[T] {
+    items: Vec[T],
+}
+
+impl[T: Ord] Heap[T] {
+    fn new() effects [] -> Heap[T] {
+        return Heap(items: Vec.new());
+    }
+
+    fn len(&self) -> usize {
+        return self.items.len();
+    }
+
+    fn peek(&self) -> Option[&T] in self {
+        return self.items.first();
+    }
+
+    fn push(&mut self, value: T) effects [alloc, trap] {
+        self.items.push(value);
+        var i: usize = self.items.len() - 1;
+        while i > 0 {
+            let parent: usize = (i - 1) / 2;
+            if self.items[parent] <= self.items[i] {
+                return;
+            }
+            self.items.span_mut().swap(parent, i);
+            i = parent;
+        }
+    }
+
+    fn pop(&mut self) -> Option[T] {
+        if self.items.is_empty() {
+            return Option.none;
+        }
+        let smallest: T = self.items.swap_remove(0);
+        var i: usize = 0;
+        loop {
+            var least: usize = i;
+            for child in 2 * i + 1..2 * i + 3 {
+                if child < self.items.len() and self.items[child] < self.items[least] {
+                    least = child;
+                }
+            }
+            if least == i {
+                return Option.some(smallest);
+            }
+            self.items.span_mut().swap(i, least);
+            i = least;
+        }
+    }
+}

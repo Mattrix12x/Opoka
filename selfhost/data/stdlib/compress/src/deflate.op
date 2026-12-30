@@ -1,0 +1,970 @@
+//! DEFLATE (RFC 1951), which gzip, zlib, zip and PNG have inside.
+
+/// Why data cannot be decompressed.
+@derive(Copy, Clone, PartialEq, Eq)
+pub enum Error {
+    /// The data ends too early.
+    incomplete,
+    /// This is not the format, or it has been damaged.
+    damaged,
+    /// The sum at the end is that of other data.
+    wrong_sum,
+    /// The result would be larger than the caller allows.
+    too_large,
+}
+
+impl Format for Error {
+    fn format(&self, out: &mut core.fmt.Formatter) {
+        let text: str = match self {
+            Error.incomplete => "the compressed data ends too early",
+            Error.damaged => "the compressed data is damaged",
+            Error.wrong_sum => "the sum of the data is wrong",
+            Error.too_large => "the decompressed data is too large",
+        };
+        out.write_str(text);
+    }
+}
+
+/// How the lengths 257 to 285 begin, and how many more bits they have.
+static LENGTHS: [u16; 29] = [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    13,
+    15,
+    17,
+    19,
+    23,
+    27,
+    31,
+    35,
+    43,
+    51,
+    59,
+    67,
+    83,
+    99,
+    115,
+    131,
+    163,
+    195,
+    227,
+    258,
+];
+
+static LENGTH_BITS: [u8; 29] = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    0,
+];
+
+static DISTANCES: [u16; 30] = [
+    1,
+    2,
+    3,
+    4,
+    5,
+    7,
+    9,
+    13,
+    17,
+    25,
+    33,
+    49,
+    65,
+    97,
+    129,
+    193,
+    257,
+    385,
+    513,
+    769,
+    1025,
+    1537,
+    2049,
+    3073,
+    4097,
+    6145,
+    8193,
+    12289,
+    16385,
+    24577,
+];
+
+static DISTANCE_BITS: [u8; 30] = [
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    2,
+    2,
+    3,
+    3,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    7,
+    7,
+    8,
+    8,
+    9,
+    9,
+    10,
+    10,
+    11,
+    11,
+    12,
+    12,
+    13,
+    13,
+];
+
+/// The order in which the lengths of the codes for lengths come.
+static ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+/// The most bits of a code.
+const LONGEST: usize = 15;
+
+/// How many bits are looked up at once. Longer codes need a second step.
+const QUICK: u64 = 10;
+
+/// Reads bits, the lowest of each byte first.
+ref struct Bits {
+    data: Span[u8],
+    at: usize,
+    /// The bits that have been read and not used, of which there are `count`.
+    held: u64,
+    count: u64,
+}
+
+impl Bits {
+    /// Makes sure that there are 48 bits, or all that there are.
+    @inline(always)
+    fn refill(&mut self) {
+        while self.count <= 48 and self.at < self.data.len() {
+            self.held |= u64.from(self.data[self.at]).wrapping_shl(self.count);
+            self.at += 1;
+            self.count += 8;
+        }
+    }
+
+    /// Takes `n` bits, at most 32.
+    fn take(&mut self, n: u64) fails Error -> u64 {
+        if self.count < n {
+            self.refill();
+            if self.count < n {
+                fail Error.incomplete;
+            }
+        }
+        let x: u64 = self.held & (1_u64.wrapping_shl(n) - 1);
+        self.held = self.held.wrapping_shr(n);
+        self.count -= n;
+        return x;
+    }
+}
+
+/// Codes of a Huffman tree. The shorter a code is, the smaller it is as a number.
+struct Codes {
+    /// For the next `QUICK` bits: the symbol times 16 and the length of its code, or 0 if the code is longer.
+    quick: [u16; 1024],
+    /// How many codes there are of each length.
+    counts: [u16; 16],
+    /// The symbols by the length of their code, and then by their number.
+    symbols: [u16; 288],
+}
+
+impl Codes {
+    fn new() effects [] -> Codes {
+        return Codes(quick: [0; 1024], counts: [0; 16], symbols: [0; 288]);
+    }
+
+    /// Makes the codes from their lengths. A length of 0 means that there is no code.
+    fn set(&mut self, lengths: Span[u8]) fails Error {
+        self.counts = [0; 16];
+        self.quick = [0; 1024];
+        for l in lengths {
+            self.counts[usize.from(*l)] += 1;
+        }
+        self.counts[0] = 0;
+        // The first code and the first place of each length
+        var next: [u32; 16] = [0; 16];
+        var place: [u16; 16] = [0; 16];
+        var code: u32 = 0;
+        var used: u16 = 0;
+        for n in 1..=LONGEST {
+            code = (code + u32.from(self.counts[n - 1])) << 1;
+            next[n] = code;
+            place[n] = used;
+            used += self.counts[n];
+            if code + u32.from(self.counts[n]) > (1_u32 << u32.truncate(n)) {
+                fail Error.damaged;
+            }
+        }
+        // Some bits would mean nothing. Only a single code of one bit may leave the other one out.
+        let is_full: bool = code + u32.from(self.counts[LONGEST]) == (1_u32 << u32.truncate(
+            LONGEST,
+        ));
+        if not is_full and used > 0 and (used != 1 or self.counts[1] != 1) {
+            fail Error.damaged;
+        }
+        for s in 0..lengths.len() {
+            let n: usize = usize.from(lengths[s]);
+            if n == 0 {
+                continue;
+            }
+            self.symbols[usize.from(place[n])] = u16.truncate(s);
+            place[n] += 1;
+            let c: u32 = next[n];
+            next[n] += 1;
+            if u64.from(n) <= QUICK {
+                // The bits come with the highest first, so they are turned round. All ways to go on have the same entry.
+                var i: usize = usize.from(reversed(c, u32.truncate(n)));
+                let entry: u16 = (u16.truncate(s) << 4) | u16.truncate(n);
+                while i < 1024 {
+                    self.quick[i] = entry;
+                    i += 1 << n;
+                }
+            }
+        }
+    }
+
+    /// Takes the bits of one code, and gives its symbol.
+    @inline(always)
+    fn read(&self, bits: &mut Bits) fails Error -> usize {
+        if bits.count < 15 {
+            bits.refill();
+        }
+        let entry: u16 = self.quick[usize.truncate(bits.held & 1023)];
+        let n: u64 = u64.from(entry & 15);
+        if n == 0 or n > bits.count {
+            return try self.read_slowly(bits);
+        }
+        bits.held = bits.held >> n;
+        bits.count -= n;
+        return usize.from(entry >> 4);
+    }
+
+    @inline(never)
+    fn read_slowly(&self, bits: &mut Bits) fails Error -> usize {
+        var code: u32 = 0;
+        var first: u32 = 0;
+        var place: u32 = 0;
+        for n in 1..=LONGEST {
+            code |= u32.truncate(try bits.take(1));
+            let count: u32 = u32.from(self.counts[n]);
+            if code - first < count {
+                return usize.from(self.symbols[usize.from(place + code - first)]);
+            }
+            place += count;
+            first = (first + count) << 1;
+            code = code << 1;
+        }
+        fail Error.damaged;
+    }
+}
+
+/// The lowest `n` bits in the opposite order.
+fn reversed(x: u32, n: u32) effects [] -> u32 {
+    var out: u32 = 0;
+    var rest: u32 = x;
+    for _ in 0..n {
+        out = (out << 1) | (rest & 1);
+        rest = rest >> 1;
+    }
+    return out;
+}
+
+/// The lengths of the codes that need no table.
+fn fixed_lengths() -> [u8; 288] {
+    var l: [u8; 288] = [8; 288];
+    for i in 144..256_usize {
+        l[i] = 9;
+    }
+    for i in 256..280_usize {
+        l[i] = 7;
+    }
+    return l;
+}
+
+/// Decompresses data into a new list.
+pub fn decompress(data: Span[u8]) fails Error effects [alloc, trap] -> Vec[u8] {
+    let (out, _) = try decompress_at_most(data, usize.MAX);
+    return out;
+}
+
+/// The same, and fails if the result has more than `most` bytes: a few bytes can become very many. Also gives how many
+/// bytes of `data` belong to the compressed data.
+pub fn decompress_at_most(
+    data: Span[u8],
+    most: usize,
+) fails Error effects [alloc, trap] -> (Vec[u8], usize) {
+    var bits: Bits = Bits(data: data, at: 0, held: 0, count: 0);
+    var out: Vec[u8] = Vec.new();
+    var literals: Codes = Codes.new();
+    var distances: Codes = Codes.new();
+    loop {
+        let is_last: bool = try bits.take(1) == 1;
+        match try bits.take(2) {
+            0 => {
+                // Bytes as they are, after the rest of the bits of the last byte
+                let partial: u64 = bits.count % 8;
+                let _ = try bits.take(partial);
+                let count: usize = usize.truncate(try bits.take(16));
+                if try bits.take(16) != u64.from(~u16.truncate(count)) {
+                    fail Error.damaged;
+                }
+                bits.at -= usize.truncate(bits.count / 8);
+                bits.held = 0;
+                bits.count = 0;
+                if data.len() - bits.at < count {
+                    fail Error.incomplete;
+                }
+                if count > most - out.len() {
+                    fail Error.too_large;
+                }
+                out.extend_from_span(data[bits.at..bits.at + count]);
+                bits.at += count;
+            }
+            1 => {
+                try literals.set(fixed_lengths().span());
+                // The last two mean nothing, and `block` refuses them.
+                try distances.set([5_u8; 32].span());
+                try block(&mut bits, &literals, &distances, &mut out, most);
+            }
+            2 => {
+                try tables(&mut bits, &mut literals, &mut distances);
+                try block(&mut bits, &literals, &distances, &mut out, most);
+            }
+            _ => {
+                fail Error.damaged;
+            }
+        }
+        if is_last {
+            return (out, bits.at - usize.truncate(bits.count / 8));
+        }
+    }
+}
+
+/// Reads the codes of a block.
+fn tables(bits: &mut Bits, literals: &mut Codes, distances: &mut Codes) fails Error {
+    let n_literals: usize = usize.truncate(try bits.take(5)) + 257;
+    let n_distances: usize = usize.truncate(try bits.take(5)) + 1;
+    let n_lengths: usize = usize.truncate(try bits.take(4)) + 4;
+    if n_literals > 286 or n_distances > 30 {
+        fail Error.damaged;
+    }
+    var l: [u8; 19] = [0; 19];
+    for i in 0..n_lengths {
+        l[usize.from(ORDER[i])] = u8.truncate(try bits.take(3));
+    }
+    try literals.set(l.span());
+    if literals.counts[1] == 1 and literals.counts[2] == 0 {
+        // Here, even a single code may not leave the other one out.
+        var used: u16 = 0;
+        for n in literals.counts {
+            used += n;
+        }
+        if used == 1 {
+            fail Error.damaged;
+        }
+    }
+    var all: [u8; 320] = [0; 320];
+    let count: usize = n_literals + n_distances;
+    var i: usize = 0;
+    while i < count {
+        let s: usize = try literals.read(bits);
+        if s < 16 {
+            all[i] = u8.truncate(s);
+            i += 1;
+            continue;
+        }
+        var value: u8 = 0;
+        var times: usize = 0;
+        if s == 16 {
+            if i == 0 {
+                fail Error.damaged;
+            }
+            value = all[i - 1];
+            times = usize.truncate(try bits.take(2)) + 3;
+        } else if s == 17 {
+            times = usize.truncate(try bits.take(3)) + 3;
+        } else {
+            times = usize.truncate(try bits.take(7)) + 11;
+        }
+        if times > count - i {
+            fail Error.damaged;
+        }
+        for _ in 0..times {
+            all[i] = value;
+            i += 1;
+        }
+    }
+    if all[256] == 0 {
+        fail Error.damaged;
+    }
+    try literals.set(all[0..n_literals]);
+    try distances.set(all[n_literals..count]);
+}
+
+/// Reads literals and copies up to the end of a block.
+fn block(
+    bits: &mut Bits,
+    literals: &Codes,
+    distances: &Codes,
+    out: &mut Vec[u8],
+    most: usize,
+) fails Error effects [alloc, trap] {
+    loop {
+        let s: usize = try literals.read(bits);
+        if s < 256 {
+            if out.len() >= most {
+                fail Error.too_large;
+            }
+            out.push(u8.truncate(s));
+            continue;
+        }
+        if s == 256 {
+            return;
+        }
+        if s > 285 {
+            fail Error.damaged;
+        }
+        let length: usize = usize.from(LENGTHS[s - 257]) + usize.truncate(
+            try bits.take(u64.from(LENGTH_BITS[s - 257])),
+        );
+        let d: usize = try distances.read(bits);
+        if d > 29 {
+            fail Error.damaged;
+        }
+        let distance: usize = usize.from(DISTANCES[d]) + usize.truncate(
+            try bits.take(u64.from(DISTANCE_BITS[d])),
+        );
+        if distance > out.len() {
+            fail Error.damaged;
+        }
+        if length > most - out.len() {
+            fail Error.too_large;
+        }
+        out.repeat_from(distance, length);
+    }
+}
+
+/// Writes bits, the lowest of each byte first.
+struct Output {
+    bytes: Vec[u8],
+    held: u64,
+    count: u64,
+}
+
+impl Output {
+    /// Writes the lowest `n` bits of a number, at most 32.
+    fn put(&mut self, x: u64, n: u64) effects [alloc, trap] {
+        self.held |= x.wrapping_shl(self.count);
+        self.count += n;
+        while self.count >= 8 {
+            self.bytes.push(u8.truncate(self.held));
+            self.held = self.held >> 8;
+            self.count -= 8;
+        }
+    }
+
+    /// Goes to the beginning of the next byte.
+    fn align(&mut self) effects [alloc, trap] {
+        if self.count > 0 {
+            self.put(0, 8 - self.count);
+        }
+    }
+}
+
+/// How hard to look for text that has come before.
+struct Effort {
+    /// How many places with the same beginning are tried.
+    tries: usize,
+    /// A match of this length is good enough.
+    enough: usize,
+    /// Whether to look at the next place too before a match is taken.
+    lazy: bool,
+}
+
+const WINDOW: usize = 32768;
+
+/// How many literals and copies a block has at most.
+const BLOCK: usize = 32768;
+
+/// Stands for a copy in the list of what a block has: with its length times 65536 and its distance less one.
+const COPY: u32 = 0x8000_0000;
+
+/// Compresses data. The level is from 0 (not at all) over 1 (fast) and 6 (what most tools take) to 9 (small).
+pub fn compress(data: Span[u8], level: u32) effects [alloc, trap] -> Vec[u8] {
+    var out: Output = Output(bytes: Vec.new(), held: 0, count: 0);
+    if level == 0 {
+        stored(data, true, &mut out);
+        return out.bytes;
+    }
+    let effort: Effort = match level {
+        1 => Effort(tries: 4, enough: 16, lazy: false),
+        2 | 3 => Effort(tries: 12, enough: 32, lazy: false),
+        4 | 5 => Effort(tries: 24, enough: 48, lazy: true),
+        6 | 7 => Effort(tries: 128, enough: 128, lazy: true),
+        _ => Effort(tries: 2048, enough: 258, lazy: true),
+    };
+    // For each hash of three bytes, the last place with it, and for each place, the one before it with the same hash. The
+    // places are counted from 1.
+    var last: Vec[usize] = Vec.filled(WINDOW, 0);
+    var before: Vec[usize] = Vec.filled(WINDOW, 0);
+    var parts: Vec[u32] = Vec.with_capacity(BLOCK + 2);
+    var start: usize = 0;
+    var i: usize = 0;
+    var waiting: (usize, usize) = (0, 0);
+    while i < data.len() {
+        let found: (usize, usize) = longest(data, i, &last, &before, &effort);
+        note(data, i, &mut last, &mut before);
+        if waiting.0 > 0 {
+            if waiting.0 >= found.0 {
+                // The match at the place before this one is at least as good.
+                parts.push(COPY | (u32.truncate(waiting.0) << 16) | u32.truncate(waiting.1 - 1));
+                for k in i + 1..i - 1 + waiting.0 {
+                    note(data, k, &mut last, &mut before);
+                }
+                i = i - 1 + waiting.0;
+                waiting = (0, 0);
+            } else {
+                parts.push(u32.from(data[i - 1]));
+                waiting = found;
+                i += 1;
+            }
+        } else if found.0 == 0 {
+            parts.push(u32.from(data[i]));
+            i += 1;
+        } else if effort.lazy and found.0 < effort.enough {
+            waiting = found;
+            i += 1;
+        } else {
+            parts.push(COPY | (u32.truncate(found.0) << 16) | u32.truncate(found.1 - 1));
+            for k in i + 1..i + found.0 {
+                note(data, k, &mut last, &mut before);
+            }
+            i += found.0;
+        }
+        if parts.len() >= BLOCK and waiting.0 == 0 {
+            write_block(parts.span(), data[start..i], false, &mut out);
+            parts.clear();
+            start = i;
+        }
+    }
+    if waiting.0 > 0 {
+        // The match would have begun at the last byte, so it has none.
+        parts.push(u32.from(data[data.len() - 1]));
+    }
+    write_block(parts.span(), data[start..data.len()], true, &mut out);
+    out.align();
+    return out.bytes;
+}
+
+/// A number from 0 to 32767 for the three bytes at a place.
+@inline(always)
+fn hash(data: Span[u8], i: usize) -> usize {
+    let x: u32 = u32.from(data[i]) | (u32.from(data[i + 1]) << 8) | (u32.from(data[i + 2]) << 16);
+    return usize.from(x.wrapping_mul(0x9e37_79b1) >> 17);
+}
+
+/// Remembers a place.
+@inline(always)
+fn note(data: Span[u8], i: usize, last: &mut Vec[usize], before: &mut Vec[usize]) {
+    if i + 2 < data.len() {
+        let h: usize = hash(data, i);
+        before[i % WINDOW] = last[h];
+        last[h] = i + 1;
+    }
+}
+
+/// The longest text from a place on that has come before, as its length and its distance, or two zeros.
+fn longest(
+    data: Span[u8],
+    i: usize,
+    last: &Vec[usize],
+    before: &Vec[usize],
+    effort: &Effort,
+) -> (usize, usize) {
+    if i + 2 >= data.len() {
+        return (0, 0);
+    }
+    let here: Span[u8] = data[i..data.len().min(i + 258)];
+    var best: (usize, usize) = (2, 0);
+    var place: usize = last[hash(data, i)];
+    for _ in 0..effort.tries {
+        if place == 0 or i - (place - 1) > WINDOW {
+            break;
+        }
+        let there: usize = place - 1;
+        // Most places can be left out by the byte that would make the match longer.
+        if data[there + best.0] == here[best.0] {
+            let n: usize = common(data[there..data.len()], here);
+            if n > best.0 {
+                best = (n, i - there);
+                if n >= effort.enough or n == here.len() {
+                    break;
+                }
+            }
+        }
+        place = before[there % WINDOW];
+    }
+    // A short match from far away needs more bits than its bytes.
+    if best.1 == 0 or (best.0 == 3 and best.1 > 4096) {
+        return (0, 0);
+    }
+    return best;
+}
+
+/// How many bytes two views have in common at their beginning.
+@inline(always)
+fn common(a: Span[u8], b: Span[u8]) -> usize {
+    var n: usize = 0;
+    while n < b.len() and a[n] == b[n] {
+        n += 1;
+    }
+    return n;
+}
+
+/// The symbol for a length, how many more bits it has, and what is in them.
+fn length_symbol(length: u32) -> (usize, u64, u64) {
+    if length == 258 {
+        return (285, 0, 0);
+    }
+    let l: u32 = length - 3;
+    if l < 8 {
+        return (usize.from(257 + l), 0, 0);
+    }
+    let n: u32 = 31 - l.leading_zeros();
+    let more: u32 = n - 2;
+    return (
+        usize.from(257 + more * 4 + (l >> more)),
+        u64.from(more),
+        u64.from(l & ((1 << more) - 1)),
+    );
+}
+
+/// The same for a distance less one.
+fn distance_symbol(d: u32) -> (usize, u64, u64) {
+    if d < 4 {
+        return (usize.from(d), 0, 0);
+    }
+    let more: u32 = 30 - d.leading_zeros();
+    return (usize.from(more * 2 + (d >> more)), u64.from(more), u64.from(d & ((1 << more) - 1)));
+}
+
+/// Writes data as it is.
+fn stored(data: Span[u8], is_last: bool, out: &mut Output) effects [alloc, trap] {
+    var rest: Span[u8] = data;
+    loop {
+        let n: usize = rest.len().min(65535);
+        let end: bool = n == rest.len();
+        out.put(end and is_last ? 1 : 0, 3);
+        out.align();
+        out.put(u64.from(n), 16);
+        out.put(u64.from(~u16.truncate(n)), 16);
+        out.bytes.extend_from_span(rest[0..n]);
+        rest = rest[n..rest.len()];
+        if end {
+            return;
+        }
+    }
+}
+
+/// Writes a block in the way that is shortest for it.
+fn write_block(
+    parts: Span[u32],
+    data: Span[u8],
+    is_last: bool,
+    out: &mut Output,
+) effects [alloc, trap] {
+    var literals: [u32; 286] = [0; 286];
+    var distances: [u32; 30] = [0; 30];
+    var further: u64 = 0;
+    for p in parts {
+        if *p < COPY {
+            literals[usize.from(*p)] += 1;
+        } else {
+            let (s, n, _) = length_symbol((*p >> 16) & 0x1ff);
+            let (t, m, _) = distance_symbol(*p & 0xffff);
+            literals[s] += 1;
+            distances[t] += 1;
+            further += n + m;
+        }
+    }
+    literals[256] = 1;
+    let l: [u8; 286] = code_lengths(&literals, 15);
+    let d: [u8; 30] = code_lengths(&distances, 15);
+    let fixed: [u8; 288] = fixed_lengths();
+    let (head, n_literals, n_distances) = head_of(&l, &d);
+    var head_counts: [u32; 19] = [0; 19];
+    for (s, _) in head.iter().copied() {
+        head_counts[usize.from(s)] += 1;
+    }
+    let h: [u8; 19] = code_lengths(&head_counts, 7);
+    var n_head: usize = 19;
+    while n_head > 4 and h[usize.from(ORDER[n_head - 1])] == 0 {
+        n_head -= 1;
+    }
+    var own: u64 = 14 + 3 * u64.from(n_head) + further + bits_for(&literals, l.span()) + bits_for(
+        &distances,
+        d.span(),
+    ) + bits_for(&head_counts, h.span());
+    own += 2 * u64.from(head_counts[16]) + 3 * u64.from(head_counts[17]) + 7 * u64.from(
+        head_counts[18],
+    );
+    let common_codes: u64 = further + bits_for(&literals, fixed[0..286]) + bits_for(
+        &distances,
+        [5_u8; 30].span(),
+    );
+    let last: u64 = is_last ? 1 : 0;
+    if u64.from(data.len()) * 8 + 40 < own.min(common_codes) {
+        stored(data, is_last, out);
+        return;
+    }
+    if common_codes <= own {
+        out.put(last | 2, 3);
+        write_parts(parts, fixed[0..286], [5_u8; 30].span(), out);
+        return;
+    }
+    out.put(last | 4, 3);
+    out.put(u64.from(n_literals - 257), 5);
+    out.put(u64.from(n_distances - 1), 5);
+    out.put(u64.from(n_head - 4), 4);
+    for i in 0..n_head {
+        out.put(u64.from(h[usize.from(ORDER[i])]), 3);
+    }
+    var codes: [u16; 19] = [0; 19];
+    make_codes(h.span(), codes.span_mut());
+    for (s, more) in head.iter().copied() {
+        let i: usize = usize.from(s);
+        out.put(u64.from(codes[i]), u64.from(h[i]));
+        if s >= 16 {
+            out.put(u64.from(more), s == 16 ? 2 : (s == 17 ? 3 : 7));
+        }
+    }
+    write_parts(parts, l.span(), d.span(), out);
+}
+
+fn bits_for[const N: usize](counts: &[u32; N], lengths: Span[u8]) -> u64 {
+    var sum: u64 = 0;
+    for (c, l) in counts.iter().zip(lengths.iter()) {
+        sum += u64.from(*c) * u64.from(*l);
+    }
+    return sum;
+}
+
+/// Writes literals and copies, and the end of the block.
+fn write_parts(
+    parts: Span[u32],
+    literals: Span[u8],
+    distances: Span[u8],
+    out: &mut Output,
+) effects [alloc, trap] {
+    var l: [u16; 288] = [0; 288];
+    var d: [u16; 30] = [0; 30];
+    // The codes that need no table are those of 288 symbols, of which two are never used.
+    if literals.len() == 286 and literals[0] == 8 and literals[285] == 8 and literals[
+        144,
+    ] == 9 and literals[256] == 7 {
+        make_codes(fixed_lengths().span(), l.span_mut());
+    } else {
+        make_codes(literals, l.span_mut());
+    }
+    make_codes(distances, d.span_mut());
+    for p in parts {
+        if *p < COPY {
+            let i: usize = usize.from(*p);
+            out.put(u64.from(l[i]), u64.from(literals[i]));
+        } else {
+            let (s, n, x) = length_symbol((*p >> 16) & 0x1ff);
+            out.put(u64.from(l[s]), u64.from(literals[s]));
+            out.put(x, n);
+            let (t, m, y) = distance_symbol(*p & 0xffff);
+            out.put(u64.from(d[t]), u64.from(distances[t]));
+            out.put(y, m);
+        }
+    }
+    out.put(u64.from(l[256]), u64.from(literals[256]));
+}
+
+/// The codes for lengths, with their bits in the order in which they are written.
+fn make_codes(lengths: Span[u8], codes: SpanMut[u16]) {
+    let out: SpanMut[u16] = codes;
+    var counts: [u32; 16] = [0; 16];
+    for l in lengths {
+        counts[usize.from(*l)] += 1;
+    }
+    counts[0] = 0;
+    var next: [u32; 16] = [0; 16];
+    var code: u32 = 0;
+    for n in 1..=LONGEST {
+        code = (code + counts[n - 1]) << 1;
+        next[n] = code;
+    }
+    for s in 0..lengths.len() {
+        let n: usize = usize.from(lengths[s]);
+        if n > 0 {
+            out[s] = u16.truncate(reversed(next[n], u32.truncate(n)));
+            next[n] += 1;
+        }
+    }
+}
+
+/// How the lengths of the codes are written: symbols from 0 to 18, of which the last three say how often something comes
+/// again. Also how many lengths there are of both kinds.
+fn head_of(
+    literals: &[u8; 286],
+    distances: &[u8; 30],
+) effects [alloc, trap] -> (Vec[(u8, u8)], usize, usize) {
+    var n_literals: usize = 286;
+    while literals[n_literals - 1] == 0 {
+        n_literals -= 1;
+    }
+    var n_distances: usize = 30;
+    while n_distances > 1 and distances[n_distances - 1] == 0 {
+        n_distances -= 1;
+    }
+    var all: Vec[u8] = Vec.from(literals[0..n_literals]);
+    all.extend_from_span(distances[0..n_distances]);
+    var out: Vec[(u8, u8)] = Vec.new();
+    var i: usize = 0;
+    while i < all.len() {
+        let x: u8 = all[i];
+        var n: usize = 1;
+        while i + n < all.len() and all[i + n] == x {
+            n += 1;
+        }
+        i += n;
+        if x != 0 {
+            out.push((x, 0));
+            n -= 1;
+        }
+        while n >= 3 {
+            if x != 0 {
+                let k: usize = n.min(6);
+                out.push((16, u8.truncate(k - 3)));
+                n -= k;
+            } else if n < 11 {
+                out.push((17, u8.truncate(n - 3)));
+                n = 0;
+            } else {
+                let k: usize = n.min(138);
+                out.push((18, u8.truncate(k - 11)));
+                n -= k;
+            }
+        }
+        for _ in 0..n {
+            out.push((x, 0));
+        }
+    }
+    return (out, n_literals.max(257), n_distances);
+}
+
+/// The lengths of the best codes for how often each symbol comes, with none longer than `most`. At least one symbol has a
+/// code, and a symbol that never comes has none.
+fn code_lengths[const N: usize](counts: &[u32; N], most: usize) effects [alloc, trap] -> [u8; N] {
+    var out: [u8; N] = [0; N];
+    var used: Vec[(u32, u16)] = Vec.new();
+    for s in 0..N {
+        if counts[s] > 0 {
+            used.push((counts[s], u16.truncate(s)));
+        }
+    }
+    if used.len() < 2 {
+        out[used.is_empty() ? 0 : usize.from(used[0].1)] = 1;
+        return out;
+    }
+    used.sort();
+    // The two rarest nodes become one, again and again. Nodes are made in rising order, so two queues are enough: the
+    // symbols, and the nodes made of others. Each node keeps its parent.
+    let n: usize = used.len();
+    var weights: Vec[u64] = Vec.with_capacity(n);
+    var parents: Vec[usize] = Vec.filled(2 * n, 0);
+    var leaf: usize = 0;
+    var inner: usize = 0;
+    for k in 0..n - 1 {
+        var sum: u64 = 0;
+        for _ in 0..2 {
+            if leaf < n and (inner >= weights.len() or u64.from(used[leaf].0) <= weights[inner]) {
+                sum += u64.from(used[leaf].0);
+                parents[leaf] = n + k;
+                leaf += 1;
+            } else {
+                sum += weights[inner];
+                parents[n + inner] = n + k;
+                inner += 1;
+            }
+        }
+        weights.push(sum);
+    }
+    // The root is the last node, and each other one is a step below its parent.
+    var depths: Vec[usize] = Vec.filled(2 * n - 1, 0);
+    var by_length: Vec[usize] = Vec.filled(most + 1, 0);
+    for i in (0..2 * n - 2).rev() {
+        depths[i] = depths[parents[i]] + 1;
+        if i < n {
+            by_length[depths[i].min(most)] += 1;
+        }
+    }
+    // If codes had to become shorter, there are too many short ones. Of a shorter code, two longer ones can be made.
+    var sum: usize = 0;
+    for l in 1..=most {
+        sum += by_length[l] << (most - l);
+    }
+    while sum > (1 << most) {
+        by_length[most] -= 1;
+        var l: usize = most - 1;
+        while by_length[l] == 0 {
+            l -= 1;
+        }
+        by_length[l] -= 1;
+        by_length[l + 1] += 2;
+        sum -= 1;
+    }
+    var next: usize = 0;
+    for l in (1..=most).rev() {
+        for _ in 0..by_length[l] {
+            out[usize.from(used[next].1)] = u8.truncate(l);
+            next += 1;
+        }
+    }
+    return out;
+}

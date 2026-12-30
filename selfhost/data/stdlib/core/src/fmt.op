@@ -1,0 +1,452 @@
+//! Formatting (TYP-24). An f-string makes an `Args`: its text, and borrows of its operands. Nothing is
+//! formatted until the `Args` is written somewhere.
+//!
+//! The text after `:` in an interpolation has the form `[[fill]align][+][0][width][.precision][type]`.
+//! `align` is `<` for left, `>` for right and `^` for the middle, and `fill` is the character that
+//! fills the width. `0` fills a number with zeros after its sign. `type` is `x`, `X`, `o` or `b` for an
+//! integer in another base. `precision` is the number of digits after the point of a float, and the
+//! largest number of characters of a text.
+
+use core.float.Decimal;
+use core.float.rounded;
+use core.float.shortest;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "intrinsic" {
+    // Both call `f` without counting its effects, which are counted elsewhere: those of an operand in
+    // the type of the `Args`, and those of a sink by the function that provides it.
+    fn call_operand[effect E](
+        f: fn(Ptr[u8], &mut Formatter),
+        value: Ptr[u8],
+        out: &mut Formatter,
+        args: &Args[E],
+    ) effects [E];
+    fn call_sink(
+        f: fn(PtrMut[u8], Span[u8]) effects [alloc, block, io, trap],
+        sink: PtrMut[u8],
+        bytes: Span[u8],
+    ) effects [];
+}
+
+/// A type whose values can be interpolated in an f-string.
+pub trait Format {
+    fn format(&self, out: &mut Formatter);
+}
+
+/// How an operand is to be written. The compiler makes it from the text after `:`.
+@derive(Copy, Clone)
+pub struct Spec {
+    /// What fills the width.
+    pub fill: char,
+    /// 0 if the text says nothing, 1 for left, 2 for right, 3 for the middle.
+    pub align: u8,
+    /// Whether positive numbers get a `+`.
+    pub plus: bool,
+    /// Whether zeros after the sign fill the width.
+    pub zeros: bool,
+    pub width: u32,
+    /// `4294967295` if there is none.
+    pub precision: u32,
+    /// 10, 16, 8 or 2.
+    pub base: u8,
+    pub upper: bool,
+}
+
+impl Spec {
+    pub fn plain() effects [] -> Spec {
+        return Spec(
+            fill: ' ',
+            align: 0,
+            plus: false,
+            zeros: false,
+            width: 0,
+            precision: u32.MAX,
+            base: 10,
+            upper: false,
+        );
+    }
+}
+
+/// A piece of text and the operand after it. The compiler makes them.
+pub struct Piece {
+    pub text: static str,
+    /// The operand, whose type only `write` knows, or null.
+    pub value: Ptr[u8],
+    pub write: fn(Ptr[u8], &mut Formatter),
+    pub spec: Spec,
+}
+
+/// An f-string: what is to be written, which borrows its operands.
+pub ref struct Args[effect E] {
+    pub pieces: Ptr[Piece],
+    pub count: usize,
+}
+
+impl[effect E] Args[E] {
+    /// Writes the text and the operands.
+    pub fn write_to(&self, out: &mut Formatter) effects [E] {
+        let before: Spec = out.spec;
+        for i in 0..self.count {
+            var piece: Ptr[Piece] = Ptr.null();
+            unsafe("the f-string made `count` pieces, which live as long as the `Args`") {
+                piece = self.pieces.add(i);
+                let p: &Piece = piece.to_ref();
+                if not p.text.is_empty() {
+                    out.write_str(p.text);
+                }
+                if not p.value.is_null() {
+                    out.spec = p.spec;
+                    call_operand(p.write, p.value, out, self);
+                }
+            }
+        }
+        out.spec = before;
+    }
+}
+
+/// Formats an operand whose type has been erased.
+pub fn write_operand[ref T: Format](value: Ptr[u8], out: &mut Formatter) {
+    unsafe("the compiler pairs this function with a pointer to a live `T`") {
+        let operand: &T = value.cast[T]().to_ref();
+        operand.format(out);
+    }
+}
+
+/// Stands in the last piece of an f-string that ends with text.
+pub fn write_nothing(value: Ptr[u8], out: &mut Formatter) {
+    let _ = (value, out);
+}
+
+/// Where formatted text goes.
+pub struct Formatter {
+    sink: PtrMut[u8],
+    put: fn(PtrMut[u8], Span[u8]) effects [alloc, block, io, trap],
+    spec: Spec,
+}
+
+impl Formatter {
+    /// A formatter that gives every piece of text to `put`, together with `sink`.
+    pub unsafe fn new(
+        sink: PtrMut[u8],
+        put: fn(PtrMut[u8], Span[u8]) effects [alloc, block, io, trap],
+    ) effects [] -> Formatter
+        safety "`put` accepts `sink`, and the caller declares the effects that `put` has"
+    {
+        return Formatter(sink: sink, put: put, spec: Spec.plain());
+    }
+
+    /// How the current operand is to be written.
+    pub fn spec(&self) effects [] -> Spec {
+        return self.spec;
+    }
+
+    /// Writes an f-string. The spec of the current operand does not apply to it.
+    pub fn write[effect E](&mut self, args: Args[E]) effects [E] {
+        args.write_to(self);
+    }
+
+    /// Writes text as it is.
+    pub fn write_str(&mut self, text: str) effects [] {
+        call_sink(self.put, self.sink, text.as_bytes());
+    }
+
+    fn write_char(&mut self, c: char) effects [] {
+        let bytes: [u8; 4] = c.encode_utf8();
+        unsafe("`encode_utf8` fills as many bytes as it says") {
+            let view: Span[u8] = Span.from_raw(Ptr.from(&bytes).cast[u8](), c.len_utf8());
+            call_sink(self.put, self.sink, view);
+        }
+    }
+
+    fn fill(&mut self, count: usize) effects [] {
+        for _ in 0..count {
+            self.write_char(self.spec.fill);
+        }
+    }
+
+    /// Writes a sign and a body, filled up to the width of the spec. `align` is where the text goes
+    /// when the spec does not say.
+    pub fn pad(&mut self, sign: str, body: str, align: u8) effects [] {
+        let spec: Spec = self.spec;
+        if spec.width == 0 {
+            if not sign.is_empty() {
+                self.write_str(sign);
+            }
+            self.write_str(body);
+            return;
+        }
+        var length: usize = sign.len();
+        for b in body.as_bytes() {
+            // Every byte that begins a character
+            length = length.wrapping_add((*b & 0xc0) == 0x80 ? 0 : 1);
+        }
+        let width: usize = usize.from(spec.width);
+        let missing: usize = length < width ? width.wrapping_sub(length) : 0;
+        if spec.zeros and align == 2 {
+            self.write_str(sign);
+            for _ in 0..missing {
+                self.write_char('0');
+            }
+            self.write_str(body);
+            return;
+        }
+        let place: u8 = spec.align == 0 ? align : spec.align;
+        let before: usize = place == 1 ? 0 : (place == 2 ? missing : missing / 2);
+        self.fill(before);
+        self.write_str(sign);
+        self.write_str(body);
+        self.fill(missing.wrapping_sub(before));
+    }
+}
+
+/// The numbers below 100, with two digits each.
+const PAIRS: static str = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+
+/// Bytes of text that is written from its end.
+struct Digits[const N: usize] {
+    bytes: [u8; N],
+    start: usize,
+}
+
+impl[const N: usize] Digits[N] {
+    fn new() effects [] -> Digits[N] {
+        return Digits(bytes: [0; N], start: N);
+    }
+
+    /// Pushes a number below 100 as two digits.
+    fn push_pair(&mut self, pair: usize) effects [] {
+        if self.start < 2 or pair > 99 {
+            return;
+        }
+        self.start = self.start.wrapping_sub(2);
+        unsafe("both pairs of bytes are there") {
+            PtrMut.from(&mut self.bytes).cast[u8]().add(self.start).copy_from(
+                PAIRS.as_bytes().ptr().add(pair.wrapping_mul(2)),
+                2,
+            );
+        }
+    }
+
+    fn push(&mut self, byte: u8) effects [] {
+        if self.start == 0 {
+            return;
+        }
+        self.start = self.start.wrapping_sub(1);
+        unsafe("`start` is an index into the bytes") {
+            PtrMut.from(&mut self.bytes).cast[u8]().add(self.start).write(byte);
+        }
+    }
+
+    fn text(&self) effects [] -> str in self {
+        unsafe("only ASCII is pushed, and `start` is at most the length") {
+            let p: Ptr[u8] = Ptr.from(&self.bytes).cast[u8]().add(self.start);
+            let bytes: Span[u8] = Span.from_raw(p, self.bytes.len().wrapping_sub(self.start));
+            return str.from_utf8_unchecked(bytes);
+        }
+    }
+}
+
+/// Writes an integer, given its sign and its distance from zero.
+pub fn format_int(out: &mut Formatter, negative: bool, magnitude: u128) effects [] {
+    let spec: Spec = out.spec;
+    let sign: str = negative ? "-" : (spec.plus ? "+" : "");
+    if spec.base == 10 {
+        // The largest number has 39 digits.
+        var digits: Digits[40] = Digits.new();
+        var large: u128 = magnitude;
+        while large > 0xffff_ffff_ffff_ffff {
+            digits.push(u8.truncate(large % 10).wrapping_add(b'0'));
+            large = large / 10;
+        }
+        var small: u64 = u64.truncate(large);
+        while small > 99 {
+            digits.push_pair(usize.truncate(small % 100));
+            small = small / 100;
+        }
+        if small > 9 {
+            digits.push_pair(usize.truncate(small));
+        } else {
+            digits.push(u8.truncate(small).wrapping_add(b'0'));
+        }
+        out.pad(sign, digits.text(), 2);
+        return;
+    }
+    var digits: Digits[128] = Digits.new();
+    let shift: u128 = spec.base == 16 ? 4 : (spec.base == 8 ? 3 : 1);
+    let letters: u8 = spec.upper ? 0x37 : 0x57;
+    var rest: u128 = magnitude;
+    loop {
+        let digit: u8 = u8.truncate(rest) & spec.base.wrapping_sub(1);
+        digits.push(digit.wrapping_add(digit < 10 ? b'0' : letters));
+        rest = rest.wrapping_shr(shift);
+        if rest == 0 {
+            break;
+        }
+    }
+    out.pad(sign, digits.text(), 2);
+}
+
+/// Writes text, cut at the precision and filled to the width.
+pub fn format_str(out: &mut Formatter, text: str) effects [] {
+    let spec: Spec = out.spec;
+    if spec.width == 0 and spec.precision == u32.MAX {
+        out.write_str(text);
+        return;
+    }
+    var end: usize = 0;
+    var count: u32 = 0;
+    for c in text.chars() {
+        if count == spec.precision {
+            break;
+        }
+        count = count.wrapping_add(1);
+        end = end.wrapping_add(c.len_utf8());
+    }
+    unsafe("`end` is the end of a character of the text") {
+        let bytes: Span[u8] = Span.from_raw(text.as_bytes().ptr(), end);
+        out.pad("", str.from_utf8_unchecked(bytes), 1);
+    }
+}
+
+/// Writes text as it is.
+pub fn write_text(out: &mut Formatter, text: str) effects [] {
+    out.write_str(text);
+}
+
+/// Writes the elements of a view between brackets.
+pub fn format_span[ref T: Format](out: &mut Formatter, values: Span[T]) {
+    out.write_str("[");
+    var first: bool = true;
+    for x in values {
+        if not first {
+            out.write_str(", ");
+        }
+        first = false;
+        x.format(out);
+    }
+    out.write_str("]");
+}
+
+/// Writes a float: with as many digits after the point as the precision says, or with as few digits
+/// as tell it from every other float, in the form of a literal.
+pub fn format_float(out: &mut Formatter, value: f64, single: bool) {
+    let spec: Spec = out.spec;
+    let sign: str = (value.to_bits() >> 63) == 1 and not value.is_nan() ? "-" : (spec.plus ? "+" : "");
+    let size: f64 = value.abs();
+    if value.is_nan() {
+        out.pad(sign, "NaN", 2);
+        return;
+    }
+    if size.is_infinite() {
+        out.pad(sign, "inf", 2);
+        return;
+    }
+    var text: FixedBuffer[1500] = FixedBuffer.new();
+    if spec.precision != u32.MAX {
+        let d: Decimal = rounded(size, spec.precision);
+        write_fixed(&mut text, &d, usize.from(spec.precision));
+        out.pad(sign, text.as_str(), 2);
+        return;
+    }
+    if size == 0.0 {
+        out.pad(sign, "0.0", 2);
+        return;
+    }
+    let d: Decimal = shortest(size, single);
+    if d.point > 16 or d.point < -4 {
+        // One digit before the point, and an exponent.
+        let _ = text.write(f"{d.digits[0]}.");
+        for i in 1..d.count.max(2) {
+            let digit: u8 = i < d.count ? d.digits[i] : 0;
+            let _ = text.write(f"{digit}");
+        }
+        let exponent: i32 = d.point - 1;
+        let _ = text.write(f"e{exponent}");
+    } else {
+        let places: i32 = i32.truncate(d.count) - d.point;
+        write_fixed(&mut text, &d, places > 0 ? usize.truncate(places) : 1);
+    }
+    out.pad(sign, text.as_str(), 2);
+}
+
+/// Writes digits with a point and `places` digits after it.
+fn write_fixed(text: &mut FixedBuffer[1500], d: &Decimal, places: usize) {
+    // There is always a digit before the point.
+    var i: i32 = d.point < 1 ? d.point - 1 : 0;
+    let end: i32 = d.point + i32.truncate(places);
+    while i < end {
+        if i == d.point {
+            let _ = text.write(f".");
+        }
+        let digit: u8 = i >= 0 and i < i32.truncate(d.count) ? d.digits[usize.truncate(i)] : 0;
+        let _ = text.write(f"{digit}");
+        i += 1;
+    }
+}
+
+pub fn format_bool(out: &mut Formatter, value: bool) effects [] {
+    format_str(out, value ? "true" : "false");
+}
+
+pub fn format_char(out: &mut Formatter, value: char) effects [] {
+    let bytes: [u8; 4] = value.encode_utf8();
+    unsafe("`encode_utf8` fills as many bytes as it says") {
+        let view: Span[u8] = Span.from_raw(Ptr.from(&bytes).cast[u8](), value.len_utf8());
+        format_str(out, str.from_utf8_unchecked(view));
+    }
+}
+
+/// `N` bytes of text that is formatted without allocating.
+pub struct FixedBuffer[const N: usize] {
+    bytes: [u8; N],
+    used: usize,
+    full: bool,
+}
+
+impl[const N: usize] FixedBuffer[N] {
+    pub fn new() effects [] -> FixedBuffer[N] {
+        return FixedBuffer(bytes: [0; N], used: 0, full: false);
+    }
+
+    /// Adds an f-string. Returns false if it did not fit, and then the text ends where the space does.
+    pub fn write[effect E](&mut self, args: Args[E]) effects [E] -> bool {
+        self.full = false;
+        unsafe("`put` is given the buffer that it expects, and has no effects") {
+            var out: Formatter = Formatter.new(
+                PtrMut.from(&mut *self).cast[u8](),
+                FixedBuffer[N].put,
+            );
+            args.write_to(&mut out);
+        }
+        return not self.full;
+    }
+
+    fn put(sink: PtrMut[u8], bytes: Span[u8]) effects [] {
+        unsafe("`write` made the pointer from an exclusive borrow, which nothing uses meanwhile") {
+            let buffer: &mut FixedBuffer[N] = sink.cast[FixedBuffer[N]]().to_mut();
+            let space: usize = N.wrapping_sub(buffer.used);
+            var count: usize = bytes.len();
+            if count > space {
+                buffer.full = true;
+                count = space;
+            }
+            PtrMut.from(&mut buffer.bytes).cast[u8]().add(buffer.used).copy_from(
+                bytes.ptr(),
+                count,
+            );
+            buffer.used = buffer.used.wrapping_add(count);
+        }
+    }
+
+    pub fn as_str(&self) effects [] -> str in self {
+        unsafe("`used` bytes have been written; what was cut is cut at a character") {
+            let bytes: Span[u8] = Span.from_raw(Ptr.from(&self.bytes).cast[u8](), self.used);
+            return str.from_utf8_unchecked(bytes);
+        }
+    }
+
+    pub fn clear(&mut self) effects [] {
+        self.used = 0;
+    }
+}

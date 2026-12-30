@@ -1,0 +1,219 @@
+//! Written by `compiler/port` from `opoka-query`.
+
+use alloc.btree.BTreeMap;
+use alloc.rc.Rc;
+use alloc.vec.IntoIter;
+use core.cell.Ref;
+use core.span.Items;
+use opc.diag.Diagnostic;
+use opc.interp.AddressesOrigin;
+use opc.interp.COMPILE_TIME_FUEL;
+use opc.interp.MachineMachine;
+use opc.interp.MachineStop;
+use opc.interp.Nowhere;
+use opc.interp.Points;
+use opc.interp.interp_explain;
+use opc.interp.length;
+use opc.mir.Instance;
+use opc.mir.Layouts;
+use opc.mir.endless;
+use opc.mir.suspends;
+use opc.own.own_check;
+use opc.target.Build;
+use opc.target.Package;
+use opc.tree.CONST_VALUE;
+use opc.tree.FN_BODY;
+use opc.tree.Node;
+use opc.tree.STATIC_VALUE;
+use opc.tree.TreeSpan;
+use opc.types.Arg;
+use opc.types.Cx;
+use opc.types.CxSource;
+use opc.types.Def;
+use opc.types.DefId;
+use opc.types.DefKind;
+use opc.types.Input;
+use opc.types.Problem;
+use opc.types.Program;
+use opc.types.Ty;
+use opc.types.TyKind;
+use opc.types.UNSUPPORTED;
+use opc.types.types_problems;
+use opc.types.with_program;
+
+/// Runs `work` on a program made of the library and the modules given.
+pub fn query_with_program[T, F: FnOnce(&Program) effects [alloc, trap] -> T](modules: static Span[Input], build2: &Build, work: F) effects [alloc, trap] -> T {
+return with_program(modules, build2, fn [work] (p: &Program) effects [alloc, trap] -> T {
+p.cx.evaluator.set(Option.some(length));
+return work(p);
+});
+}
+
+@derive(Default)
+pub struct QueryFound {
+    pub problems: BTreeMap[String, Vec[Diagnostic]],
+    pub checked: Vec[String],
+}
+
+/// What is wrong with the modules that `which` chooses, with their tests.
+pub fn query_check[F: Fn(str) effects [alloc, trap] -> bool](modules: static Span[Input], build2: &Build, which: F) effects [alloc, trap] -> QueryFound {
+let build3: Build = build2.with_tests(true);
+return query_with_program(modules, &build3, fn [which] (p: &Program) effects [alloc, trap] -> QueryFound {
+p.check(fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+own_check(p, fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+constants_check(p, fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+check_frames(p, fn [&which] (s: &CxSource) effects [alloc, trap] -> bool { return not s.library and which(s.path); });
+p.cx.check_cycles(&fn [p, &which] (m: usize) effects [alloc, trap] -> bool { return not p.cx.modules[m].library and which(p.cx.modules[m].path); });
+return QueryFound(problems: types_problems(p), checked: Vec[String].new());
+});
+}
+
+
+
+
+
+pub fn constants_check[F1: Fn(&CxSource) effects [alloc, trap] -> bool](p: &Program, which: F1) effects [alloc, trap] {
+let cx = &p.cx;
+let layouts: Layouts = Layouts.new(&**cx);
+let chosen: Vec[bool] = cx.modules.iter().map(which).collect[Vec[bool]]();
+let troubled: Vec[(usize, usize)] = cx.problems.borrow().iter().map(fn (x: &Problem) -> (usize, usize) {
+return (x.module, x.diagnostic.start);
+}).collect[Vec[(usize, usize)]]();
+for d2 in cx.all().filter(fn [&chosen, cx] (d: &DefId) -> bool {
+return chosen[cx.def(*d).module];
+}) {
+let def = cx.def(d2);
+let given: u64 = layouts.alignment(d2);
+if (given > 1) and cx.generics(d2).params.is_empty() {
+let t: Ty = (def.kind == DefKind.static_) ? cx.const_type(d2) : cx.types.mk(TyKind.adt(d2, Vec[Arg].new()));
+match layouts.of(cx.types.plain(t)) {
+Result.ok(l) => {
+if l.align > given {
+let message: String = String.format(f"`@align({given})` would lower the alignment of `{def.name}`, which is {l.align}");
+cx.report(def.module, "MEM-37", def.node, message, Option.none);
+}
+}
+_ => {
+}
+}
+}
+let value: Option[static &Node] = match def.kind {
+DefKind.const_ => def.node.node(CONST_VALUE),
+DefKind.static_ => def.node.node(STATIC_VALUE),
+_ => Option.none,
+};
+let value2 = value.filter(fn [cx, d2] (unused0: & &Node) -> bool {
+return cx.generics(d2).params.is_empty() and (not cx.has_no_value(d2));
+}) orelse {
+continue;
+};
+let span: TreeSpan = def.node.span;
+if troubled.iter().any(fn [def, span] (p0: &(usize, usize)) -> bool {
+let (m, at2) = p0;
+return ((*m) == def.module) and (usize.from(span.start)..=usize.from(span.end)).contains(at2);
+}) {
+continue;
+}
+let ty2: Ty = cx.const_type(d2);
+if (def.kind == DefKind.const_) and layouts.needs_drop(cx.types.plain(cx.norm(ty2, [].span()))) {
+let message2: String = String.format(f"a constant cannot own anything that has to be destroyed, and a `{cx.show(ty2)}` does");
+cx.report(def.module, "CMP-6", value2, message2, Option.some(String.from("write a function that makes it, or declare a `static` if it is one value for the whole program")));
+continue;
+}
+var host: Nowhere = Nowhere();
+var m2: MachineMachine = MachineMachine.new(p, &layouts, &mut host);
+let fuel: u64 = cx.build.packages.get(cx.package_of(def.module)).and_then(fn (x2: &Package) -> Option[u64] {
+return x2.fuel;
+}) orelse COMPILE_TIME_FUEL;
+m2.fuel = fuel;
+match m2.evaluate(&Instance.value(d2, Vec[Arg].new())) {
+Result.err(s) => {
+constants_report(p, d2, value2, &s, fuel);
+}
+Result.ok((at3, _)) if points_nowhere(&m2, at3, ty2, 0) => {
+let hint: String = String.from("let it point to a `static` or to a literal");
+cx.report(def.module, "CMP-6", value2, String.format(f"a pointer in `{def.name}` leads to something that only exists while the value is calculated"), Option.some(hint));
+}
+Result.ok(_) => {
+
+}
+}
+}
+}
+
+pub fn check_frames[F1: Fn(&CxSource) effects [alloc, trap] -> bool](p: &Program, which: F1) effects [alloc, trap] {
+let cx = &p.cx;
+if not cx.problems.borrow().is_empty() {
+return;
+}
+let layouts: Layouts = Layouts.new(&**cx);
+let chosen: Vec[bool] = cx.modules.iter().map(which).collect[Vec[bool]]();
+for d2 in cx.all().filter(fn [&chosen, cx] (d: &DefId) -> bool {
+return chosen[cx.def(*d).module] and (cx.def(*d).kind == DefKind.fn_);
+}) {
+let i: Instance = Instance.fn_(d2, Vec[Arg].new());
+if (cx.def(d2).node.node(FN_BODY).is_none() or (not cx.generics(d2).params.is_empty())) or (not suspends(&**cx, &i)) {
+continue;
+}
+match endless(p, &layouts, &i) {
+Option.some((pos, name2)) => {
+let hint: String = String.from("let a task of its own do that, with `spawn` of a `std.task.Scope`");
+cx.report_at(usize.from(pos.module), "CON-25", TreeSpan(start: pos.start, end: pos.end), String.format(f"`{name2}` waits here for a run of itself, so nothing says how much memory it needs"), Option.some(hint));
+}
+_ => {
+}
+}
+}
+}
+
+pub fn points_nowhere(m: &MachineMachine, at2: u64, ty2: Ty, depth: usize) effects [alloc, trap] -> bool {
+var all2: BTreeMap[u64, (u64, Points)];
+match m.addresses(at2, ty2) {
+Result.ok(all3) => {
+all2 = all3;
+}
+_ => {
+return false;
+}
+}
+return (depth < 16) and all2.into_iter().any(fn [m, depth] (p0: (u64, (u64, Points))) -> bool {
+let (_, (a, points)) = p0;
+return match (m.origin(a), points) {
+(AddressesOrigin.passing, Points.anywhere) => true,
+(AddressesOrigin.static_(_, _), _) => false,
+(_, Points.to(e)) => points_nowhere(m, a, e, depth + 1),
+(_, Points.many(e2, n)) => m.size_of(e2).is_some_and(fn [n, m, a, e2, depth] (size2: u64) -> bool {
+return (0_u64..n).any(fn [m, a, size2, e2, depth] (i: u64) -> bool {
+return points_nowhere(m, a + (i * size2), e2, depth + 1);
+});
+}),
+_ => false,
+};
+});
+}
+
+pub fn constants_report(p: &Program, d: DefId, value: static &Node, s: &MachineStop, fuel: u64) effects [alloc, trap] {
+var fits2: bool = false;
+match s {
+MachineStop.unsupported(message, ..) => {
+fits2 = message.ends_with("has an error") or (p.cx.has_endless() and message.contains("has no size"));
+}
+_ => {
+}
+}
+if fits2 {
+return;
+}
+let (module2, name2): (usize, str) = (p.cx.def(d).module, p.cx.def(d).name);
+let value2: (static str, String) = match s {
+MachineStop.trap_(what, place: place2, ..) => ("CMP-2", String.format(f"{what}, at {place2}")),
+MachineStop.undefined(..) => ("CMP-3", interp_explain(s)),
+MachineStop.fuel => ("CMP-4", String.format(f"it takes more than {fuel} steps, which `fuel` in the manifest of the package can raise")),
+MachineStop.exit(_) | MachineStop.unknown(..) | MachineStop.stuck(..) => ("CMP-3", interp_explain(s)),
+MachineStop.unsupported(message: message2, ..) if message2.ends_with("depends on itself") => ("CMP-2", interp_explain(s)),
+MachineStop.unsupported(..) => (UNSUPPORTED, interp_explain(s)),
+};
+let (code, why) = value2;
+p.cx.report(module2, code, value, String.format(f"`{name2}` has no value: {why}"), Option.none);
+}
+

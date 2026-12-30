@@ -1,0 +1,180 @@
+//! `is`, and a `match` that is an arm of another one.
+
+use core.cell.Cell;
+
+enum Token {
+    number(i64),
+    name(String),
+    pair(a: u32, b: Option[u32]),
+    end,
+}
+
+fn token(n: u32) effects [alloc, trap] -> Token {
+    return match n {
+        0 => Token.number(-5),
+        1 => Token.name(String.from("abc")),
+        2 => Token.pair(a: 1, b: Option.some(7)),
+        _ => Token.end,
+    };
+}
+
+fn small_or_digit(c: char) effects [] -> bool {
+    return c is 'a'..='z' | '0'..='9';
+}
+
+@test
+fn one_kind() effects [alloc, trap] {
+    assert(token(0) is Token.number(_));
+    assert(token(0) is Token.number(-5));
+    assert(not (token(0) is Token.number(5)));
+    assert(token(1) is Token.name(_));
+    assert(not (token(1) is Token.end | Token.number(_)));
+    assert(token(2) is Token.pair(a: 1 | 2, b: Option.some(5..9)));
+    assert(token(2) is Token.pair(a: 1, ..));
+    assert(not (token(2) is Token.pair(b: Option.none, ..)));
+    assert(token(3) is Token.end);
+}
+
+@test
+fn numbers_and_texts() {
+    assert(
+        small_or_digit('m') and small_or_digit('0') and not small_or_digit(
+            'M',
+        ) and not small_or_digit('_'),
+    );
+    let s: str = "sum";
+    assert(s is "sum" | "max");
+    assert(s[0..2] is "su");
+    assert(not (s is ""));
+    assert(3 + 4 is 7);
+    assert((3 is 3) == (s is "sum"));
+    assert((1_u8, true) is (_, true));
+    assert((s is "min" ? 1 : 2) is 2);
+}
+
+/// Only looks, so what it looks at stays, also behind a borrow.
+fn looks(all: &mut Vec[Token]) effects [alloc, trap] -> usize {
+    var ends: usize = 0;
+    for t in &*all {
+        if t is Token.end {
+            ends += 1;
+        }
+    }
+    if all[1] is Token.name(_) and all.last() is Option.some(Token.end) {
+        all.push(Token.number(1));
+    }
+    assert(all[1] is Token.name(_));
+    return ends;
+}
+
+@test
+fn nothing_is_taken() effects [alloc, trap] {
+    var all: Vec[Token] = Vec.new();
+    for i in 0_u32..5 {
+        all.push(token(i));
+    }
+    assert(looks(&mut all) == 2);
+    assert(all.len() == 6);
+    let mine: Token = token(1);
+    let known: bool = mine is Token.name(_);
+    match mine {
+        Token.name(text) => assert(known and text.as_str() == "abc"),
+        _ => trap("not this one"),
+    }
+    let boxed: Box[Token] = Box.new(token(2));
+    assert(*boxed is Token.pair(a: _, b: Option.some(_)));
+}
+
+/// Notes when it ends.
+ref struct Noisy {
+    ends: &Cell[u32],
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) effects [] {
+        self.ends.set(self.ends.get().wrapping_add(1));
+    }
+}
+
+fn noisy(ends: &Cell[u32], there: bool) -> Option[Noisy] in ends {
+    return there ? Option.some(Noisy(ends: ends)) : Option.none;
+}
+
+@test
+fn a_value_without_a_name_ends_once() {
+    let ends: Cell[u32] = Cell.new(0);
+    assert(noisy(&ends, true) is Option.some(_));
+    assert(ends.get() == 1);
+    assert(noisy(&ends, false) is Option.none);
+    assert(ends.get() == 1);
+    var n: u32 = 0;
+    while noisy(&ends, n < 3) is Option.some(_) and not (n is 9) {
+        n += 1;
+    }
+    assert(ends.get() == 4 and n == 3);
+    let both: bool = noisy(&ends, true) is Option.none and noisy(&ends, true) is Option.some(_);
+    assert(not both and ends.get() == 5);
+    let kept: Option[Noisy] = noisy(&ends, true);
+    assert(kept is Option.some(_) and ends.get() == 5);
+}
+
+fn compared(a: Option[u32], b: Option[u32]) effects [] -> i32 {
+    return match a {
+        Option.none => match b {
+            Option.none => 0,
+            Option.some(_) => -1,
+        }
+        Option.some(x) => match b {
+            Option.none => 1,
+            Option.some(y) if x == y => 0,
+            Option.some(y) => x < y ? -1 : 1,
+        }
+    };
+}
+
+fn counted(a: Option[u32], b: Option[u32]) -> u32 {
+    var n: u32 = 0;
+    match a {
+        Option.none => {
+            match b {
+                Option.none => {
+                    return 9;
+                }
+                Option.some(x) => {
+                    n = x;
+                }
+            }
+        }
+        Option.some(x) => {
+            match x {
+                1 => {
+                    n += 1;
+                }
+                _ => {
+                    match b {
+                        Option.none => {
+                            n += 2;
+                        }
+                        _ => {
+                            n += 3;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return n;
+}
+
+@test
+fn one_in_another() {
+    let (no, one, two): (Option[u32], Option[u32], Option[u32]) = (
+        Option.none,
+        Option.some(1),
+        Option.some(2),
+    );
+    assert(compared(no, no) == 0 and compared(no, one) == -1 and compared(one, no) == 1);
+    assert(compared(one, two) == -1 and compared(two, one) == 1 and compared(two, two) == 0);
+    assert(counted(no, no) == 9 and counted(no, two) == 2 and counted(one, no) == 1);
+    assert(counted(two, no) == 2 and counted(two, one) == 3);
+}

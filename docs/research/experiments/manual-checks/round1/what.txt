@@ -1,0 +1,6 @@
+r1: `describe` makes "hey becomes hey!" from "hey".
+r2: `parse_all("12,7,30")` has to give the three numbers, and `parse_all("1,2x")` has to fail.
+r3: The sum of all values that are larger than `low` and smaller than `high`.
+r4: From the numbers 3, 8 it has to make 3, 8, 6, 4.
+r5: The average of 1 and 2 is 1.5, and the average of no values is 0.0.
+r6: `first_word("  hi there")` is "hi".

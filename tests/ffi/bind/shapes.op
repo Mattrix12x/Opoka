@@ -1,0 +1,191 @@
+//! The declarations of `shapes.h`, made by `opc bind`. What is changed here is lost when they are made again.
+
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+pub type ShapeKind = c.UInt;
+
+pub const SHAPE_POINT: ShapeKind = 0;
+
+pub const SHAPE_CIRCLE: ShapeKind = 4;
+
+pub const SHAPE_BOX: ShapeKind = 5;
+
+pub const SHAPE_BLACK: c.Int = 0;
+
+pub const SHAPE_WHITE: c.Int = 16777215;
+
+pub const SHAPE_NONE: c.Int = -1;
+
+/// The header does not say what is in it, so there are only pointers to it.
+pub struct ShapeList {
+    _private: [u8; 0],
+}
+
+pub type ShapeDone = Option[extern "c" fn(PtrMut[c.Void]) effects [alloc, block, io, trap]];
+
+@layout(bits(u32))
+@derive(Copy, Clone, Default)
+pub struct ShapeBits {
+    pub visible: u1,
+    pub filled: u1,
+    pub layer: u6,
+    pub depth: i12,
+    _: u12,
+}
+
+@layout(c)
+@derive(Copy, Clone, Default)
+pub struct ShapePart1Part1 {
+    pub radius: f64,
+}
+
+@layout(c)
+@derive(Copy, Clone, Default)
+pub struct ShapePart1Box {
+    pub width: f64,
+    pub height: f64,
+}
+
+@layout(c)
+@derive(Copy, Clone, Default)
+pub union ShapePart1 {
+    pub part1: ShapePart1Part1,
+    pub box: ShapePart1Box,
+    pub bytes: [u8; 16],
+}
+
+@layout(c)
+@derive(Copy, Clone, Default)
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+@layout(c)
+@derive(Copy, Clone, Default)
+pub struct Shape {
+    pub type_: ShapeKind,
+    pub bits: ShapeBits,
+    pub part1: ShapePart1,
+    pub name: Ptr[u8],
+    pub at: Point,
+    pub next: PtrMut[Shape],
+    pub self_: PtrMut[Shape],
+    pub match_: PtrMut[c.Void],
+    pub color: [[f32; 4]; 2],
+}
+
+pub type ShapeVisit = Option[
+    extern "c" fn(Ptr[Shape], PtrMut[c.Void]) effects [alloc, block, io, trap] -> c.Int,
+];
+
+pub type ShapesSize = usize;
+
+pub type ShapesKind = ShapeKind;
+
+@layout(bits(u16))
+@derive(Copy, Clone, Default)
+pub struct ShapeRecordBits {
+    pub crc: u9,
+    pub last: u1,
+    _: u6,
+}
+
+@layout(packed)
+@derive(Copy, Clone, Default)
+pub struct ShapeRecord {
+    pub kind: u8,
+    pub length: u32,
+    pub bits: ShapeRecordBits,
+}
+
+@layout(c)
+@derive(Copy, Clone, Default)
+pub struct ShapeLine {
+    _align: [u128; 0],
+    pub used: c.Char,
+    pub count: usize,
+    pub values: [i16; 0],
+}
+
+/// Only its size is known here: Opoka has no type like `long double`.
+@align(16)
+@derive(Copy, Clone, Default)
+pub struct ShapePrecise {
+    bytes: [u8; 16],
+}
+
+pub const SHAPES_VERSION: static CStr = c"2.1 \"beta\"";
+
+pub const SHAPES_MAJOR: c.Int = 2;
+
+pub const SHAPES_MASK: c.UInt = 0xff00;
+
+pub const SHAPES_LIMIT: c.ULongLong = 1099511627776;
+
+pub const SHAPES_SCALE: f64 = 1.5;
+
+pub const SHAPES_NEWLINE: c.Int = 10;
+
+pub const SHAPES_ALL: PtrMut[ShapeList] = PtrMut.from_address(0xffffffffffffffff);
+
+pub const SHAPES_KEEP: ShapeDone = Option.none;
+
+pub const SHAPES_COPY: ShapeDone = c.function_at(Ptr.from_address(0xffffffffffffffff));
+
+pub const SHAPES_ANY: usize = 18446744073709551615;
+
+extern "c" {
+    pub fn shape_list_new() effects [alloc, block, io, trap] -> PtrMut[ShapeList];
+
+    pub fn shape_list_free(
+        list: PtrMut[ShapeList],
+        done: ShapeDone,
+        data: PtrMut[c.Void],
+    ) effects [alloc, block, io, trap];
+
+    pub fn shape_list_add(
+        list: PtrMut[ShapeList],
+        value: Shape,
+    ) effects [alloc, block, io, trap] -> c.Int;
+
+    pub fn shape_list_each(
+        list: Ptr[ShapeList],
+        visit: ShapeVisit,
+        data: PtrMut[c.Void],
+    ) effects [alloc, block, io, trap] -> c.Int;
+
+    pub fn shape_area(shape: Ptr[Shape]) effects [] -> f64;
+
+    @link_name("ShapeCenter")
+    pub fn shape_center(shape: Ptr[Shape]) effects [alloc, block, io, trap] -> Point;
+
+    pub fn shape_format(
+        out: PtrMut[u8],
+        size: usize,
+        format: Ptr[u8],
+        ...,
+    ) effects [alloc, block, io, trap] -> c.Int;
+
+    pub fn shape_abort(why: Ptr[u8]) effects [alloc, block, io, trap] -> never;
+
+    pub fn shape_measure(out: PtrMut[ShapePrecise]) effects [alloc, block, io, trap];
+
+    @link_name("shapes_drawn")
+    pub static var SHAPES_DRAWN: c.Int;
+
+    @link_name("shapes_names")
+    pub static SHAPES_NAMES: [Ptr[u8]; 3];
+
+    @link_name("shape_area")
+    pub fn shapes_alias(shape: Ptr[Shape]) effects [] -> f64;
+
+    @link_name("shapes_drawn")
+    pub static var SHAPES_COUNT: c.Int;
+
+    @link_name("shape_area")
+    pub fn shapes_area(shape: Ptr[Shape]) effects [] -> f64;
+}

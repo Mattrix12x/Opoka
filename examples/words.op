@@ -1,0 +1,42 @@
+//! Counts the words of a text and sorts them: a map, sorting, strings and a program that fails.
+
+use alloc.map.HashMap;
+use core.fmt.Formatter;
+use std.io;
+
+enum Unusable {
+    empty,
+}
+
+impl Format for Unusable {
+    fn format(&self, out: &mut Formatter) {
+        out.write_str("there are no words");
+    }
+}
+
+/// Prints how often each word is there, the most frequent first. Words that are there equally often keep the order of the
+/// text.
+fn report(text: str) fails Unusable effects [alloc, io, trap] {
+    var counts: HashMap[str, u32] = HashMap.new();
+    for word in text.split(' ') {
+        if not word.is_empty() {
+            *counts.entry(word).or_insert(0) += 1;
+        }
+    }
+    if counts.is_empty() {
+        fail Unusable.empty;
+    }
+    var all: Vec[(str, u32)] = counts.into_iter().collect();
+    all.sort_by(fn (a: &(str, u32), b: &(str, u32)) -> core.cmp.Ordering {
+        return b.1.cmp(&a.1);
+    });
+    for (word, count) in &all {
+        io.println(f"{count:3} {word}");
+    }
+}
+
+fn main() fails Unusable effects [alloc, io, trap] {
+    try report("the cat and the dog and the bird saw a cat a cat a day");
+    io.println(f"--");
+    try report("   ");
+}

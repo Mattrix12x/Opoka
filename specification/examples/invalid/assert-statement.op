@@ -1,0 +1,4 @@
+// expect: hint: `assert` is a function, as in `assert(a == b);`
+fn check(a: u32, b: u32) {
+    assert a == b;
+}

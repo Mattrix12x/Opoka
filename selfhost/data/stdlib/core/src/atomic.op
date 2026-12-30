@@ -1,0 +1,20 @@
+//! Fences: the order of memory accesses without an access of their own (chapter 08).
+
+use core.sync.Ordering;
+
+extern "intrinsic" {
+    fn atomic_fence(order: Ordering) effects [];
+    fn atomic_signal_fence(order: Ordering) effects [];
+}
+
+/// Orders the accesses before it and after it, as other threads see them: `acquire`, `release`,
+/// `acq_rel` or `seq_cst` (CON-17).
+pub fn fence(order: Ordering) effects [] {
+    atomic_fence(order);
+}
+
+/// The same for a signal or interrupt handler on this thread. It restricts only the compiler, and
+/// makes no instruction.
+pub fn compiler_fence(order: Ordering) effects [] {
+    atomic_signal_fence(order);
+}

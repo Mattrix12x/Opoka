@@ -1,0 +1,156 @@
+//! The package `crypto`, with results of other programs. `tests/tools/encryption.py` compares many more.
+
+use alloc.encoding.from_hex;
+use alloc.encoding.hex;
+use crypto.aes_gcm;
+use crypto.chacha20poly1305;
+use crypto.digest;
+use crypto.ed25519;
+use crypto.ed25519.SigningKey;
+use crypto.hmac;
+use crypto.sha2;
+use crypto.sha2.Sha256;
+use crypto.sha3;
+use crypto.x25519;
+
+const MESSAGE: static str = "Ladies and Gentlemen of the class of '99";
+
+fn key() -> [u8; 32] {
+    var k: [u8; 32] = [0; 32];
+    for i in 0..32_usize {
+        k[i] = 0x80 + u8.truncate(i);
+    }
+    return k;
+}
+
+const NONCE: [u8; 12] = [7, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47];
+
+const KNOWN: [u8; 12] = [0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7];
+
+@test
+fn digests() effects [alloc, trap] {
+    assert(
+        hex(
+            sha2.sha256(b"abc").span(),
+        ).as_str() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+    assert(
+        hex(
+            sha2.sha224(b"").span(),
+        ).as_str() == "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f",
+    );
+    assert(hex(sha2.sha384(b"abc")[0..16]).as_str() == "cb00753f45a35e8bb5a03d699ac65007");
+    let long: String = "abc".repeat(50);
+    assert(hex(sha2.sha512(long.as_bytes())[0..16]).as_str() == "6548d3a70b4cdd421757e29302c5082d");
+    var parts: Sha256 = Sha256.new();
+    for part in long.as_bytes().chunks(7) {
+        parts.update(part);
+    }
+    assert(parts.finish() == sha2.sha256(long.as_bytes()));
+    assert(
+        hex(
+            sha3.sha3_256(b"abc").span(),
+        ).as_str() == "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532",
+    );
+    assert(hex(sha3.sha3_384(b"")[0..16]).as_str() == "0c63a75b845e4f7d01107d852e4c2485");
+    assert(hex(sha3.sha3_512(b"")[0..16]).as_str() == "a69f73cca23a9ac5c8b567dc185a756e");
+    var out: [u8; 16] = [0; 16];
+    sha3.shake128(b"abc", out.span_mut());
+    assert(hex(out.span()).as_str() == "5881092dd818bf5cf8a3ddb793fbcba7");
+    sha3.shake256(b"", out.span_mut());
+    assert(hex(out.span()).as_str() == "46b9dd2b0ba88d13233b3feb743eeb24");
+}
+
+@test
+fn keys_from_secrets() effects [alloc, trap] {
+    let mac: [u8; 32] = hmac.hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+    assert(
+        hex(
+            mac.span(),
+        ).as_str() == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+    );
+    var out: [u8; 20] = [0; 20];
+    hmac.pbkdf2_sha256(b"password", b"salt", 2, out.span_mut());
+    assert(hex(out.span()).as_str() == "ae4d0c95af6b46d32d0adff928f06dd02a303f8e");
+    assert(
+        digest.equal(b"ab", b"ab") and not digest.equal(b"ab", b"aB") and not digest.equal(
+            b"ab",
+            b"abc",
+        ),
+    );
+}
+
+@test
+fn sealed_messages() effects [alloc, trap] {
+    let k: [u8; 32] = key();
+    let m: Span[u8] = MESSAGE.as_bytes();
+    var a: Vec[u8] = chacha20poly1305.seal(&k, &NONCE, KNOWN.span(), m);
+    assert(
+        hex(
+            a.span(),
+        ).as_str() == "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca96712f180d4e9016c65a7dde15e3106075ebd",
+    );
+    assert(
+        (chacha20poly1305.open(&k, &NONCE, KNOWN.span(), a.span()) catch _ => trap(
+            "it is genuine",
+        )).span() == m,
+    );
+    a[3] ^= 1;
+    let forged: Vec[u8] = chacha20poly1305.open(
+        &k,
+        &NONCE,
+        KNOWN.span(),
+        a.span(),
+    ) catch _ => Vec.new();
+    assert(forged.is_empty());
+    var b: Vec[u8] = aes_gcm.seal(k.span(), &NONCE, KNOWN.span(), m);
+    assert(
+        hex(
+            b.span(),
+        ).as_str() == "7c0df61c33f0c998dbe516797c7908dcdfd52f1f10ec0b5ae2e4de9942ced85eeec8b953385268b2cb3da8671977b971f72b1b10308defd7",
+    );
+    assert(
+        (aes_gcm.open(k.span(), &NONCE, KNOWN.span(), b.span()) catch _ => trap(
+            "it is genuine",
+        )).span() == m,
+    );
+    let other: Vec[u8] = aes_gcm.open(k.span(), &NONCE, b"", b.span()) catch _ => Vec.new();
+    assert(other.is_empty());
+}
+
+@test
+fn signatures_and_shared_secrets() effects [alloc, trap] {
+    let k: SigningKey = SigningKey.new(&key());
+    assert(
+        hex(
+            k.public.span(),
+        ).as_str() == "cd14b37f956e953194ff7fb73b3d81dcc561d61a7538094b7c3e1a643ee5f3aa",
+    );
+    let signature: [u8; 64] = k.sign(MESSAGE.as_bytes());
+    assert(
+        hex(
+            signature.span(),
+        ).as_str() == "35d582a3b1cfeac4e63b166f96e91f1a9f8744c0e1e7225e13f8c463394b299d8176512c1f40df636a02798bb8135e1e398219a1afdaa144b446979a62641902",
+    );
+    assert(
+        ed25519.verify(&k.public, MESSAGE.as_bytes(), &signature) and not ed25519.verify(
+            &k.public,
+            b"other",
+            &signature,
+        ),
+    );
+    let mine: [u8; 32] = x25519.public_key(&key());
+    assert(
+        hex(
+            mine.span(),
+        ).as_str() == "493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531d",
+    );
+    let other: [u8; 32] = sha2.sha256(b"another secret");
+    assert(
+        x25519.shared_secret(&key(), &x25519.public_key(&other)) == x25519.shared_secret(
+            &other,
+            &mine,
+        ),
+    );
+    assert(x25519.shared_secret(&key(), &[0; 32]).is_none());
+}

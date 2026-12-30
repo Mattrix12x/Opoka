@@ -1,0 +1,5 @@
+// expect: hint: `var` declares one variable
+fn f() -> i32 {
+    var (a, b) = (1, 2);
+    return a + b;
+}

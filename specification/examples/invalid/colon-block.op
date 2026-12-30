@@ -1,0 +1,5 @@
+// expect: hint: a body is a block in braces
+fn each(n: u32) {
+    for i in 0..n:
+        visit(i);
+}

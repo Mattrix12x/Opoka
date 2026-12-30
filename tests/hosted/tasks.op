@@ -1,0 +1,282 @@
+use alloc.string.String;
+use alloc.vec.Vec;
+use core.cell.Cell;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.time.Duration;
+use std.sync.Mutex;
+use std.sync.MutexGuard;
+use std.task;
+use std.task.JoinHandle;
+use std.task.Scope;
+use std.task.Waker;
+use std.thread;
+
+@test
+fn a_run_gives_its_result() effects [alloc, block, io, trap] {
+    let n: u32 = task.run(fn () effects [suspend, trap] -> u32 {
+        await task.yield_now();
+        return 7;
+    });
+    assert(n == 7);
+    // One that never waits.
+    let text: String = task.run(fn () effects [alloc, suspend, trap] -> String {
+        return String.from("done");
+    });
+    assert(text.as_str() == "done");
+}
+
+fn count(log: &Cell[u32], name: u32) effects [suspend, trap] {
+    for i in 0..3_u32 {
+        log.set(log.get() * 10 + name);
+        await task.yield_now();
+    }
+}
+
+@test
+fn tasks_take_turns() effects [alloc, block, io, trap] {
+    let log: Cell[u32] = Cell.new(0);
+    task.run(fn [&log] () effects [alloc, suspend, trap] {
+        var s: Scope = await Scope.new();
+        s.spawn(fn [&log] () effects [suspend, trap] {
+            await count(log, 1);
+        });
+        s.spawn(fn [&log] () effects [suspend, trap] {
+            await count(log, 2);
+        });
+        log.set(9);
+        await s.wait();
+    });
+    assert(log.get() == 9_121_212);
+}
+
+@test
+fn a_scope_lends_what_is_around_it() effects [alloc, block, io, trap] {
+    var left: u64 = 0;
+    var right: u64 = 0;
+    let factor: u64 = 3;
+    task.run(fn [&mut left, &mut right, &factor] () effects [alloc, suspend, trap] {
+        var s: Scope = await Scope.new();
+        s.spawn(fn [left, factor] () effects [suspend, trap] {
+            for i in 0..5_u64 {
+                *left += i * *factor;
+                await task.yield_now();
+            }
+        });
+        s.spawn(fn [right, factor] () effects [suspend, trap] {
+            for i in 0..7_u64 {
+                *right += i * *factor;
+                await task.yield_now();
+            }
+        });
+        await s.wait();
+    });
+    assert(left == 30);
+    assert(right == 63);
+}
+
+@test
+fn handles_give_results() effects [alloc, block, io, trap] {
+    let text: String = task.run(fn () effects [alloc, suspend, trap] -> String {
+        var s: Scope = await Scope.new();
+        let word: String = String.from("two");
+        let slow: JoinHandle[String] = s.spawn_with_result(
+            fn () effects [alloc, suspend, trap] -> String {
+                for _ in 0..5_u32 {
+                    await task.yield_now();
+                }
+                return String.from("one");
+            },
+        );
+        let fast: JoinHandle[usize] = s.spawn_with_result(fn [&word] () effects [suspend] -> usize {
+            return word.len();
+        });
+        let nobody: JoinHandle[String] = s.spawn_with_result(
+            fn () effects [alloc, suspend, trap] -> String {
+                await task.yield_now();
+                return String.from("three");
+            },
+        );
+        let second: usize = await fast.join();
+        assert(not slow.is_finished());
+        let first: String = await slow.join();
+        let _ = nobody;
+        let all: String = String.format(f"{first} {second}");
+        await s.wait();
+        return all;
+    });
+    assert(text.as_str() == "one 3");
+}
+
+@test
+fn sleeping_tasks_wake_in_time() effects [alloc, block, io, trap] {
+    let log: Cell[u32] = Cell.new(0);
+    task.run(fn [&log] () effects [alloc, io, suspend, trap] {
+        var s: Scope = await Scope.new();
+        for entry in [(30_u64, 3_u32), (10, 1), (20, 2), (10, 4), (0, 5)].span() {
+            let (time, name) = *entry;
+            s.spawn(fn [log, time, name] () effects [alloc, io, suspend, trap] {
+                await task.sleep(Duration.from_millis(time));
+                log.set(log.get() * 10 + name);
+            });
+        }
+        await s.wait();
+    });
+    assert(log.get() == 51_423);
+}
+
+fn deep(n: u32) effects [suspend, trap] -> u32 {
+    if n == 0 {
+        await task.yield_now();
+        return 0;
+    }
+    return 1 + await deeper(n - 1);
+}
+
+fn deeper(n: u32) effects [suspend, trap] -> u32 {
+    await task.yield_now();
+    return n;
+}
+
+@test
+fn a_task_waits_for_what_a_thread_does() effects [alloc, block, io, trap] {
+    let log: Mutex[Vec[u32]] = Mutex.new(Vec.new());
+    let numbers: [u32; 3] = [1, 2, 3];
+    let sum: u32 = task.run(fn [&log, &numbers] () effects [alloc, io, suspend, trap] -> u32 {
+        var s: Scope = await Scope.new();
+        let handle: JoinHandle[u32] = s.spawn_with_result(
+            fn [log, numbers] () effects [alloc, io, suspend, trap] -> u32 {
+                return await task.blocking(
+                    fn [log, numbers] () effects [alloc, block, io, trap] -> u32 {
+                        thread.sleep(Duration.from_millis(5));
+                        log.lock().push(1);
+                        var sum: u32 = 0;
+                        for n in numbers.span() {
+                            sum += *n;
+                        }
+                        return sum;
+                    },
+                );
+            },
+        );
+        s.spawn(fn [log] () effects [alloc, io, suspend, trap] {
+            await task.sleep(Duration.from_millis(1));
+            await task.blocking(fn [log] () effects [alloc, block, trap] {
+                log.lock().push(0);
+            });
+        });
+        let sum: u32 = await handle.join();
+        await s.wait();
+        return sum + await deep(4);
+    });
+    assert(sum == 10);
+    assert(log.lock().len() == 2);
+}
+
+/// Threads that wake a task as often as they like, each after it has done its part.
+@test
+fn no_wake_is_lost() effects [alloc, block, io, trap] {
+    let done: [Atomic[bool]; 2] = [Atomic.new(false), Atomic.new(false)];
+    task.run(fn [&done] () effects [alloc, block, suspend, trap] {
+        let w: Waker = await task.waker();
+        var s: thread.Scope = thread.Scope.new();
+        for i in 0..2_usize {
+            let mine: Waker = w.clone();
+            s.spawn(fn [done, mine, i] () {
+                mine.wake();
+                done[i].store(true, Ordering.relaxed);
+                mine.wake();
+            });
+        }
+        for flag in done.span() {
+            // The order comes from waking alone.
+            while not flag.load(Ordering.relaxed) {
+                await task.pause();
+            }
+        }
+        s.wait();
+    });
+}
+
+@test
+fn a_waker_can_outlive_its_executor() effects [alloc, block, io, trap] {
+    let w: Waker = task.run(fn () effects [suspend] -> Waker {
+        return await task.waker();
+    });
+    w.wake();
+    let other: Waker = w.clone();
+    let t: thread.JoinHandle[()] = thread.spawn(fn [other] () effects [] {
+        other.wake();
+    });
+    let _ = w;
+    t.join();
+    // Here the last waker is used while the executor ends.
+    let late: thread.JoinHandle[()] = task.run(
+        fn () effects [alloc, suspend, trap] -> thread.JoinHandle[()] {
+            let mine: Waker = await task.waker();
+            return thread.spawn(fn [mine] () effects [] {
+                mine.wake();
+            });
+        },
+    );
+    late.join();
+}
+
+/// One value for a task that may be run by another thread than the one that puts it there.
+struct Letterbox {
+    content: Mutex[(Option[u32], Option[Waker])],
+}
+
+impl Letterbox {
+    fn new() effects [] -> Letterbox {
+        return Letterbox(content: Mutex.new((Option.none, Option.none)));
+    }
+
+    fn put(&self, value: u32) effects [block, trap] {
+        var content: MutexGuard[(Option[u32], Option[Waker])] = self.content.lock();
+        content.0 = Option.some(value);
+        let w: Waker = content.1.take() orelse return;
+        w.wake();
+    }
+
+    fn take(&self) effects [block, suspend, trap] -> u32 {
+        loop {
+            let w: Waker = await task.waker();
+            var content: MutexGuard[(Option[u32], Option[Waker])] = self.content.lock();
+            match content.0.take() {
+                Option.some(value) => {
+                    return value;
+                }
+                Option.none => {
+                    content.1 = Option.some(w);
+                }
+            }
+            let _ = content;
+            await task.pause();
+        }
+    }
+}
+
+@test
+fn executors_on_two_threads_talk() effects [alloc, block, io, trap] {
+    let there: Letterbox = Letterbox.new();
+    let back: Letterbox = Letterbox.new();
+    var s: thread.Scope = thread.Scope.new();
+    s.spawn(fn [&there, &back] () effects [alloc, block, io, trap] {
+        task.run(fn [there, back] () effects [block, suspend, trap] {
+            for _ in 0..3_u32 {
+                back.put(await there.take() + 1);
+            }
+        });
+    });
+    let last: u32 = task.run(fn [&there, &back] () effects [block, suspend, trap] -> u32 {
+        var n: u32 = 0;
+        for _ in 0..3_u32 {
+            there.put(n * 2);
+            n = await back.take();
+        }
+        return n;
+    });
+    s.wait();
+    assert(last == 7);
+}

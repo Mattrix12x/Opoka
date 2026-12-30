@@ -1,0 +1,43 @@
+//! Whole numbers: the longest chain of Collatz below two million, and greatest common divisors.
+
+use std.io;
+
+fn chain(n: u64) -> u32 {
+    var x: u64 = n;
+    var steps: u32 = 1;
+    while x != 1 {
+        x = x % 2 == 0 ? x / 2 : 3 * x + 1;
+        steps += 1;
+    }
+    return steps;
+}
+
+fn gcd(x: u64, y: u64) -> u64 {
+    var a: u64 = x;
+    var b: u64 = y;
+    while b != 0 {
+        let rest: u64 = a % b;
+        a = b;
+        b = rest;
+    }
+    return a;
+}
+
+fn main() effects [io, trap] {
+    var best: u64 = 0;
+    var longest: u32 = 0;
+    for n in 1_u64..2000000 {
+        let c: u32 = chain(n);
+        if c > longest {
+            best = n;
+            longest = c;
+        }
+    }
+    var sum: u64 = 0;
+    for a in 1_u64..3000 {
+        for b in 1_u64..1000 {
+            sum += gcd(a, b);
+        }
+    }
+    io.println(f"{best} {longest} {sum}");
+}

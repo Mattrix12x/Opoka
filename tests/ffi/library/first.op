@@ -1,0 +1,26 @@
+//! A library for C.
+
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use parts;
+
+@export("first_count")
+pub extern "c" fn count() effects [io] -> u64 {
+    return parts.count();
+}
+
+/// Writes a text about `n` numbers to a buffer, and gives its length.
+@export("first_describe")
+pub extern "c" fn describe(
+    numbers: Ptr[i32],
+    n: usize,
+    buffer: PtrMut[u8],
+    size: usize,
+) effects [alloc, io, trap] -> usize {
+    unsafe("C passes `n` numbers and a buffer of `size` bytes") {
+        let text: String = parts.describe(Span.from_raw(numbers, n));
+        let most: usize = text.len() < size ? text.len() : size;
+        buffer.copy_from(text.as_str().as_bytes().ptr(), most);
+        return most;
+    }
+}

@@ -1,0 +1,12 @@
++S Point{x:i32,y:i32}
++E Shape{circle{center:Point,radius:u32},rect{min:Point,max:Point}}
++E SumError{overflow}
++F sum(values:&[i64])->i64!SumError{
+~total:i64=0;
+@v:values{total=checked_add(total,v)?!SumError.overflow;}
+^total;}
++F area(shape:&Shape)->u64{
+%shape{
+Shape.circle{radius,..}=>{r:u64=u64(radius);^3*r*r;}
+Shape.rect{min,max}=>{w:u64=u64(abs(max.x-min.x));h:u64=u64(abs(max.y-min.y));^w*h;}}}
++F max[T:Ord](a:T,b:T)->T{^a>=b?a:b;}

@@ -1,0 +1,4 @@
+// expect: an f-string has no other f-string inside an interpolation
+fn greet(name: str) effects [alloc, trap] -> String {
+    return f"hello {name.or(f"world {name}")}";
+}

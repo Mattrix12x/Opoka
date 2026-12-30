@@ -1,0 +1,17 @@
+//# Drop for CstNode
+//# decode_json
+//# decode_bin
+//# library
+/// All that programs can import from the library.
+pub fn library() effects [alloc, trap] -> IntoIter[String] {
+var all: Vec[String] = Vec.new();
+for l in LIBRARY.lines() {
+let (module, names) = l.split_once(' ') orelse (l, "");
+all.push(String.from(module));
+for n in names.split_whitespace() {
+all.push(String.format(f"{module}.{n}"));
+}
+}
+return all.into_iter();
+}
+

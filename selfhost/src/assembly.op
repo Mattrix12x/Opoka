@@ -1,0 +1,864 @@
+//! Written by `compiler/port` from `opoka-asm`.
+
+use alloc.vec.IntoIter;
+use core.default.make;
+use core.span.Items;
+use core.str.Chars;
+use core.str.Lines;
+use opc.lir.Asm;
+use opc.lir.AsmOperand;
+use opc.lir.AsmOptions;
+use opc.lir.Linkage;
+use opc.lir.Register;
+use opc.lir.Symbol;
+use opc.lir.Type;
+use opc.support;
+use opc.target.Arch;
+use opc.target.Features;
+use opc.target.Target;
+
+@derive(PartialEq, Clone)
+pub struct Wrong {
+    pub operand: Option[usize],
+    pub what: String,
+}
+
+@derive(PartialEq, Eq, Clone, Copy)
+pub enum Reg {
+    general(u8),
+    vector(u8),
+}
+
+@derive(PartialEq, Clone)
+pub struct Plan {
+    pub arch: Arch,
+    pub registers: Vec[Option[Reg]],
+    pub text: String,
+}
+
+pub fn asm_named(arch: Arch, name2: str) effects [alloc, trap] -> Option[Reg] {
+return match arch {
+Arch.x86_64 => x86_64_named(name2),
+Arch.aarch64 => aarch64_named(name2),
+};
+}
+
+pub fn asm_name(arch: Arch, r: Reg, bytes2: u32) effects [alloc, trap] -> String {
+return match arch {
+Arch.x86_64 => x86_64_name(r, bytes2),
+Arch.aarch64 => aarch64_name(r, bytes2),
+};
+}
+
+pub fn view(arch: Arch, r: Reg, letter: str) effects [alloc, trap] -> Option[String] {
+return match arch {
+Arch.x86_64 => x86_64_view(r, letter),
+Arch.aarch64 => aarch64_view(r, letter),
+};
+}
+
+pub fn class(arch: Arch, name2: str) effects [alloc, trap] -> Option[Vec[Reg]] {
+return match arch {
+Arch.x86_64 => x86_64_class(name2),
+Arch.aarch64 => aarch64_class(name2),
+};
+}
+
+pub fn reserved(arch: Arch, r: Reg) effects [alloc, trap] -> Option[static str] {
+return match arch {
+Arch.x86_64 => x86_64_reserved(r),
+Arch.aarch64 => aarch64_reserved(r),
+};
+}
+
+pub fn known(arch: Arch) effects [alloc, trap] -> (static str, static str, static str) {
+return match arch {
+Arch.x86_64 => ("rax to r15, their parts such as eax and al, and xmm0 to xmm15", "reg, reg_abcd and xmm_reg, and `sym` for the name of a function or a static", "xmm_reg"),
+Arch.aarch64 => ("x0 to x30, their halves w0 to w30, and v0 to v31 with their parts q0, d0, s0, h0 and b0", "reg and vreg, and `sym` for the name of a function or a static", "vreg"),
+};
+}
+
+pub fn plan(arch: Arch, asm_2: &Asm, types: Span[Option[Type]], names2: &fn(&Symbol) effects [alloc, trap] -> String) effects [alloc, trap] -> Result[Plan, Wrong] {
+let whole = fn (what: str) -> Result[Plan, Wrong] {
+return Result.err(Wrong(operand: Option.none, what: String.from(what)));
+};
+let (o, gives) = (&asm_2.options, asm_2.operands.iter().any(fn (x: &AsmOperand) -> bool {
+return x.output.is_some();
+}));
+match o {
+_ if (o.no_memory and o.read_only) => {
+return whole("`nomem` says that no memory is used, and `readonly` that some is read");
+}
+_ if (o.pure and (not (o.no_memory or o.read_only))) => {
+return whole("`pure` assembly says how it uses memory: add `nomem` or `readonly`");
+}
+_ if (o.pure and (not gives)) => {
+return whole("`pure` assembly does nothing but give a result, and this gives none");
+}
+_ if (o.pure and o.no_return) => {
+return whole("assembly that does not return cannot be `pure`");
+}
+_ if (o.no_return and gives) => {
+return whole("assembly that does not return gives no results");
+}
+_ => {
+
+}
+}
+let (all2, classes, floats2) = known(arch);
+var registers: Vec[Option[Reg]] = Vec[Option[Reg]].filled(asm_2.operands.len(), Option.none);
+var used: Vec[(Reg, Option[usize], Option[usize])] = Vec[(Reg, Option[usize], Option[usize])].new();
+label loop_ for (i, x2) in asm_2.operands.iter().enumerate() {
+let wrong2 = fn [i] (what2: String) -> Result[Plan, Wrong] {
+return Result.err(Wrong(operand: Option.some(i), what: what2));
+};
+let ty2: Option[Type] = support.option_flatten(types.get(i).copied());
+var vector: bool;
+match &x2.register {
+Register.symbol(_) => {
+continue loop_;
+}
+Register.named(name2) => {
+let r: Reg = asm_named(arch, name2.as_str()) orelse {
+return wrong2(String.format(f"{arch.shown()} has no register `{name2}` for operands; they are {all2}"));
+};
+match reserved(arch, r) {
+Option.some(why) => {
+return wrong2(String.format(f"`{name2}` {why}, and cannot be an operand"));
+}
+_ => {
+}
+}
+registers[i] = Option.some(r);
+var got: usize;
+match used.iter().position(fn [r] (u: &(Reg, Option[usize], Option[usize])) -> bool {
+return u.0 == r;
+}) {
+Option.some(x3) => {
+got = x3;
+}
+Option.none => {
+var value2: usize;
+{
+used.push((r, Option.none, Option.none));
+value2 = used.len() - 1;
+}
+got = value2;
+}
+}
+let at2: usize = got;
+let u2 = &mut used[at2];
+let writes: bool = x2.output.is_some() or x2.input.is_none();
+if (x2.input.is_some() and u2.1.replace(i).is_some()) or (writes and u2.2.replace(i).is_some()) {
+return wrong2(String.format(f"the register `{name2}` is used by another operand"));
+}
+match (u2.1, u2.2) {
+(Option.some(a), Option.some(b)) => {
+if a != b {
+if not asm_2.operands[b].late {
+return wrong2(String.format(f"`{name2}` is written while the inputs are still read; use `lateout`, or `inout` for both"));
+}
+}
+}
+_ => {
+}
+}
+vector = r is Reg.vector(_);
+}
+Register.class(c) => {
+if x2.input.is_none() and x2.output.is_none() {
+return wrong2(String.format(f"an operand without a place names the register that is overwritten, and `{c}` is a class of registers"));
+}
+vector = match class(arch, c.as_str()) {
+Option.some(list2) => list2[0] is Reg.vector(_),
+Option.none => return wrong2(String.format(f"{arch.shown()} has no register class `{c}`; the classes are {classes}")),
+};
+}
+}
+let ty3: Type = ty2 orelse {
+continue;
+};
+let fits2: bool = match ty3 {
+Type.f32 | Type.f64 => vector,
+Type.vector(_, _) => vector and (ty3.size() == 16),
+Type.i128 => false,
+_ => not vector,
+};
+if not fits2 {
+return wrong2(vector ? String.from("a vector register holds an `f32` or an `f64`; use `reg`") : (ty3.is_float() ? String.format(f"a float goes in a vector register; use `{floats2}`") : String.from("this does not fit a register")));
+}
+}
+for (i2, x4) in asm_2.operands.iter().enumerate() {
+var c2: &String;
+match &x4.register {
+Register.class(c3) => {
+c2 = c3;
+}
+_ => {
+continue;
+}
+}
+let taken2 = fn [&used, &registers] (r2: Reg) -> bool {
+return used.iter().any(fn [r2] (u3: &(Reg, Option[usize], Option[usize])) -> bool {
+return u3.0 == r2;
+}) or registers.contains(&Option.some(r2));
+};
+let free: Option[Reg] = (class(arch, c2.as_str()) orelse trap("it is known")).into_iter().find(fn [&taken2] (r3: &Reg) -> bool {
+return not taken2(*r3);
+});
+let r4: Reg = free orelse {
+return Result.err(Wrong(operand: Option.some(i2), what: String.format(f"no register of the class `{c2}` is left")));
+};
+registers[i2] = Option.some(r4);
+}
+let shown3: Vec[AsmShown] = asm_2.operands.iter().zip(registers.iter()).enumerate().map(fn [names2, types] (p0: (usize, (&AsmOperand, &Option[Reg]))) -> AsmShown {
+let (i3, (x5, r5)) = p0;
+match &x5.register {
+Register.symbol(s) => {
+let first: String = quoted(names2(s).as_str());
+var value3: String;
+match s {
+Symbol.data(_, by) if ((*by) != 0) => {
+let shown2 = support.with_sign(*by);
+value3 = String.format(f"{shown2}");
+}
+_ => {
+value3 = String.new();
+}
+}
+return AsmShown.name(String.format(f"{first}{value3}"));
+}
+_ => {
+return AsmShown.register(((*r5) orelse trap("each operand has one now")), support.option_flatten(types.get(i3).copied()).map(fn (x6: Type) -> u32 {
+return x6.size();
+}) orelse 8);
+}
+}
+}).collect[Vec[AsmShown]]();
+var got2: Result[String, Wrong];
+match template(arch, asm_2.template.as_str(), shown3.span()) {
+Result.ok(x7) => {
+got2 = Result.ok(x7);
+}
+Result.err(e2) => {
+got2 = Result.err(Wrong(operand: Option.none, what: e2));
+}
+}
+let text2: String = (got2.get() catch e3 => return Result.err(e3));
+return Result.ok(Plan(arch: arch, registers: registers, text: text2));
+}
+
+pub enum AsmShown {
+    register(Reg, u32),
+    name(String),
+}
+
+pub fn quoted(name2: str) effects [alloc, trap] -> String {
+let plain2: bool = name2.chars().all(fn (c: char) -> bool {
+return c.is_ascii_alphanumeric() or (c is '_' | '.' | '$');
+}) and (not name2.starts_with(fn (c2: char) -> bool {
+return c2.is_ascii_digit();
+}));
+return plain2 ? String.from(name2) : String.format(f"\"{name2}\"");
+}
+
+pub fn template(arch: Arch, text2: str, operands: Span[AsmShown]) effects [alloc, trap] -> Result[String, String] {
+var out: String = String.new();
+var rest = text2;
+loop {
+match rest.find(['{', '}']) {
+Option.some(i) => {
+out.push_str(rest[0..i]);
+let (brace, after2) = rest[i..rest.len()].split_at(1);
+match after2.strip_prefix(brace) {
+Option.some(after3) => {
+out.push_str(brace);
+rest = after3;
+continue;
+}
+_ => {
+}
+}
+var inside2: str;
+var after4: str;
+match after2.split_once('}').filter(fn [brace] (unused0: &(str, str)) -> bool {
+return brace == "{";
+}) {
+Option.some((inside3, after5)) => {
+inside2 = inside3;
+after4 = after5;
+}
+_ => {
+return Result.err(String.format(f"a `{brace}` in the template has no partner; one that is meant as such is written `{brace}{brace}`"));
+}
+}
+rest = after4;
+let (number2, letter) = inside2.split_once(':') orelse (inside2, "");
+var got: Result[usize, String];
+match support.parsed[usize](number2) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(_) => {
+got = Result.err(String.format(f"`{{{inside2}}}` names no operand; operands are `{{0}}`, `{{1}}` and so on"));
+}
+}
+let k2: usize = (got.get() catch e2 => return Result.err(e2));
+let operand = operands.get(k2) orelse {
+let shown2: String = (operands.len() == 1) ? String.from("is one") : String.format(f"are {operands.len()}");
+return Result.err(String.format(f"the template names the operand {k2}, and there {shown2}"));
+};
+var shown3: String;
+match operand {
+AsmShown.name(n) if letter.is_empty() => {
+shown3 = n.clone();
+}
+AsmShown.name(_) => {
+return Result.err(String.format(f"`{{{inside2}}}`: a name has no parts"));
+}
+AsmShown.register(r, bytes2) if letter.is_empty() => {
+shown3 = asm_name(arch, *r, *bytes2);
+}
+AsmShown.register(r2, _) => {
+var got2: Result[String, String];
+match view(arch, *r2, letter) {
+Option.some(x2) => {
+got2 = Result.ok(x2);
+}
+Option.none => {
+got2 = Result.err(String.format(f"`{{{inside2}}}`: the register has no part `{letter}`"));
+}
+}
+shown3 = (got2.get() catch e4 => return Result.err(e4));
+}
+}
+out.push_str(shown3.as_str());
+}
+_ => {
+break;
+}
+}
+}
+out.push_str(rest);
+return Result.ok(out);
+}
+
+pub const STRIDE: u32 = 16;
+
+pub fn extensions(target2: static &Target, features2: &Features) effects [alloc, trap] -> String {
+let name2 = fn (f: str) -> Option[str] {
+return match f {
+"paca" => Option.some("pauth"),
+"bti" => Option.none,
+f2 => Option.some(f2),
+};
+};
+if target2.arch != Arch.aarch64 {
+return String.new();
+}
+return features2.iter().filter_map(fn [&name2] (x: str) -> Option[str] {
+return name2(x);
+}).map(fn (f3: str) -> String {
+return String.format(f"    .arch_extension {f3}\n");
+}).collect[String]();
+}
+
+pub fn asm_header(target2: static &Target, features2: &Features) effects [alloc, trap] -> String {
+let syntax2 = (target2.arch == Arch.x86_64) ? "    .intel_syntax noprefix\n" : "";
+let frames = target2.hosted() ? "" : "    .cfi_sections .debug_frame\n";
+return String.format(f"{syntax2}{extensions(target2, features2)}{frames}    .text\n");
+}
+
+pub const FOOTER: static str = "    .section .note.GNU-stack,\"\",%progbits\n";
+
+pub fn function(symbol: str, asm_2: &Asm, plan2: &Plan, types: Span[Option[Type]]) effects [alloc, trap] -> (String, usize) {
+let value: (String, String) = match plan2.arch {
+Arch.x86_64 => x86_64_around(asm_2, plan2, types),
+Arch.aarch64 => aarch64_around(asm_2, plan2, types),
+};
+let (before, after2) = value;
+let rest: AsmFrame = AsmFrame.default();
+return wrapped(&AsmFrame(symbol: symbol, linkage: rest.linkage, section: rest.section, align: rest.align), String.format(f"    .cfi_startproc\n{before}").as_str(), plan2.text.as_str(), String.format(f"{after2}    .cfi_endproc\n").as_str());
+}
+
+@derive(Clone, Copy)
+pub ref struct AsmFrame {
+    pub symbol: str,
+    pub linkage: Linkage,
+    pub section: Option[str],
+    pub align: u32,
+}
+
+pub fn naked(frame2: &AsmFrame, plan2: &Plan) effects [alloc, trap] -> (String, usize) {
+return wrapped(frame2, "", plan2.text.as_str(), "");
+}
+
+pub fn wrapped(frame2: &AsmFrame, before: str, text2: str, after2: str) effects [alloc, trap] -> (String, usize) {
+let name2: String = String.format(f"\"{frame2.symbol}\"");
+var got: (String, str);
+match frame2.section {
+Option.some(x) => {
+got = (String.format(f"    .section \"{x}\",\"axR\",%progbits\n"), "    .text\n");
+}
+Option.none => {
+got = (String.new(), "");
+}
+}
+let (section, back) = got;
+let align: u32 = (frame2.align == 0) ? 16 : frame2.align;
+let hidden: String = frame2.linkage.is_exported() ? String.new() : String.format(f"    .hidden {name2}\n");
+let seen2 = (frame2.linkage == Linkage.weak) ? "weak" : "globl";
+let first: String = String.format(f"{section}    .balign {align}\n    .{seen2} {name2}\n{hidden}    .type {name2}, %function\n{name2}:\n{before}");
+let line: usize = first.lines().count();
+return (String.format(f"{first}{text2}\n{after2}    .size {name2}, . - {name2}\n{back}"), line);
+}
+
+pub fn moved(asm_2: &Asm, plan2: &Plan, types: Span[Option[Type]], reads: bool) effects [alloc, trap] -> IntoIter[(Reg, Type, u32)] {
+let which = fn [reads, asm_2] (i: &usize) -> bool {
+return reads ? asm_2.operands[*i].input.is_some() : asm_2.operands[*i].output.is_some();
+};
+return (0_usize..plan2.registers.len()).filter(fn [&which] (x: &usize) -> bool {
+return which(x);
+}).map(fn [plan2, types] (i2: usize) -> (Reg, Type, u32) {
+return ((plan2.registers[i2] orelse trap("a name is no value")), (types[i2] orelse trap("an operand that takes or gives something has a type")), u32.truncate(i2) * STRIDE);
+}).collect[Vec[(Reg, Type, u32)]]().into_iter();
+}
+
+pub const PLATFORM: u8 = 18;
+
+pub const BASE: u8 = 19;
+
+pub const FRAME: u8 = 29;
+
+pub fn aarch64_named(name2: str) effects [alloc, trap] -> Option[Reg] {
+let number2 = fn [name2] (prefix: str, most2: u8) -> Option[u8] {
+let n2: u8 = (support.parsed[u8]((name2.strip_prefix(prefix) orelse return Option.none)).ok().filter(fn [most2] (n: &u8) -> bool {
+return (*n) <= most2;
+}) orelse return Option.none);
+return (name2 == String.format(f"{prefix}{n2}").as_str()) ? Option.some(n2) : Option.none;
+};
+var got: Option[u8];
+match number2("x", 30) {
+Option.some(x) => {
+got = Option.some(x);
+}
+Option.none => {
+got = number2("w", 30);
+}
+}
+match got {
+Option.some(n3) => {
+return Option.some(Reg.general(n3));
+}
+_ => {
+}
+}
+let few = ["v", "q", "d", "s", "h", "b"];
+return few.iter().find_map(fn [&number2] (p: &str) -> Option[u8] {
+return number2(*p, 31);
+}).map(fn (x2: u8) -> Reg {
+return Reg.vector(x2);
+});
+}
+
+pub fn aarch64_name(r: Reg, bytes2: u32) effects [alloc, trap] -> String {
+match r {
+Reg.general(i) => {
+return String.format(f"{(bytes2 == 8) ? "x" : "w"}{i}");
+}
+Reg.vector(i2) => {
+let value: static str = match bytes2 {
+1 => "b",
+2 => "h",
+4 => "s",
+8 => "d",
+_ => "q",
+};
+return String.format(f"{value}{i2}");
+}
+}
+}
+
+pub fn aarch64_view(r: Reg, letter: str) effects [alloc, trap] -> Option[String] {
+return match r {
+Reg.general(i) => (letter is "x" | "w") ? Option.some(String.format(f"{letter}{i}")) : Option.none,
+Reg.vector(i2) => (letter is "v" | "q" | "d" | "s" | "h" | "b") ? Option.some(String.format(f"{letter}{i2}")) : Option.none,
+};
+}
+
+pub fn aarch64_class(name2: str) effects [alloc, trap] -> Option[Vec[Reg]] {
+let vectors = fn (n: u8) -> Vec[Reg] {
+return (0_u8..8).chain(16_u8..32).chain(8_u8..16).filter(fn [n] (v: &u8) -> bool {
+return (*v) < n;
+}).map(fn (x: u8) -> Reg {
+return Reg.vector(x);
+}).collect[Vec[Reg]]();
+};
+let value: Vec[Reg] = match name2 {
+"reg" => (0_u8..18).chain(20_u8..29).chain([30_u8].into_iter()).map(fn (x2: u8) -> Reg {
+return Reg.general(x2);
+}).collect[Vec[Reg]](),
+"vreg" => vectors(32),
+"vreg_low16" => vectors(16),
+_ => return Option.none,
+};
+return Option.some(value);
+}
+
+pub fn aarch64_reserved(r: Reg) effects [alloc, trap] -> Option[static str] {
+return match r {
+Reg.general(PLATFORM) => Option.some("belongs to the system on some machines"),
+Reg.general(BASE) => Option.some("may be needed by the compiler itself"),
+Reg.general(FRAME) => Option.some("holds the frame of the function"),
+_ => Option.none,
+};
+}
+
+pub fn aarch64_around(asm_2: &Asm, plan2: &Plan, types: Span[Option[Type]]) effects [alloc, trap] -> (String, String) {
+var out: String = String.from("    stp x29, x30, [sp, #-16]!\n    .cfi_def_cfa_offset 16\n    .cfi_offset x29, -16\n    .cfi_offset x30, -8\n    mov x29, x0\n");
+var list2: Vec[&Reg] = Vec.new();
+for x in plan2.registers.iter() {
+match x {
+Option.some(x2) => {
+list2.push(x2);
+}
+Option.none => {
+}
+}
+}
+let kept2: Vec[Reg] = list2.into_iter().copied().filter(fn (r: &Reg) -> bool {
+return r is Reg.general(19..=28) | Reg.vector(8..=15);
+}).collect[Vec[Reg]]();
+for r2 in &kept2 {
+let _ = out.write(f"    str {aarch64_name(*r2, 8)}, [sp, #-16]!\n    .cfi_adjust_cfa_offset 16\n    .cfi_rel_offset {aarch64_name(*r2, 8)}, 0\n");
+}
+let each = fn [asm_2, plan2, types] (out2: &mut String, load: bool) {
+for (r3, ty2, at2) in moved(asm_2, plan2, types, load) {
+let size2: u32 = ty2.size();
+var part: static str;
+if r3 is Reg.general(_) {
+part = match size2 {
+1 => "b",
+2 => "h",
+_ => "",
+};
+} else {
+part = "";
+}
+let _ = out2.write(f"    {load ? "ldr" : "str"}{part} {aarch64_name(r3, size2)}, [x29, #{at2}]\n");
+}
+};
+each(&mut out, true);
+if asm_2.options.no_return {
+return (out, String.from("    udf #0\n"));
+}
+var end2: String = String.new();
+each(&mut end2, false);
+for r4 in kept2.iter().rev() {
+let _ = end2.write(f"    ldr {aarch64_name(*r4, 8)}, [sp], #16\n    .cfi_adjust_cfa_offset -16\n    .cfi_restore {aarch64_name(*r4, 8)}\n");
+}
+end2.push_str("    ldp x29, x30, [sp], #16\n    .cfi_def_cfa_offset 0\n    .cfi_restore x29\n    .cfi_restore x30\n    ret\n");
+return (out, end2);
+}
+
+pub fn start(target2: static &Target, features2: &Features) effects [alloc, trap] -> String {
+return match target2.arch {
+Arch.x86_64 => x86_64_start(target2, features2),
+Arch.aarch64 if target2.kernel => AARCH64_START.replace(AARCH64_FLOATS, ""),
+Arch.aarch64 => String.from(AARCH64_START),
+};
+}
+
+pub fn x86_64_start(target2: static &Target, features2: &Features) effects [alloc, trap] -> String {
+var out: String = String.from("    lea rsp, [rip + {1}]\n    xor ebp, ebp\n");
+if not target2.kernel {
+x86_64_floats(&mut out, features2);
+}
+let shown2 = "    cld\n    lea rdi, [rip + {2}]\n    lea rcx, [rip + {3}]\n    sub rcx, rdi\n    shr rcx, 3\n    xor eax, eax\n    rep stosq\n    call {0}\n    ud2";
+return String.format(f"{out}{shown2}");
+}
+
+pub fn x86_64_floats(out: &mut String, features2: &Features) effects [alloc, trap] {
+out.push_str("    mov rax, cr0\n    and eax, 0xfffffffb\n    or eax, 2\n    mov cr0, rax\n    mov rax, cr4\n    or eax, 0x600\n    mov cr4, rax\n");
+if features2.has("avx") {
+let known2: i32 = features2.has("avx512f") ? 0xe7 : 7;
+let _ = out.write(f"    or eax, 0x40000\n    mov cr4, rax\n    xor ecx, ecx\n    xgetbv\n    or eax, {known2}\n    xsetbv\n");
+}
+}
+
+pub const AARCH64_FLOATS: static str = "    mov x0, #(3 << 20)\n    msr cpacr_el1, x0\n    isb\n";
+
+pub const AARCH64_START: static str = "    mrs x0, CurrentEL\n    cmp x0, #8\n    b.ne 1f\n    mov x0, #(1 << 31)\n    msr hcr_el2, x0\n    mrs x0, cnthctl_el2\n    orr x0, x0, #3\n    msr cnthctl_el2, x0\n    msr cntvoff_el2, xzr\n    mov x0, #0x0800\n    movk x0, #0x30d0, lsl #16\n    msr sctlr_el1, x0\n    mov x0, #0x3c5\n    msr spsr_el2, x0\n    adr x0, 1f\n    msr elr_el2, x0\n    eret\n1:  msr spsel, #1\n    mov x0, #(3 << 20)\n    msr cpacr_el1, x0\n    isb\n    adrp x0, {1}\n    add x0, x0, :lo12:{1}\n    mov sp, x0\n    adrp x0, {2}\n    add x0, x0, :lo12:{2}\n    adrp x1, {3}\n    add x1, x1, :lo12:{3}\n2:  cmp x0, x1\n    b.hs 3f\n    str xzr, [x0], #8\n    b 2b\n3:  mov x29, xzr\n    mov x30, xzr\n    b {0}";
+
+pub fn handler(target2: static &Target, features2: &Features, params2: usize) effects [alloc, trap] -> String {
+return match target2.arch {
+Arch.x86_64 => x86_64_handler(target2, features2, params2),
+Arch.aarch64 => aarch64_handler(target2, params2),
+};
+}
+
+pub static PUSHED: [static str; 15] = ["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rbx", "rbp", "r12", "r13", "r14", "r15"];
+
+pub static FRAMED: [static str; 15] = ["rax", "rcx", "rdx", "rbx", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
+
+pub fn x86_64_handler(target2: static &Target, features2: &Features, params2: usize) effects [alloc, trap] -> String {
+var out: String = String.new();
+if params2 == 1 {
+out.push_str("    push 0\n");
+}
+let saved = (params2 == 0) ? PUSHED.span()[0..9] : FRAMED.span();
+for r in saved {
+let _ = out.write(f"    push {r}\n");
+}
+let value: (static str, i32, i32, static str) = match () {
+_ if target2.kernel => ("", 0, 0, ""),
+_ if features2.has("avx512f") => ("zmm", 32, 64, "vmovups"),
+_ if features2.has("avx") => ("ymm", 16, 32, "vmovups"),
+_ => ("xmm", 16, 16, "movups"),
+};
+let (register, count2, bytes2, instruction) = value;
+let masks: i32 = features2.has("avx512f") ? 8 : 0;
+let mask2 = features2.has("avx512bw") ? "kmovq" : "kmovw";
+let odd: i32 = (params2 == 0) ? 0 : 8;
+let space: i32 = ((count2 * bytes2) + (8 * masks)) + (target2.kernel ? 0 : 16);
+if params2 > 0 {
+out.push_str("    mov rdi, rsp\n");
+}
+if params2 == 2 {
+let _ = out.write(f"    mov rsi, [rsp + {8 * FRAMED.len()}]\n");
+}
+let _ = out.write(f"    sub rsp, {space + odd}\n    cld\n");
+for i in 0_i32..count2 {
+let _ = out.write(f"    {instruction} [rsp + {16 + (i * bytes2)}], {register}{i}\n");
+}
+for i2 in 0_i32..masks {
+let _ = out.write(f"    {mask2} [rsp + {(16 + (count2 * bytes2)) + (8 * i2)}], k{i2}\n");
+}
+let (own, back) = target2.kernel ? ("", "") : ("    stmxcsr [rsp]\n    mov dword ptr [rsp + 4], 0x1f80\n    ldmxcsr [rsp + 4]\n", "    ldmxcsr [rsp]\n");
+let _ = out.write(f"{own}    call {{0}}\n{back}");
+for i3 in 0_i32..masks {
+let _ = out.write(f"    {mask2} k{i3}, [rsp + {(16 + (count2 * bytes2)) + (8 * i3)}]\n");
+}
+for i4 in 0_i32..count2 {
+let _ = out.write(f"    {instruction} {register}{i4}, [rsp + {16 + (i4 * bytes2)}]\n");
+}
+let _ = out.write(f"    add rsp, {space + odd}\n");
+for r2 in saved.iter().rev() {
+let _ = out.write(f"    pop {r2}\n");
+}
+if params2 > 0 {
+out.push_str("    add rsp, 8\n");
+}
+return String.format(f"{out}{"    iretq"}");
+}
+
+pub fn aarch64_handler(target2: static &Target, params2: usize) effects [alloc, trap] -> String {
+let saved: Vec[u32] = (params2 == 0) ? (0_u32..19).chain([30_u32].into_iter()).collect[Vec[u32]]() : (0_u32..31).collect[Vec[u32]]();
+let registers = target2.kernel ? TABLE_ASM_3.span() : TABLE_ASM_4.span();
+let state: usize = 8 * saved.len();
+let vectors: usize = (state + (8 * registers.len())).next_multiple_of(16);
+let space: usize = vectors + (target2.kernel ? 0 : (32 * 16));
+var out: String = String.format(f"    sub sp, sp, #{space}\n");
+let each = fn [&saved] (out2: &mut String, one: str, two: str) {
+for (i, pair) in saved.chunks(2).enumerate() {
+match pair {
+list2 if list2.len() == 2 => {
+let a = &list2[0];
+let b = &list2[1];
+out2.write(f"    {two} x{a}, x{b}, [sp, #{16 * i}]\n");
+}
+_ => {
+out2.write(f"    {one} x{pair[0]}, [sp, #{16 * i}]\n");
+}
+}
+}
+};
+let floats2 = fn [target2, vectors] (out3: &mut String, how: str) {
+for i2 in 0_usize..(target2.kernel ? 0 : 16) {
+let _ = out3.write(f"    {how} q{2 * i2}, q{(2 * i2) + 1}, [sp, #{vectors + (32 * i2)}]\n");
+}
+};
+each(&mut out, "str", "stp");
+for (i3, r) in registers.iter().enumerate() {
+let _ = out.write(f"    mrs x1, {r}\n    str x1, [sp, #{state + (8 * i3)}]\n");
+}
+floats2(&mut out, "stp");
+if not target2.kernel {
+out.push_str("    msr fpcr, xzr\n");
+}
+if params2 > 0 {
+out.push_str("    mov x0, sp\n");
+}
+out.push_str("    bl {0}\n    msr daifset, #3\n");
+floats2(&mut out, "ldp");
+for (i4, r2) in registers.iter().enumerate() {
+let _ = out.write(f"    ldr x1, [sp, #{state + (8 * i4)}]\n    msr {r2}, x1\n");
+}
+each(&mut out, "ldr", "ldp");
+let _ = out.write(f"    add sp, sp, #{space}\n    eret");
+return out;
+}
+
+static TABLE_ASM_1: [static str; 2] = ["elr_el1", "spsr_el1"];
+
+static TABLE_ASM_2: [static str; 4] = ["elr_el1", "spsr_el1", "fpcr", "fpsr"];
+
+static TABLE_ASM_3: [static str; 2] = ["elr_el1", "spsr_el1"];
+
+static TABLE_ASM_4: [static str; 4] = ["elr_el1", "spsr_el1", "fpcr", "fpsr"];
+
+pub static GENERAL: [[static str; 4]; 16] = [["rax", "eax", "ax", "al"], ["rcx", "ecx", "cx", "cl"], ["rdx", "edx", "dx", "dl"], ["rbx", "ebx", "bx", "bl"], ["rsp", "esp", "sp", "spl"], ["rbp", "ebp", "bp", "bpl"], ["rsi", "esi", "si", "sil"], ["rdi", "edi", "di", "dil"], ["r8", "r8d", "r8w", "r8b"], ["r9", "r9d", "r9w", "r9b"], ["r10", "r10d", "r10w", "r10b"], ["r11", "r11d", "r11w", "r11b"], ["r12", "r12d", "r12w", "r12b"], ["r13", "r13d", "r13w", "r13b"], ["r14", "r14d", "r14w", "r14b"], ["r15", "r15d", "r15w", "r15b"]];
+
+pub const STACK: u8 = 4;
+
+pub const X86_64_FRAME: u8 = 5;
+
+pub static KEPT: [u8; 5] = [3_u8, 12, 13, 14, 15];
+
+pub static ORDER: [u8; 14] = [0_u8, 1, 2, 6, 7, 8, 9, 10, 11, 3, 12, 13, 14, 15];
+
+pub fn x86_64_named(name2: str) effects [alloc, trap] -> Option[Reg] {
+match GENERAL.iter().position(fn [name2] (names2: &[str; 4]) -> bool {
+return names2.contains(&name2);
+}) {
+Option.some(i) => {
+return Option.some(Reg.general(u8.truncate(i)));
+}
+_ => {
+}
+}
+let n2: u8 = (support.parsed[u8]((name2.strip_prefix("xmm") orelse return Option.none)).ok().filter(fn (n: &u8) -> bool {
+return (*n) < 16;
+}) orelse return Option.none);
+return (name2 == String.format(f"xmm{n2}").as_str()) ? Option.some(Reg.vector(n2)) : Option.none;
+}
+
+pub fn x86_64_name(r: Reg, bytes2: u32) effects [alloc, trap] -> String {
+match r {
+Reg.general(i) => {
+let first = GENERAL[usize.from(i)];
+let value: usize = match bytes2 {
+8 => 0,
+4 => 1,
+2 => 2,
+_ => 3,
+};
+return String.from(first[value]);
+}
+Reg.vector(i2) => {
+return String.format(f"xmm{i2}");
+}
+}
+}
+
+pub fn x86_64_view(r: Reg, letter: str) effects [alloc, trap] -> Option[String] {
+let value: String = match (r, letter) {
+(Reg.general(_), "r") => x86_64_name(r, 8),
+(Reg.general(_), "e") => x86_64_name(r, 4),
+(Reg.general(_), "x") => x86_64_name(r, 2),
+(Reg.general(_), "l") => x86_64_name(r, 1),
+(Reg.general(i), "h") if i is 0..4 => String.from(["ah", "ch", "dh", "bh"][usize.from(i)]),
+(Reg.vector(i2), "x") => String.format(f"xmm{i2}"),
+(Reg.vector(i3), "y") => String.format(f"ymm{i3}"),
+(Reg.vector(i4), "z") => String.format(f"zmm{i4}"),
+_ => return Option.none,
+};
+return Option.some(value);
+}
+
+pub fn x86_64_class(name2: str) effects [alloc, trap] -> Option[Vec[Reg]] {
+let value: Vec[Reg] = match name2 {
+"reg" | "reg_byte" => support.listed(ORDER.iter().copied().map(fn (x: u8) -> Reg {
+return Reg.general(x);
+})).to_vec(),
+"reg_abcd" => support.listed([0_u8, 1, 2, 3].iter().copied().map(fn (x2: u8) -> Reg {
+return Reg.general(x2);
+})).to_vec(),
+"xmm_reg" => (0_u8..16).map(fn (x3: u8) -> Reg {
+return Reg.vector(x3);
+}).collect[Vec[Reg]](),
+_ => return Option.none,
+};
+return Option.some(value);
+}
+
+pub fn x86_64_reserved(r: Reg) effects [alloc, trap] -> Option[static str] {
+return (r is Reg.general(STACK | X86_64_FRAME)) ? Option.some("holds the stack") : Option.none;
+}
+
+pub fn x86_64_around(asm_2: &Asm, plan2: &Plan, types: Span[Option[Type]]) effects [alloc, trap] -> (String, String) {
+var out: String = String.from("    push rbp\n    .cfi_def_cfa_offset 16\n    .cfi_offset rbp, -16\n    mov rbp, rdi\n");
+let kept2: Vec[u8] = KEPT.into_iter().filter(fn [plan2] (k2: &u8) -> bool {
+return plan2.registers.contains(&Option.some(Reg.general(*k2)));
+}).collect[Vec[u8]]();
+for k3 in &kept2 {
+let r: String = x86_64_name(Reg.general(*k3), 8);
+let _ = out.write(f"    push {r}\n    .cfi_adjust_cfa_offset 8\n    .cfi_rel_offset {r}, 0\n");
+}
+if (kept2.len() % 2) == 1 {
+out.push_str("    sub rsp, 8\n    .cfi_adjust_cfa_offset 8\n");
+}
+let each = fn [asm_2, plan2, types] (out2: &mut String, load: bool) {
+for (r2, ty2, at2) in moved(asm_2, plan2, types, load) {
+let size2: u32 = ty2.size();
+var how: static str;
+match r2 {
+Reg.vector(_) => {
+how = match size2 {
+4 => "movss",
+8 => "movsd",
+_ => "movdqu",
+};
+}
+Reg.general(_) => {
+how = "mov";
+}
+}
+let width: static str = match size2 {
+1 => "byte",
+2 => "word",
+4 => "dword",
+8 => "qword",
+_ => "xmmword",
+};
+let (register, memory2): (String, String) = (x86_64_name(r2, size2), String.format(f"{width} ptr [rbp + {at2}]"));
+let _ = load ? out2.write(f"    {how} {register}, {memory2}\n") : out2.write(f"    {how} {memory2}, {register}\n");
+}
+};
+each(&mut out, true);
+if asm_2.options.no_return {
+return (out, String.from("    ud2\n"));
+}
+var end2: String = String.new();
+each(&mut end2, false);
+if (kept2.len() % 2) == 1 {
+end2.push_str("    add rsp, 8\n    .cfi_adjust_cfa_offset -8\n");
+}
+for k4 in kept2.iter().rev() {
+let r3: String = x86_64_name(Reg.general(*k4), 8);
+let _ = end2.write(f"    pop {r3}\n    .cfi_adjust_cfa_offset -8\n    .cfi_restore {r3}\n");
+}
+end2.push_str("    pop rbp\n    .cfi_def_cfa_offset 8\n    ret\n");
+return (out, end2);
+}
+
+impl Plan {
+pub fn constraint(&self, i: usize, ty2: Option[Type]) effects [alloc, trap] -> Option[String] {
+let r: Reg = (self.registers[i] orelse return Option.none);
+let bytes2: u32 = match (self.arch, r, ty2) {
+(Arch.x86_64, _, _) | (_, Reg.general(_), Option.none) => 8,
+(_, Reg.vector(_), Option.none) => 16,
+(_, _, Option.some(t)) => t.size(),
+};
+return Option.some(String.format(f"{{{asm_name(self.arch, r, bytes2)}}}"));
+}
+
+}
+
+impl AsmFrame {
+pub fn default() effects [alloc, trap] -> static AsmFrame {
+return AsmFrame(symbol: "", linkage: make(), section: make(), align: make());
+}
+
+}
+

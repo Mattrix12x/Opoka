@@ -1,0 +1,5 @@
+// expect: hint: remove this `;`
+struct Pair {
+    a: u32,
+    b: u32,
+};

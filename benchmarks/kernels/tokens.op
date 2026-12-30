@@ -1,0 +1,87 @@
+//! Takes a text of 2.4 MB apart into words, numbers and signs, forty times: branches on bytes.
+
+use std.io;
+
+@derive(Copy, Clone)
+enum Token {
+    word(length: usize),
+    number(u64),
+    sign(u8),
+    end,
+}
+
+ref struct Lexer {
+    text: Span[u8],
+    at: usize,
+}
+
+fn is_letter(c: u8) -> bool {
+    return (c >= b'a' and c <= b'z') or (c >= b'A' and c <= b'Z') or c == b'_';
+}
+
+fn is_digit(c: u8) -> bool {
+    return c >= b'0' and c <= b'9';
+}
+
+impl Lexer {
+    fn next(&mut self) -> Token {
+        while self.at < self.text.len() and self.text[self.at] == b' ' {
+            self.at += 1;
+        }
+        if self.at == self.text.len() {
+            return Token.end;
+        }
+        let c: u8 = self.text[self.at];
+        if is_letter(c) {
+            let start: usize = self.at;
+            while self.at < self.text.len() and (is_letter(self.text[self.at]) or is_digit(
+                self.text[self.at],
+            )) {
+                self.at += 1;
+            }
+            return Token.word(length: self.at - start);
+        }
+        if is_digit(c) {
+            var n: u64 = 0;
+            while self.at < self.text.len() and is_digit(self.text[self.at]) {
+                n = n * 10 + u64.from(self.text[self.at] - b'0');
+                self.at += 1;
+            }
+            return Token.number(n);
+        }
+        self.at += 1;
+        return Token.sign(c);
+    }
+}
+
+fn main() effects [alloc, io, trap] {
+    var text: Vec[u8] = Vec.new();
+    for _ in 0..40000 {
+        for b in "let total_1 = 42 * (rate + 1024) - offset / 7 ; if x < 99 { y }".as_bytes() {
+            text.push(*b);
+        }
+    }
+    var words: u64 = 0;
+    var numbers: u64 = 0;
+    var signs: u64 = 0;
+    for _ in 0..40 {
+        var l: Lexer = Lexer(text: text.span(), at: 0);
+        loop {
+            match l.next() {
+                Token.word(length) => {
+                    words += u64.from(length);
+                }
+                Token.number(n) => {
+                    numbers += n;
+                }
+                Token.sign(c) => {
+                    signs += u64.from(c);
+                }
+                Token.end => {
+                    break;
+                }
+            }
+        }
+    }
+    io.println(f"{words} {numbers} {signs}");
+}

@@ -1,0 +1,55 @@
+//! Random numbers with a seed. The same seed gives the same numbers on every machine.
+
+use core.random.Random;
+
+@test
+fn a_seed_says_what_comes() {
+    var r: Random = Random.new(42);
+    let first: [u64; 3] = [r.next_u64(), r.next_u64(), r.next_u64()];
+    var again: Random = Random.new(42);
+    for x in first {
+        assert(again.next_u64() == x);
+    }
+    assert(
+        first == [
+            15_021_278_609_987_233_951,
+            5_881_210_131_331_364_753,
+            18_149_643_915_985_481_100,
+        ],
+    );
+    assert(r.split() != r);
+}
+
+@test
+fn numbers_are_in_their_range() effects [alloc, trap] {
+    var r: Random = Random.new(1);
+    var seen: [u32; 6] = [0; 6];
+    for _ in 0..6000 {
+        seen[usize.from(r.range(1_u8..=6)) - 1] += 1;
+        let x: f64 = r.range(-1.0..1.0);
+        assert(x >= -1.0 and x < 1.0 and r.unit() < 1.0 and r.range(-5_i64..-4) == -5);
+        assert(r.range(u64.MIN..=u64.MAX) != 0 and r.range(9_u16..=9) == 9);
+    }
+    for n in seen {
+        assert(n > 900 and n < 1100);
+    }
+}
+
+@test
+fn a_shuffle_keeps_all() effects [alloc, trap] {
+    var r: Random = Random.new(7);
+    var all: Vec[u32] = (0_u32..100).collect();
+    r.shuffle(all.span_mut());
+    assert(not all.span().is_sorted());
+    all.sort();
+    assert(all == (0_u32..100).collect());
+    assert(r.choose(all.span()).is_some() and r.choose(all[0..0]).is_none());
+    var sum: f64 = 0.0;
+    for _ in 0..10000 {
+        sum += r.normal();
+    }
+    assert((sum / 100.0).abs() < 4.0 and not r.chance(0.0) and r.chance(1.0));
+    var bytes: [u8; 11] = [0; 11];
+    r.fill(bytes.span_mut());
+    assert(bytes != [0; 11]);
+}

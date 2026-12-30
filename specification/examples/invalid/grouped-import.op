@@ -1,0 +1,2 @@
+// expect: hint: `use` imports one item
+use std.collections.{HashMap, Set};

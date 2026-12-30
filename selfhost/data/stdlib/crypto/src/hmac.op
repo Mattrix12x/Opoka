@@ -1,0 +1,125 @@
+//! HMAC (RFC 2104), which shows that a message comes from somebody who has the key, and what is made of it: HKDF (RFC 5869)
+//! and PBKDF2 (RFC 8018).
+
+use crypto.digest.Digest;
+use crypto.sha2.Sha256;
+use crypto.sha2.Sha512;
+
+/// An HMAC with a hash function, for messages that come in parts: `Hmac[Sha256].new(key)`.
+@derive(Clone)
+pub struct Hmac[D: Digest] {
+    inner: D,
+    outer: D,
+}
+
+impl[D: Digest] Hmac[D] {
+    pub fn new(key: Span[u8]) -> Hmac[D] {
+        var block: [u8; 144] = [0; 144];
+        if key.len() > D.BLOCK {
+            var h: D = D.new();
+            h.update(key);
+            h.write_to(block.span_mut().split_at_mut(D.SIZE).0);
+        } else {
+            block.span_mut().split_at_mut(key.len()).0.copy_from(key);
+        }
+        for b in block.span_mut() {
+            *b ^= 0x36;
+        }
+        var inner: D = D.new();
+        inner.update(block[0..D.BLOCK]);
+        for b in block.span_mut() {
+            *b ^= 0x36 ^ 0x5c;
+        }
+        var outer: D = D.new();
+        outer.update(block[0..D.BLOCK]);
+        return Hmac(inner: inner, outer: outer);
+    }
+
+    pub fn update(&mut self, data: Span[u8]) {
+        self.inner.update(data);
+    }
+
+    /// Writes the code for all that has come to as many bytes as the hash has.
+    pub fn write_to(self, out: SpanMut[u8]) {
+        var hash: [u8; 64] = [0; 64];
+        self.inner.write_to(hash.span_mut().split_at_mut(D.SIZE).0);
+        var outer: D = self.outer;
+        outer.update(hash[0..D.SIZE]);
+        outer.write_to(out);
+    }
+}
+
+/// The HMAC-SHA-256 of a message. Compare it with `crypto.digest.equal`.
+pub fn hmac_sha256(key: Span[u8], message: Span[u8]) -> [u8; 32] {
+    var h: Hmac[Sha256] = Hmac.new(key);
+    h.update(message);
+    var out: [u8; 32] = [0; 32];
+    h.write_to(out.span_mut());
+    return out;
+}
+
+/// The HMAC-SHA-512 of a message.
+pub fn hmac_sha512(key: Span[u8], message: Span[u8]) -> [u8; 64] {
+    var h: Hmac[Sha512] = Hmac.new(key);
+    h.update(message);
+    var out: [u8; 64] = [0; 64];
+    h.write_to(out.span_mut());
+    return out;
+}
+
+/// HKDF with SHA-256: fills `out` with keys that are made of a secret, for a purpose that `info` names. It has at most
+/// 8160 bytes. A password is no such secret; `pbkdf2_sha256` is for those.
+pub fn hkdf_sha256(secret: Span[u8], salt: Span[u8], info: Span[u8], out: SpanMut[u8]) {
+    assert(out.len() <= 255 * 32);
+    let key: Hmac[Sha256] = Hmac.new(hmac_sha256(salt, secret).span());
+    var last: [u8; 32] = [0; 32];
+    var n: u8 = 0;
+    var i: usize = 32;
+    for b in out {
+        if i == 32 {
+            var h: Hmac[Sha256] = key.clone();
+            if n > 0 {
+                h.update(last.span());
+            }
+            h.update(info);
+            n += 1;
+            h.update([n].span());
+            h.write_to(last.span_mut());
+            i = 0;
+        }
+        *b = last[i];
+        i += 1;
+    }
+}
+
+/// PBKDF2 with HMAC-SHA-256: fills `out` with a key made of a password. `rounds` makes guessing slow; OWASP asked for
+/// 600,000 in 2023. The salt is random and different for each password, and is kept next to the result.
+pub fn pbkdf2_sha256(password: Span[u8], salt: Span[u8], rounds: u32, out: SpanMut[u8]) {
+    assert(rounds > 0);
+    let key: Hmac[Sha256] = Hmac.new(password);
+    var block: [u8; 32] = [0; 32];
+    var n: u32 = 0;
+    var i: usize = 32;
+    for b in out {
+        if i == 32 {
+            n += 1;
+            var h: Hmac[Sha256] = key.clone();
+            h.update(salt);
+            h.update(n.to_be_bytes().span());
+            var u: [u8; 32] = [0; 32];
+            h.write_to(u.span_mut());
+            block = u;
+            for _ in 1..rounds {
+                h = key.clone();
+                h.update(u.span());
+                h.write_to(u.span_mut());
+                for k in 0..32_usize {
+                    block[k] ^= u[k];
+                }
+            }
+            i = 0;
+        }
+        *b = block[i];
+        i += 1;
+    }
+}

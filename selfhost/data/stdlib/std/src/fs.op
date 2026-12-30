@@ -1,0 +1,380 @@
+//! Files and directories. Paths are texts with `/` between their parts, and `alloc.path` takes them apart.
+
+use alloc.path.join;
+use alloc.path.parent;
+use core.fmt.Args;
+use core.time.Duration;
+use std.io;
+use std.io.Error;
+use std.io.ErrorKind;
+use std.sys;
+use std.sys.Change;
+use std.sys.Facts;
+use std.sys.Mode;
+
+/// A path as the system wants it, with a 0 at the end. One with a 0 inside means another file there, so it is refused.
+fn for_system(path: str) fails Error effects [alloc, trap] -> Vec[u8] {
+    if path.contains('\0') {
+        fail Error(kind: ErrorKind.not_found, path: String.from(path));
+    }
+    var bytes: Vec[u8] = path.as_bytes().to_vec();
+    bytes.push(0);
+    return bytes;
+}
+
+/// What can be written to a file: a text or bytes.
+pub trait Contents {
+    fn bytes(&self) effects [] -> Span[u8] in self;
+}
+
+impl Contents for str {
+    fn bytes(&self) effects [] -> Span[u8] in self {
+        return self.as_bytes();
+    }
+}
+
+impl Contents for &String {
+    fn bytes(&self) effects [] -> Span[u8] in self {
+        return self.as_bytes();
+    }
+}
+
+impl Contents for Span[u8] {
+    fn bytes(&self) effects [] -> Span[u8] in self {
+        return *self;
+    }
+}
+
+impl Contents for &Vec[u8] {
+    fn bytes(&self) effects [] -> Span[u8] in self {
+        return self.span();
+    }
+}
+
+/// An open file. It is closed when the value ends.
+pub struct File {
+    fd: i32,
+    path: String,
+}
+
+impl File {
+    /// Opens a file to read it.
+    pub fn open(path: str) fails Error effects [alloc, io, trap] -> File {
+        return try File.with_mode(path, Mode.read);
+    }
+
+    /// Opens a file to write it. If it is there, it is emptied first, and otherwise it is made.
+    pub fn create(path: str) fails Error effects [alloc, io, trap] -> File {
+        return try File.with_mode(path, Mode.write);
+    }
+
+    /// Makes a file to write it, and fails if it is there already.
+    pub fn create_new(path: str) fails Error effects [alloc, io, trap] -> File {
+        return try File.with_mode(path, Mode.new);
+    }
+
+    /// Opens a file to write behind what it has. If it is not there, it is made.
+    pub fn append(path: str) fails Error effects [alloc, io, trap] -> File {
+        return try File.with_mode(path, Mode.append);
+    }
+
+    fn with_mode(path: str, mode: Mode) fails Error effects [alloc, io, trap] -> File {
+        let name: Vec[u8] = try for_system(path);
+        unsafe("the name ends with 0") {
+            let fd: i32 = sys.open_file(name.span().ptr(), mode) catch e => fail Error.from_code(
+                e,
+                path,
+            );
+            return File(fd: fd, path: String.from(path));
+        }
+    }
+
+    fn wrong(&self, code: i32) effects [alloc, trap] -> Error {
+        return Error.from_code(code, self.path.as_str());
+    }
+
+    /// Reads at most as many bytes as there is space for, and says how many. 0 means that the file ends here.
+    pub fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, io, trap] -> usize {
+        return sys.receive(self.fd, into) catch e => fail self.wrong(e);
+    }
+
+    /// Reads all that is left.
+    pub fn read_to_end(&mut self) fails Error effects [alloc, io, trap] -> Vec[u8] {
+        let size: u64 = size_of_file(self.path.as_str());
+        return io.read_to_end(self.fd, usize.saturate(size)) catch e => fail self.wrong(e);
+    }
+
+    /// Writes all of a text or of some bytes.
+    pub fn write_all[ref C: Contents](
+        &mut self,
+        contents: C,
+    ) fails Error effects [alloc, io, trap] {
+        var rest: Span[u8] = contents.bytes();
+        while not rest.is_empty() {
+            let count: usize = sys.send(self.fd, rest) catch e => fail self.wrong(e);
+            rest = rest[count..rest.len()];
+        }
+    }
+
+    /// Writes an f-string.
+    pub fn write[effect E](&mut self, args: Args[E]) fails Error effects [alloc, io, trap, E] {
+        let text: String = String.format(args);
+        try self.write_all(text.as_str());
+    }
+
+    /// Goes to a byte, counted from the start.
+    pub fn seek(&mut self, to: u64) fails Error effects [alloc, io, trap] {
+        let _ = sys.move_to(self.fd, i64.saturate(to), 0) catch e => fail self.wrong(e);
+    }
+
+    /// Closes the file, and fails if the system could not keep what was written.
+    @allow(needless_effect, "what a file is told is input and output")
+    pub fn close(self) fails Error effects [alloc, io, trap] {
+        var file: File = self;
+        let fd: i32 = core.mem.replace(&mut file.fd, -1);
+        sys.close_file(fd) catch e => fail file.wrong(e);
+    }
+}
+
+impl io.Read for File {
+    fn read(&mut self, into: SpanMut[u8]) fails Error effects [alloc, io, trap] -> usize {
+        return sys.receive(self.fd, into) catch e => fail self.wrong(e);
+    }
+}
+
+impl io.Write for File {
+    fn write_all(&mut self, bytes: Span[u8]) fails Error effects [alloc, io, trap] {
+        var rest: Span[u8] = bytes;
+        while not rest.is_empty() {
+            let count: usize = sys.send(self.fd, rest) catch e => fail self.wrong(e);
+            rest = rest[count..rest.len()];
+        }
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) effects [] {
+        if self.fd >= 0 {
+            sys.close_file(self.fd) catch _ {
+                // Nobody is there to hear about it any more, and the descriptor is gone either way.
+            };
+        }
+    }
+}
+
+fn size_of_file(path: str) effects [alloc, io, trap] -> u64 {
+    let m: Metadata = metadata(path) catch _ => return 0;
+    return m.len();
+}
+
+/// All bytes of a file.
+pub fn read(path: str) fails Error effects [alloc, io, trap] -> Vec[u8] {
+    var file: File = try File.open(path);
+    return try file.read_to_end();
+}
+
+/// The text in a file, which has to be UTF-8.
+pub fn read_to_string(path: str) fails Error effects [alloc, io, trap] -> String {
+    let bytes: Vec[u8] = try read(path);
+    return String.from_utf8(bytes) orelse fail Error(
+        kind: ErrorKind.not_text,
+        path: String.from(path),
+    );
+}
+
+/// Makes a file with a text or with bytes. What was in it before is gone.
+pub fn write[ref C: Contents](path: str, contents: C) fails Error effects [alloc, io, trap] {
+    var file: File = try File.create(path);
+    try file.write_all(contents);
+    try file.close();
+}
+
+/// Writes a copy of a file, and gives its size.
+pub fn copy(from: str, to: str) fails Error effects [alloc, io, trap] -> u64 {
+    var source: File = try File.open(from);
+    var target: File = try File.create(to);
+    var buffer: Vec[u8] = Vec.filled(1 << 16, 0);
+    var size: u64 = 0;
+    loop {
+        let count: usize = try source.read(buffer.span_mut());
+        if count == 0 {
+            break;
+        }
+        try target.write_all(buffer[0..count]);
+        size += u64.from(count);
+    }
+    try target.close();
+    return size;
+}
+
+fn change(what: Change, path: str) fails Error effects [alloc, io, trap] {
+    let name: Vec[u8] = try for_system(path);
+    unsafe("the name ends with 0") {
+        sys.change(what, name.span().ptr()) catch e => fail Error.from_code(e, path);
+    }
+}
+
+pub fn remove_file(path: str) fails Error effects [alloc, io, trap] {
+    try change(Change.remove_file, path);
+}
+
+/// Removes a directory that is empty.
+pub fn remove_dir(path: str) fails Error effects [alloc, io, trap] {
+    try change(Change.remove_directory, path);
+}
+
+/// Removes a directory with everything in it. A link in it is removed, and not what it leads to.
+pub fn remove_dir_all(path: str) fails Error effects [alloc, io, trap] {
+    for entry in try read_dir(path) {
+        if entry.is_dir() {
+            try remove_dir_all(entry.path.as_str());
+        } else {
+            try remove_file(entry.path.as_str());
+        }
+    }
+    try remove_dir(path);
+}
+
+pub fn create_dir(path: str) fails Error effects [alloc, io, trap] {
+    try change(Change.make_directory, path);
+}
+
+/// Makes a directory and those that it is in. It does not matter if they are there.
+pub fn create_dir_all(path: str) fails Error effects [alloc, io, trap] {
+    if path.is_empty() {
+        return;
+    }
+    create_dir(path) catch e {
+        if e.kind == ErrorKind.not_found {
+            try create_dir_all(parent(path) orelse fail e);
+            try create_dir(path);
+        } else if not is_dir(path) {
+            fail e;
+        }
+    };
+}
+
+/// Gives a file or a directory another name. A file with that name is replaced.
+pub fn rename(from: str, to: str) fails Error effects [alloc, io, trap] {
+    let (a, b) = (try for_system(from), try for_system(to));
+    unsafe("both names end with 0") {
+        sys.move_file(a.span().ptr(), b.span().ptr()) catch e => fail Error.from_code(e, from);
+    }
+}
+
+/// What the system knows about a file or a directory.
+@derive(Copy, Clone)
+pub struct Metadata {
+    facts: Facts,
+}
+
+impl Metadata {
+    /// The size in bytes.
+    pub fn len(&self) effects [] -> u64 {
+        return self.facts.size;
+    }
+
+    pub fn is_file(&self) effects [] -> bool {
+        return (self.facts.mode & 0o170000) == 0o100000;
+    }
+
+    pub fn is_dir(&self) effects [] -> bool {
+        return (self.facts.mode & 0o170000) == 0o040000;
+    }
+
+    /// Whether it is a link to something else. Only `symlink_metadata` tells.
+    pub fn is_symlink(&self) effects [] -> bool {
+        return (self.facts.mode & 0o170000) == 0o120000;
+    }
+
+    /// When it was changed, as the time since the beginning of 1970 in UTC.
+    pub fn modified(&self) effects [] -> Duration {
+        return self.facts.modified;
+    }
+}
+
+fn ask(path: str, follow: bool) fails Error effects [alloc, io, trap] -> Metadata {
+    let name: Vec[u8] = try for_system(path);
+    unsafe("the name ends with 0") {
+        return Metadata(
+            facts: sys.facts(name.span().ptr(), follow) catch e => fail Error.from_code(e, path),
+        );
+    }
+}
+
+/// About a file or a directory, or what a link leads to.
+pub fn metadata(path: str) fails Error effects [alloc, io, trap] -> Metadata {
+    return try ask(path, true);
+}
+
+/// The same, but about a link itself.
+pub fn symlink_metadata(path: str) fails Error effects [alloc, io, trap] -> Metadata {
+    return try ask(path, false);
+}
+
+pub fn exists(path: str) effects [alloc, io, trap] -> bool {
+    let _ = metadata(path) catch _ => return false;
+    return true;
+}
+
+pub fn is_file(path: str) effects [alloc, io, trap] -> bool {
+    let m: Metadata = metadata(path) catch _ => return false;
+    return m.is_file();
+}
+
+pub fn is_dir(path: str) effects [alloc, io, trap] -> bool {
+    let m: Metadata = metadata(path) catch _ => return false;
+    return m.is_dir();
+}
+
+/// Something in a directory.
+pub struct DirEntry {
+    /// Its name in the directory.
+    pub name: String,
+    /// The path of the directory with the name behind it.
+    pub path: String,
+    metadata: Metadata,
+}
+
+impl DirEntry {
+    pub fn is_file(&self) effects [] -> bool {
+        return self.metadata.is_file();
+    }
+
+    /// Whether it is a directory itself, and not a link to one.
+    pub fn is_dir(&self) effects [] -> bool {
+        return self.metadata.is_dir();
+    }
+
+    pub fn is_symlink(&self) effects [] -> bool {
+        return self.metadata.is_symlink();
+    }
+
+    /// The size in bytes.
+    pub fn len(&self) effects [] -> u64 {
+        return self.metadata.len();
+    }
+}
+
+/// What is in a directory, sorted by name. Whatever has a name that is not UTF-8 has `\u{fffd}` in it, so its path leads
+/// nowhere.
+pub fn read_dir(path: str) fails Error effects [alloc, io, trap] -> Vec[DirEntry] {
+    let name: Vec[u8] = try for_system(path);
+    var out: Vec[DirEntry] = Vec.new();
+    unsafe("the name ends with 0") {
+        for bytes in sys.names(name.span().ptr()) catch e => fail Error.from_code(e, path) {
+            let own: String = String.from_utf8_lossy(bytes.span());
+            if own.as_str() == "." or own.as_str() == ".." {
+                continue;
+            }
+            let full: String = join(path, own.as_str());
+            // It may have gone since then.
+            let m: Metadata = symlink_metadata(full.as_str()) catch _ => continue;
+            out.push(DirEntry(name: own, path: full, metadata: m));
+        }
+    }
+    out.sort_by_key(fn (e: &DirEntry) -> str in e {
+        return e.name.as_str();
+    });
+    return out;
+}

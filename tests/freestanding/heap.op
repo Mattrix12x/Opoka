@@ -1,0 +1,38 @@
+//! A program that brings its own heap, and uses what the library builds on one.
+
+use alloc.vec.Vec;
+use board;
+use bump;
+use core.trap.TrapReport;
+
+@entry
+fn start() effects [alloc, io, trap] -> never {
+    var words: Vec[String] = Vec.new();
+    for i in 0..5 {
+        words.push(String.format(f"{i} times {i} is {i * i}"));
+    }
+    for w in words.span() {
+        board.write(w.as_str());
+        board.write("\n");
+    }
+    let half: f64 = 1.0 / 3.0;
+    let wide: u128 = u128.MAX / 7;
+    board.write(String.format(f"{half} {wide} {wide % 1000}\n").as_str());
+    // More than there is.
+    var all: Vec[u64] = Vec.new();
+    loop {
+        all.push(u64.from(all.len()));
+        if all.len().count_ones() == 1 and all.len() > 1000 {
+            board.number(u64.from(all.len()));
+            board.write("\n");
+        }
+    }
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    board.write("trap: ");
+    board.write(report.what);
+    board.write("\n");
+    board.leave(0);
+}

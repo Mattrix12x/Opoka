@@ -1,0 +1,20 @@
+//! Uses a function whose body is in `shapes.h`, through the C file that `opc bind --inline` writes, and one that has
+//! two names there.
+
+use core.ptr.Ptr;
+use shapes;
+use shapes.Shape;
+use std.io;
+
+fn main() effects [alloc, block, io, trap] {
+    var circle: Shape = Shape.default();
+    circle.type_ = shapes.SHAPE_CIRCLE;
+    unsafe("the shape is a circle, and the functions only read") {
+        circle.part1.part1 = shapes.ShapePart1Part1(radius: 2.0);
+        let (area, same): (f64, f64) = (
+            shapes.shape_area(Ptr.from(&circle)),
+            shapes.shapes_area(Ptr.from(&circle)),
+        );
+        io.println(f"{shapes.shape_double(21)} {area} {same}");
+    }
+}

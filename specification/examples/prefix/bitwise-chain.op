@@ -1,0 +1,3 @@
+// next: '&', '(', '.', ';', '?', '[', 'and', 'as', 'catch', 'or' or 'orelse'
+fn f(a: u32) -> u32 {
+    return a & 3

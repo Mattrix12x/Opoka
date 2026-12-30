@@ -1,0 +1,394 @@
+//! Written by `compiler/port` from `opoka-library`.
+
+use alloc.map.HashMap;
+use alloc.vec.IntoIter;
+use core.build as inputs;
+use core.mem;
+use core.span.Items;
+use core.str.Lines;
+use opc.support;
+use opc.support.OnceCell;
+use opc.syntax.ParserParsed;
+use opc.syntax.build;
+use opc.syntax.expand;
+use opc.syntax.parser_parse;
+use opc.syntax.print;
+use opc.syntax.print_flat;
+use opc.tree.CONST_NAME;
+use opc.tree.CONST_VIS;
+use opc.tree.ENUM_NAME;
+use opc.tree.ENUM_VIS;
+use opc.tree.FIELD_NAME;
+use opc.tree.FIELD_VIS;
+use opc.tree.FILE_ITEMS;
+use opc.tree.FN_BODY;
+use opc.tree.FN_NAME;
+use opc.tree.FN_VIS;
+use opc.tree.IMPL_MEMBERS;
+use opc.tree.IMPL_TARGET;
+use opc.tree.IMPL_TRAIT;
+use opc.tree.Kind;
+use opc.tree.Node;
+use opc.tree.STATIC_NAME;
+use opc.tree.STATIC_VIS;
+use opc.tree.STRUCT_FIELDS;
+use opc.tree.STRUCT_NAME;
+use opc.tree.STRUCT_VIS;
+use opc.tree.TRAIT_MEMBERS;
+use opc.tree.TRAIT_NAME;
+use opc.tree.TRAIT_VIS;
+use opc.tree.TYPE_ALIAS_NAME;
+use opc.tree.TYPE_ALIAS_VIS;
+use opc.tree.Trivia;
+use opc.tree.UNION_NAME;
+use opc.tree.UNION_VIS;
+use opc.tree.USE_VIS;
+use opc.tree.Value;
+use unicode.is_alphanumeric;
+
+pub const MODULES: static Span[(static str, static str)] = TABLE_LIBRARY_1.span();
+
+static TABLE_LIBRARY_1: [(static str, static str); 89] = [("core.alloc", support.text_of(inputs.embed("data/stdlib/core/src/alloc.op"))), ("core.arch", support.text_of(inputs.embed("data/stdlib/core/src/arch.op"))), ("core.atomic", support.text_of(inputs.embed("data/stdlib/core/src/atomic.op"))), ("core.build", support.text_of(inputs.embed("data/stdlib/core/src/build.op"))), ("core.c", support.text_of(inputs.embed("data/stdlib/core/src/c.op"))), ("core.cell", support.text_of(inputs.embed("data/stdlib/core/src/cell.op"))), ("core.checksum", support.text_of(inputs.embed("data/stdlib/core/src/checksum.op"))), ("core.clone", support.text_of(inputs.embed("data/stdlib/core/src/clone.op"))), ("core.cmp", support.text_of(inputs.embed("data/stdlib/core/src/cmp.op"))), ("core.date", support.text_of(inputs.embed("data/stdlib/core/src/date.op"))), ("core.default", support.text_of(inputs.embed("data/stdlib/core/src/default.op"))), ("core.float", support.text_of(inputs.embed("data/stdlib/core/src/float.op"))), ("core.fmt", support.text_of(inputs.embed("data/stdlib/core/src/fmt.op"))), ("core.hash", support.text_of(inputs.embed("data/stdlib/core/src/hash.op"))), ("core.hint", support.text_of(inputs.embed("data/stdlib/core/src/hint.op"))), ("core.iter", support.text_of(inputs.embed("data/stdlib/core/src/iter.op"))), ("core.marker", support.text_of(inputs.embed("data/stdlib/core/src/marker.op"))), ("core.math", support.text_of(inputs.embed("data/stdlib/core/src/math.op"))), ("core.mem", support.text_of(inputs.embed("data/stdlib/core/src/mem.op"))), ("core.net", support.text_of(inputs.embed("data/stdlib/core/src/net.op"))), ("core.num", support.text_of(inputs.embed("data/stdlib/core/src/num.op"))), ("core.ops", support.text_of(inputs.embed("data/stdlib/core/src/ops.op"))), ("core.option", support.text_of(inputs.embed("data/stdlib/core/src/option.op"))), ("core.ptr", support.text_of(inputs.embed("data/stdlib/core/src/ptr.op"))), ("core.random", support.text_of(inputs.embed("data/stdlib/core/src/random.op"))), ("core.range", support.text_of(inputs.embed("data/stdlib/core/src/range.op"))), ("core.result", support.text_of(inputs.embed("data/stdlib/core/src/result.op"))), ("core.simd", support.text_of(inputs.embed("data/stdlib/core/src/simd.op"))), ("core.span", support.text_of(inputs.embed("data/stdlib/core/src/span.op"))), ("core.spin", support.text_of(inputs.embed("data/stdlib/core/src/spin.op"))), ("core.str", support.text_of(inputs.embed("data/stdlib/core/src/str.op"))), ("core.support", support.text_of(inputs.embed("data/stdlib/core/src/support.op"))), ("core.sync", support.text_of(inputs.embed("data/stdlib/core/src/sync.op"))), ("core.task", support.text_of(inputs.embed("data/stdlib/core/src/task.op"))), ("core.time", support.text_of(inputs.embed("data/stdlib/core/src/time.op"))), ("core.trap", support.text_of(inputs.embed("data/stdlib/core/src/trap.op"))), ("core.whole", support.text_of(inputs.embed("data/stdlib/core/src/whole.op"))), ("alloc.allocators", support.text_of(inputs.embed("data/stdlib/alloc/src/allocators.op"))), ("alloc.arc", support.text_of(inputs.embed("data/stdlib/alloc/src/arc.op"))), ("alloc.arena", support.text_of(inputs.embed("data/stdlib/alloc/src/arena.op"))), ("alloc.boxed", support.text_of(inputs.embed("data/stdlib/alloc/src/boxed.op"))), ("alloc.btree", support.text_of(inputs.embed("data/stdlib/alloc/src/btree.op"))), ("alloc.c", support.text_of(inputs.embed("data/stdlib/alloc/src/c.op"))), ("alloc.codec", support.text_of(inputs.embed("data/stdlib/alloc/src/codec.op"))), ("alloc.deque", support.text_of(inputs.embed("data/stdlib/alloc/src/deque.op"))), ("alloc.encoding", support.text_of(inputs.embed("data/stdlib/alloc/src/encoding.op"))), ("alloc.global", support.text_of(inputs.embed("data/stdlib/alloc/src/global.op"))), ("alloc.heap", support.text_of(inputs.embed("data/stdlib/alloc/src/heap.op"))), ("alloc.map", support.text_of(inputs.embed("data/stdlib/alloc/src/map.op"))), ("alloc.path", support.text_of(inputs.embed("data/stdlib/alloc/src/path.op"))), ("alloc.rc", support.text_of(inputs.embed("data/stdlib/alloc/src/rc.op"))), ("alloc.string", support.text_of(inputs.embed("data/stdlib/alloc/src/string.op"))), ("alloc.vec", support.text_of(inputs.embed("data/stdlib/alloc/src/vec.op"))), ("std.bench", support.text_of(inputs.embed("data/stdlib/std/src/bench.op"))), ("std.env", support.text_of(inputs.embed("data/stdlib/std/src/env.op"))), ("std.fs", support.text_of(inputs.embed("data/stdlib/std/src/fs.op"))), ("std.io", support.text_of(inputs.embed("data/stdlib/std/src/io.op"))), ("std.log", support.text_of(inputs.embed("data/stdlib/std/src/log.op"))), ("std.net", support.text_of(inputs.embed("data/stdlib/std/src/net.op"))), ("std.process", support.text_of(inputs.embed("data/stdlib/std/src/process.op"))), ("std.random", support.text_of(inputs.embed("data/stdlib/std/src/random.op"))), ("std.rt", support.text_of(inputs.embed("data/stdlib/std/src/rt.op"))), ("std.socket", support.text_of(inputs.embed("data/stdlib/std/src/socket.op"))), ("std.sync", support.text_of(inputs.embed("data/stdlib/std/src/sync.op"))), ("std.sys", support.text_of(inputs.embed("data/stdlib/std/src/sys.op"))), ("std.task", support.text_of(inputs.embed("data/stdlib/std/src/task.op"))), ("std.test", support.text_of(inputs.embed("data/stdlib/std/src/test.op"))), ("std.thread", support.text_of(inputs.embed("data/stdlib/std/src/thread.op"))), ("std.time", support.text_of(inputs.embed("data/stdlib/std/src/time.op"))), ("parse", support.text_of(inputs.embed("data/stdlib/parse/src/parse.op"))), ("parse.args", support.text_of(inputs.embed("data/stdlib/parse/src/args.op"))), ("parse.csv", support.text_of(inputs.embed("data/stdlib/parse/src/csv.op"))), ("json", support.text_of(inputs.embed("data/stdlib/json/src/json.op"))), ("compress.deflate", support.text_of(inputs.embed("data/stdlib/compress/src/deflate.op"))), ("compress.gzip", support.text_of(inputs.embed("data/stdlib/compress/src/gzip.op"))), ("compress.zlib", support.text_of(inputs.embed("data/stdlib/compress/src/zlib.op"))), ("unicode", support.text_of(inputs.embed("data/stdlib/unicode/src/unicode.op"))), ("unicode.normal", support.text_of(inputs.embed("data/stdlib/unicode/src/normal.op"))), ("unicode.tables", support.text_of(inputs.embed("data/stdlib/unicode/src/tables.op"))), ("unicode.tables_nf", support.text_of(inputs.embed("data/stdlib/unicode/src/tables_nf.op"))), ("crypto.digest", support.text_of(inputs.embed("data/stdlib/crypto/src/digest.op"))), ("crypto.sha2", support.text_of(inputs.embed("data/stdlib/crypto/src/sha2.op"))), ("crypto.sha3", support.text_of(inputs.embed("data/stdlib/crypto/src/sha3.op"))), ("crypto.hmac", support.text_of(inputs.embed("data/stdlib/crypto/src/hmac.op"))), ("crypto.chacha20poly1305", support.text_of(inputs.embed("data/stdlib/crypto/src/chacha20poly1305.op"))), ("crypto.field25519", support.text_of(inputs.embed("data/stdlib/crypto/src/field25519.op"))), ("crypto.x25519", support.text_of(inputs.embed("data/stdlib/crypto/src/x25519.op"))), ("crypto.ed25519", support.text_of(inputs.embed("data/stdlib/crypto/src/ed25519.op"))), ("crypto.aes_gcm", support.text_of(inputs.embed("data/stdlib/crypto/src/aes_gcm.op")))];
+
+pub const COUNT: usize = MODULES.len();
+
+pub struct LibraryModule {
+    pub path: static str,
+    pub text: static str,
+    pub tree: Node,
+    pub derived: Option[Node],
+}
+
+pub static ALWAYS: [static str; 25] = ["alloc.boxed", "alloc.global", "alloc.string", "alloc.vec", "core.alloc", "core.clone", "core.cmp", "core.default", "core.fmt", "core.hash", "core.iter", "core.marker", "core.mem", "core.num", "core.ops", "core.option", "core.ptr", "core.range", "core.result", "core.span", "core.str", "core.support", "core.trap", "core.float", "std.rt"];
+
+pub static ON_CALL: [static str; 2] = ["core.math", "core.whole"];
+
+pub fn on_call() effects [alloc, trap] -> static &HashMap[String, usize] {
+return NAMES.get_or_init(fn () -> HashMap[String, usize] {
+var names2: HashMap[String, usize] = HashMap[String, usize].new();
+for path in ON_CALL {
+let i: usize = (library_place(path) orelse trap("a module of the library"));
+for line in MODULES[i].1.lines() {
+let line2 = line.trim_start();
+match support.or_other(line2.strip_prefix("pub fn "), line2.strip_prefix("pub const ")) {
+Option.some(rest) => {
+let _ = names2.insert(String.from(rest[0..library_word(rest)]), i);
+}
+_ => {
+}
+}
+}
+}
+return names2;
+});
+}
+
+pub static NAMES: OnceCell[HashMap[String, usize]] = OnceCell[HashMap[String, usize]].new();
+
+pub fn library_word(s: str) effects [alloc, trap] -> usize {
+return s.bytes().take_while(fn (b: &u8) -> bool {
+return (*b).is_ascii_alphanumeric() or ((*b) == b'_');
+}).count();
+}
+
+pub fn needed(texts: Span[str]) effects [alloc, trap] -> Vec[static &LibraryModule] {
+var wanted: [bool; 89] = [false; COUNT];
+var open: Vec[usize] = Vec[usize].new();
+var lost: bool = texts.is_empty();
+var want = fn [&mut wanted] (i: usize, open2: &mut Vec[usize]) {
+if not core.mem.replace(&mut wanted[i], true) {
+open2.push(i);
+}
+};
+for path in ALWAYS {
+want((library_place(path) orelse trap("a module of the library")), &mut open);
+}
+for text2 in texts {
+library_named(*text2, &mut fn [&mut want, &mut open, &mut lost] (i2: Option[usize]) {
+match i2 {
+Option.some(i3) => {
+want(i3, &mut *open);
+}
+Option.none => {
+*lost = true;
+}
+}
+});
+}
+loop {
+match open.pop() {
+Option.some(i4) => {
+library_named(MODULES[i4].1, &mut fn [&mut want, &mut open] (i5: Option[usize]) {
+match i5 {
+Option.some(i6) => {
+want(i6, &mut *open);
+}
+_ => {
+}
+}
+});
+}
+_ => {
+break;
+}
+}
+}
+let read2 = fn (i7: usize) -> LibraryModule {
+let (path2, text3) = MODULES[i7];
+let tree: Node = build(&parser_parse(text3), text3).root;
+let field: Option[Node] = expand(&tree);
+return LibraryModule(path: path2, text: text3, tree: tree, derived: field);
+};
+var list2: Vec[static &LibraryModule] = Vec.new();
+for x in 0_usize..MODULES.len() {
+let i8 = &x;
+if lost or wanted[*i8] {
+list2.push(READ[x].get_or_init(fn [&read2, x] () -> LibraryModule {
+return read2(x);
+}));
+}
+}
+return list2;
+}
+
+pub static READ: [OnceCell[LibraryModule]; COUNT] = [OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new(), OnceCell[LibraryModule].new()];
+
+pub fn library_place(path: str) effects [alloc, trap] -> Option[usize] {
+return MODULES.iter().position(fn [path] (m: &(str, str)) -> bool {
+return m.0 == path;
+});
+}
+
+pub fn library_named[F1: FnMut(Option[usize]) effects [alloc, trap]](text2: str, found: &mut F1) effects [alloc, trap] {
+for package in ["core", "alloc", "std"] {
+for (at2, _) in support.match_indices(text2, package) {
+let rest = text2[(at2 + package.len())..text2.len()];
+let inside2: bool = text2[0..at2].ends_with(fn (c: char) -> bool {
+return (c.is_ascii_alphanumeric() or (c == '_')) or (c == '.');
+});
+match (inside2, rest.strip_prefix('.')) {
+(false, Option.some(rest2)) => {
+let n: usize = (package.len() + 1) + library_word(rest2);
+found(library_place(text2[at2..(at2 + n)]));
+}
+_ => {
+}
+}
+}
+}
+for (at3, _) in support.match_indices(text2, "use ") {
+let rest3 = text2[(at3 + 4)..text2.len()];
+let few = ["core", "alloc", "std"];
+if few.iter().any(fn [rest3] (p: &str) -> bool {
+return rest3.starts_with(*p);
+}) {
+continue;
+}
+for (i, (path, _)) in MODULES.iter().enumerate() {
+if rest3.strip_prefix(*path).is_some_and(fn (after2: str) -> bool {
+return after2.starts_with([';', '.']);
+}) {
+found(Option.some(i));
+}
+}
+}
+let called = on_call();
+for (at4, _) in support.match_indices(text2, '.') {
+let rest4 = text2[(at4 + 1)..text2.len()];
+match called.get(rest4[0..library_word(rest4)]) {
+Option.some(i2) => {
+found(Option.some(*i2));
+}
+_ => {
+}
+}
+}
+if ((text2.contains("(Encode") or text2.contains("(Decode")) or text2.contains(", Encode")) or text2.contains(", Decode") {
+found(library_place("alloc.codec"));
+}
+if text2.contains("c\"") {
+found(library_place("core.c"));
+}
+}
+
+pub fn library_text(module2: str) effects [alloc, trap] -> Option[static str] {
+return MODULES.iter().find(fn [module2] (m: & &(str, str)) -> bool {
+return m.0 == module2;
+}).map(fn (m2: &(str, str)) -> static str {
+return m2.1;
+});
+}
+
+pub fn outline(path: str) effects [alloc, trap] -> Option[String] {
+let text2 = (library_text(path) orelse return Option.none);
+return Option.some(String.format(f"module {path}\n\n{about(text2)}\n\n{print(&public(text2))}"));
+}
+
+pub fn about(text2: str) effects [alloc, trap] -> String {
+let about2 = support.listed(text2.lines().take_while(fn (l: &str) -> bool {
+return l.starts_with("//!");
+}));
+return about2.join("\n");
+}
+
+pub fn public(text2: str) effects [alloc, trap] -> Node {
+var file: Node = build(&parser_parse(text2), text2).root;
+let hidden: Vec[String] = file.list(FILE_ITEMS).iter().filter(fn (n: & &Node) -> bool {
+return not is_public(*n);
+}).filter_map(fn (n2: &Node) -> Option[String] {
+return outline_name(n2).map(fn (x: str) -> String {
+return String.from(x);
+});
+}).collect[Vec[String]]();
+let items: Vec[Node] = outline_list(&mut file, FILE_ITEMS).into_iter().filter_map(fn [&hidden] (n3: Node) -> Option[Node] {
+return shown(n3, hidden.span());
+}).collect[Vec[Node]]();
+file.set(FILE_ITEMS, Value.list(items));
+file.trivia = Trivia.default();
+return file;
+}
+
+pub fn for_programs() effects [alloc, trap] -> IntoIter[(static str, static str)] {
+let own = fn (path: str) -> bool {
+return path is "core.support" | "std.sys" | "std.socket" | "std.rt" | "crypto.field25519" | "unicode.tables" | "unicode.tables_nf";
+};
+let all2: Vec[(static str, static str)] = MODULES.iter().copied().filter(fn [&own] (m: &(str, str)) -> bool {
+return not own(m.0);
+}).collect();
+return all2.into_iter();
+}
+
+pub fn list_of_modules() effects [alloc, trap] -> String {
+var out: String = String.from("`opc guide PATH` shows what a module has, such as `opc guide core.math`.\n\n");
+for (path, text2) in for_programs() {
+let about2 = support.listed(text2.lines().take_while(fn (l: &str) -> bool {
+return l.starts_with("//!");
+}).map(fn (l2: str) -> str {
+return l2[3..l2.len()].trim();
+}).take_while(fn (l3: &str) -> bool {
+return not l3.is_empty();
+}));
+let about3: String = about2.join(" ");
+let first = support.trim_end_matches(about3.split_once(". ").map(fn (x: (str, str)) -> str {
+return x.0;
+}) orelse about3.as_str(), ['.', ':']);
+out.push_str(String.format(f"- `{path}`: {first}\n").as_str());
+}
+return out;
+}
+
+pub fn slots(k2: Kind) effects [alloc, trap] -> Option[(usize, usize)] {
+let value: (usize, usize) = match k2 {
+Kind.fn_ => (FN_VIS, FN_NAME),
+Kind.struct_ => (STRUCT_VIS, STRUCT_NAME),
+Kind.enum_ => (ENUM_VIS, ENUM_NAME),
+Kind.union_ => (UNION_VIS, UNION_NAME),
+Kind.trait_ => (TRAIT_VIS, TRAIT_NAME),
+Kind.type_alias => (TYPE_ALIAS_VIS, TYPE_ALIAS_NAME),
+Kind.const_ => (CONST_VIS, CONST_NAME),
+Kind.static_ => (STATIC_VIS, STATIC_NAME),
+Kind.field => (FIELD_VIS, FIELD_NAME),
+_ => return Option.none,
+};
+return Option.some(value);
+}
+
+pub fn is_public(n: &Node) effects [alloc, trap] -> bool {
+return match n.kind {
+Kind.use_ => n.word(USE_VIS) == Option.some("pub"),
+Kind.impl_ => true,
+k2 => slots(k2).is_some_and(fn [n] (s: (usize, usize)) -> bool {
+return n.word(s.0) == Option.some("pub");
+}),
+};
+}
+
+pub fn outline_name(n: &Node) effects [alloc, trap] -> Option[str] in n {
+return n.text((slots(n.kind) orelse return Option.none).1);
+}
+
+pub fn outline_list(n: &mut Node, field: usize) effects [alloc, trap] -> Vec[Node] {
+return match core.mem.replace(&mut n.fields[field], Value.absent) {
+Value.list(v) => v,
+_ => Vec[Node].new(),
+};
+}
+
+pub fn shown(n_: Node, hidden: Span[String]) effects [alloc, trap] -> Option[Node] {
+var n: Node = n_;
+if not is_public(&n) {
+return Option.none;
+}
+plain(&mut n);
+match n.kind {
+Kind.fn_ => {
+n.set(FN_BODY, Value.absent);
+}
+Kind.struct_ => {
+let all2: Vec[Node] = outline_list(&mut n, STRUCT_FIELDS);
+let before: usize = all2.len();
+let fields: Vec[Node] = all2.into_iter().filter(is_public).map(fn (x_: Node) -> Node {
+var x: Node = x_;
+return (plain(&mut x), x).1;
+}).collect[Vec[Node]]();
+if fields.len() < before {
+n.trivia.end.push(fields.is_empty() ? String.from("// private fields") : String.from("// and private fields"));
+}
+n.set(STRUCT_FIELDS, Value.list(fields));
+}
+Kind.trait_ => {
+let members: Vec[Node] = outline_list(&mut n, TRAIT_MEMBERS).into_iter().map(outline_member).collect[Vec[Node]]();
+n.set(TRAIT_MEMBERS, Value.list(members));
+}
+Kind.impl_ => {
+let target2: String = print_flat((n.node(IMPL_TARGET) orelse return Option.none));
+let word2 = support.trim_start_matches(support.trim_start_matches(target2.as_str(), '&'), "mut ");
+let word3 = word2[0..(word2.find(fn (c: char) -> bool {
+return (not is_alphanumeric(c)) and (c != '_');
+}) orelse word2.len())];
+if hidden.iter().any(fn [word3] (h: &String) -> bool {
+return h.as_str() == word3;
+}) {
+return Option.none;
+}
+let all3: Vec[Node] = outline_list(&mut n, IMPL_MEMBERS);
+let of_trait: bool = n.node(IMPL_TRAIT).is_some();
+let members2: Vec[Node] = all3.into_iter().filter(fn [of_trait] (m: &Node) -> bool {
+return (not of_trait) and is_public(m);
+}).map(outline_member).collect[Vec[Node]]();
+if members2.is_empty() and (not of_trait) {
+return Option.none;
+}
+n.set(IMPL_MEMBERS, Value.list(members2));
+}
+_ => {
+
+}
+}
+return Option.some(n);
+}
+
+pub fn outline_member(n_: Node) effects [alloc, trap] -> Node {
+var n: Node = n_;
+plain(&mut n);
+if n.kind == Kind.fn_ {
+n.set(FN_BODY, Value.absent);
+}
+return n;
+}
+
+pub fn plain(n: &mut Node) effects [alloc, trap] {
+n.trivia.leading.retain(fn (c: &String) -> bool {
+return c.starts_with("///");
+});
+n.trivia.trailing = Option.none;
+n.trivia.end.clear();
+}
+
+impl LibraryModule {
+pub fn needs_a_system(&self) effects [alloc, trap] -> bool {
+return self.path.starts_with("std.");
+}
+
+}
+

@@ -1,0 +1,4 @@
+// expect: hint: the opposite of a predicate is `none(..)`
+@cfg(not(os("windows")))
+fn f() {
+}

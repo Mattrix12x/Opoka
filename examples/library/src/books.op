@@ -1,0 +1,69 @@
+//! What there is to read.
+
+/// A book. Its fields are private, so every book has a title.
+pub struct Book {
+    title: String,
+    year: u32,
+}
+
+impl Book {
+    pub fn new(title: str, year: u32) effects [alloc, trap] -> Book
+        requires not title.is_empty()
+    {
+        return Book(title: String.from(title), year: year);
+    }
+
+    pub fn title(&self) effects [] -> str in self {
+        return self.title.as_str();
+    }
+}
+
+/// All books, in the order in which they came.
+pub struct Shelf {
+    books: Vec[Book],
+}
+
+impl Shelf {
+    pub fn new() effects [] -> Shelf {
+        return Shelf(books: Vec.new());
+    }
+
+    pub fn add(&mut self, book: Book) effects [alloc, trap] {
+        self.books.push(book);
+    }
+
+    pub fn count(&self) effects [] -> usize {
+        return self.books.len();
+    }
+
+    /// Where a book stands.
+    internal fn find(&self, title: str) -> Option[usize] {
+        for i in 0..self.books.len() {
+            if self.books[i].title() == title {
+                return Option.some(i);
+            }
+        }
+        return Option.none;
+    }
+
+    pub fn oldest(&self) -> Option[str] in self {
+        var best: Option[&Book] = Option.none;
+        for book in self.books.span() {
+            let older: bool = match best {
+                Option.some(b) => book.year < b.year,
+                Option.none => true,
+            };
+            if older {
+                best = Option.some(book);
+            }
+        }
+        match best {
+            Option.some(b) => {
+                return Option.some(b.title());
+            }
+            Option.none => {
+                return Option.none;
+            }
+        }
+    }
+}

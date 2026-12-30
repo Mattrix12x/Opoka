@@ -1,0 +1,4 @@
+// expect: hint: what other languages call is marked, as in `@export("f") pub extern "c" fn f
+pub export "c" fn twice(x: u32) -> u32 {
+    return x.wrapping_mul(2);
+}

@@ -1,0 +1,4 @@
+//# UnitReader
+/// What gets to see graphs.
+pub type UnitReader = &fn(&Instance, &Mir) effects [alloc, trap];
+

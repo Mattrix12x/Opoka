@@ -1,0 +1,3 @@
+// expect: hint: a function that waits declares the effect `suspend`
+async fn fetch() {
+}

@@ -1,0 +1,35 @@
+struct HiddenBad {
+    code: u32,
+}
+
+fn hidden_last_failure(times: u32) -> u32 {
+    let _ = retry(times, &mut fn (i: u32) fails HiddenBad effects [trap] -> bool {
+        fail HiddenBad(code: i + 7);
+    }) catch e => return e.code;
+    return 0;
+}
+
+/// An action with an effect of its own.
+fn hidden_text() effects [alloc, trap] -> alloc.string.String {
+    return retry(2, &mut fn (i: u32) fails HiddenBad effects [alloc, trap] -> alloc.string.String {
+        if i == 0 {
+            fail HiddenBad(code: 1);
+        }
+        return alloc.string.String.format(f"attempt {i}");
+    }) catch _ => alloc.string.String.new();
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    var calls: u32 = 0;
+    let got: u32 = retry(5, &mut fn [&mut calls] (i: u32) fails HiddenBad effects [trap] -> u32 {
+        *calls += 1;
+        if i < 2 {
+            fail HiddenBad(code: i);
+        }
+        return i * 100;
+    }) catch _ => trap("the third attempt works");
+    assert(got == 200 and calls == 3);
+    assert(hidden_last_failure(3) == 9 and hidden_last_failure(1) == 7);
+    assert(hidden_text().as_str() == "attempt 1");
+}

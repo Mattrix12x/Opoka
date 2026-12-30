@@ -1,0 +1,43 @@
+/// What `transfer` says, as text.
+fn hidden_say(
+    accounts: SpanMut[alloc.boxed.Box[dyn Account]],
+    from: usize,
+    to: usize,
+    amount: i64,
+) effects [alloc, trap] -> alloc.string.String {
+    let left: i64 = transfer(accounts, from, to, amount) catch e {
+        match e {
+            TransferError.no_account(at) => {
+                return alloc.string.String.format(f"none {at}");
+            }
+            TransferError.same_account => {
+                return alloc.string.String.from("same");
+            }
+            TransferError.refused(at, missing) => {
+                return alloc.string.String.format(f"refused {at} {missing}");
+            }
+        }
+    };
+    return alloc.string.String.format(f"{left}");
+}
+
+@test
+fn hidden_test() effects [alloc, trap] {
+    var all: alloc.vec.Vec[alloc.boxed.Box[dyn Account]] = alloc.vec.Vec.new();
+    all.push(alloc.boxed.Box.new(Cash(amount: 100)));
+    all.push(alloc.boxed.Box.new(Credit(amount: 0, limit: 50)));
+    all.push(alloc.boxed.Box.new(Jar(amount: 5, most: 30)));
+    assert(hidden_say(all.span_mut(), 0, 1, 40).as_str() == "60");
+    assert(all[0].balance() == 60 and all[1].balance() == 40);
+    assert(hidden_say(all.span_mut(), 0, 1, 61).as_str() == "refused 0 1");
+    assert(hidden_say(all.span_mut(), 1, 0, 90).as_str() == "-50");
+    assert(hidden_say(all.span_mut(), 1, 0, 1).as_str() == "refused 1 1");
+    assert(all[0].balance() == 150 and all[1].balance() == -50);
+    // The second account refuses, and the first gets its money back.
+    assert(hidden_say(all.span_mut(), 0, 2, 27).as_str() == "refused 2 2");
+    assert(all[0].balance() == 150 and all[2].balance() == 5);
+    assert(hidden_say(all.span_mut(), 0, 2, 25).as_str() == "125" and all[2].balance() == 30);
+    assert(hidden_say(all.span_mut(), 2, 3, 1).as_str() == "none 3");
+    assert(hidden_say(all.span_mut(), 9, 7, 1).as_str() == "none 9");
+    assert(hidden_say(all.span_mut(), 2, 2, 1).as_str() == "same");
+}

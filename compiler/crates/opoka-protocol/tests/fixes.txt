@@ -1,0 +1,1957 @@
+# Programs before and after `fix`. Each case starts with `####` and a name. The text after `----` is what
+# the fixes that are certain have to give. If it ends with `? CODES`, problems with these codes are left for
+# whoever wrote the program, and each has to offer a fix or a hint.
+
+#### a variable that changes is `var`
+fn total(values: Span[u32]) -> u32 {
+    let sum: u32 = 0;
+    for v in values {
+        sum += *v;
+    }
+    return sum;
+}
+----
+fn total(values: Span[u32]) -> u32 {
+    var sum: u32 = 0;
+    for v in values {
+        sum += *v;
+    }
+    return sum;
+}
+
+#### a variable that is lent to a method that changes it is `var`
+use alloc.vec.Vec;
+
+fn one() effects [alloc, trap] -> Vec[u32] {
+    let v: Vec[u32] = Vec.new();
+    v.push(1);
+    return v;
+}
+----
+use alloc.vec.Vec;
+
+fn one() effects [alloc, trap] -> Vec[u32] {
+    var v: Vec[u32] = Vec.new();
+    v.push(1);
+    return v;
+}
+
+#### braces in text may be meant as places
+use std.io;
+
+fn show() effects [io] {
+    io.println("{name}");
+}
+----
+use std.io;
+
+fn show() effects [io] {
+    io.println("{name}");
+}
+? TYP-3
+
+#### numbers that always fit are converted
+fn f(a: u8, b: &u32, c: i32) -> u64 {
+    let x: usize = a;
+    let y: u64 = b;
+    let z: i64 = c;
+    let w: f64 = c;
+    return y;
+}
+----
+fn f(a: u8, b: &u32, c: i32) -> u64 {
+    let x: usize = usize.from(a);
+    let y: u64 = u64.from(*b);
+    let z: i64 = i64.from(c);
+    let w: f64 = f64.from(c);
+    return y;
+}
+
+#### numbers that may not fit are a decision
+fn f(a: u64, b: f64) {
+    let x: u8 = a;
+    let y: i32 = b;
+}
+----
+fn f(a: u64, b: f64) {
+    let x: u8 = a;
+    let y: i32 = b;
+}
+? TYP-45 TYP-45
+
+#### a copy of what is borrowed, and a borrow of what is there
+fn by_value(x: u32) {
+}
+
+fn by_borrow(x: &u32) {
+}
+
+fn f(a: u32, b: &u32, c: bool, o: Option[&u32]) {
+    by_value(b);
+    by_value(c ? b : &a);
+    by_value(o orelse b);
+    by_borrow(a);
+    by_borrow(&a);
+}
+----
+fn by_value(x: u32) {
+}
+
+fn by_borrow(x: &u32) {
+}
+
+fn f(a: u32, b: &u32, c: bool, o: Option[&u32]) {
+    by_value(*b);
+    by_value(c ? *b : a);
+    by_value(*(o orelse b));
+    by_borrow(&a);
+    by_borrow(&a);
+}
+
+#### an exclusive borrow makes the variable `var`
+fn add(x: &mut u32) {
+    *x += 1;
+}
+
+fn f() -> u32 {
+    let n: u32 = 1;
+    add(n);
+    return n;
+}
+----
+fn add(x: &mut u32) {
+    *x += 1;
+}
+
+fn f() -> u32 {
+    var n: u32 = 1;
+    add(&mut n);
+    return n;
+}
+
+#### vectors and arrays are passed as views
+use alloc.vec.Vec;
+
+fn read(v: Span[u32]) {
+}
+
+fn write(v: SpanMut[u32]) {
+}
+
+fn f(a: &mut Vec[u32]) {
+    var b: [u32; 3] = [1, 2, 3];
+    read(a);
+    read(&b);
+    read(b);
+    write(a);
+    write(&mut b);
+    let c: SpanMut[u32] = b.span_mut();
+    read(c);
+    read(&c.as_span()[0..1]);
+}
+----
+use alloc.vec.Vec;
+
+fn read(v: Span[u32]) {
+}
+
+fn write(v: SpanMut[u32]) {
+}
+
+fn f(a: &mut Vec[u32]) {
+    var b: [u32; 3] = [1, 2, 3];
+    read(a.span());
+    read(b.span());
+    read(b.span());
+    write(a.span_mut());
+    write(b.span_mut());
+    let c: SpanMut[u32] = b.span_mut();
+    read(c.as_span());
+    read(c.as_span()[0..1]);
+}
+
+#### text that is owned and text that is not
+use alloc.string.String;
+
+fn read(s: str) {
+}
+
+fn keep(s: String) effects [] {
+}
+
+fn f(a: &String, b: String) effects [alloc, trap] {
+    read(a);
+    read(&b);
+    read(b);
+    keep("text");
+    if b == "text" or "text" != *a {
+        keep(b);
+    }
+}
+----
+use alloc.string.String;
+
+fn read(s: str) {
+}
+
+fn keep(s: String) effects [] {
+}
+
+fn f(a: &String, b: String) effects [alloc, trap] {
+    read(a.as_str());
+    read(b.as_str());
+    read(b.as_str());
+    keep(String.from("text"));
+    if b.as_str() == "text" or "text" != (*a).as_str() {
+        keep(b);
+    }
+}
+
+#### options are made, copied, and unwrapped with a decision
+fn f(v: Span[u32]) -> u32 {
+    let a: Option[u32] = 5;
+    let b: Option[u32] = v.first();
+    let c: Option[u32] = v.len() == 3 ? a : b;
+    let d: u32 = v.first();
+    return c;
+}
+----
+fn f(v: Span[u32]) -> u32 {
+    let a: Option[u32] = Option.some(5);
+    let b: Option[u32] = v.first().copied();
+    let c: Option[u32] = v.len() == 3 ? a : b;
+    let d: u32 = v.first();
+    return c;
+}
+? TYP-3 TYP-3
+
+#### borrowed numbers are read before they are compared or calculated with
+fn f(v: Span[u32]) -> u32 {
+    var n: u32 = 0;
+    for x in v {
+        if x == 3 or 4 < x {
+            n += x + 1;
+        }
+    }
+    return n;
+}
+----
+fn f(v: Span[u32]) -> u32 {
+    var n: u32 = 0;
+    for x in v {
+        if *x == 3 or 4 < *x {
+            n += *x + 1;
+        }
+    }
+    return n;
+}
+
+#### the types of the library are imported
+fn f(n: &Atomic[u32], p: Ptr[u8]) effects [] -> Vec[Box[u8]] {
+    return Vec.new();
+}
+----
+use core.ptr.Ptr;
+use core.sync.Atomic;
+
+fn f(n: &Atomic[u32], p: Ptr[u8]) effects [] -> Vec[Box[u8]] {
+    return Vec.new();
+}
+
+#### effects and results are decisions
+use std.io;
+
+fn give() effects [] -> u32 {
+    return 1;
+}
+
+pub fn f() {
+    give();
+    io.println(f"hi");
+}
+
+fn g(i: usize) effects [] -> u32 {
+    let v: [u32; 2] = [1, 2];
+    return v[i];
+}
+----
+use std.io;
+
+fn give() effects [] -> u32 {
+    return 1;
+}
+
+pub fn f() {
+    give();
+    io.println(f"hi");
+}
+
+fn g(i: usize) effects [] -> u32 {
+    let v: [u32; 2] = [1, 2];
+    return v[i];
+}
+? ERR-9 EFF-6 EFF-6
+
+#### methods with other names in other languages
+use alloc.string.String;
+use alloc.vec.Vec;
+
+fn f(v: &mut Vec[u32], s: str, n: u32) effects [alloc, trap] -> usize {
+    let a: String = s.to_string();
+    let b: String = n.to_string();
+    let c: bool = v.contains(&3);
+    v.sort();
+    for x in v.iter() {
+        let _ = *x;
+    }
+    for x in v.iter_mut() {
+        *x = 1;
+    }
+    let _ = v.pop_back();
+    return v.size() + s.length() + a.length();
+}
+----
+use alloc.string.String;
+use alloc.vec.Vec;
+
+fn f(v: &mut Vec[u32], s: str, n: u32) effects [alloc, trap] -> usize {
+    let a: String = String.from(s);
+    let b: String = String.format(f"{n}");
+    let c: bool = v.contains(&3);
+    v.sort();
+    for x in v.iter() {
+        let _ = *x;
+    }
+    for x in v.iter_mut() {
+        *x = 1;
+    }
+    let _ = v.pop();
+    return v.len() + s.len() + a.len();
+}
+
+#### Rust has another name for a view of memory
+use core.ptr.Ptr;
+
+fn f(p: Ptr[u8], s: &String) -> usize {
+    unsafe("p points at three bytes") {
+        let v: Span[u8] = Span.from_raw_parts(p, 3);
+        return v.len() + s.trim().len() + s.as_bytes().len();
+    }
+}
+----
+use core.ptr.Ptr;
+
+fn f(p: Ptr[u8], s: &String) -> usize {
+    unsafe("p points at three bytes") {
+        let v: Span[u8] = Span.from_raw(p, 3);
+        return v.len() + s.trim().len() + s.as_bytes().len();
+    }
+}
+
+#### what a result borrows from is said
+struct Person {
+    name: String,
+}
+
+fn name(p: &Person) -> str {
+    return p.name.as_str();
+}
+
+fn sorted(all: &mut Vec[Person]) effects [alloc, trap] {
+    all.sort_by_key(fn (p: &Person) -> str {
+        return name(p);
+    });
+}
+----
+struct Person {
+    name: String,
+}
+
+fn name(p: &Person) -> str in p {
+    return p.name.as_str();
+}
+
+fn sorted(all: &mut Vec[Person]) effects [alloc, trap] {
+    all.sort_by_key(fn (p: &Person) -> str {
+        return name(p);
+    });
+}
+
+#### a trait that is asked with a borrow
+trait Finds[ref K] {
+    fn is(&self, key: &K) -> bool;
+}
+
+impl[ref K: PartialEq] Finds[K] for &K {
+    fn is(&self, key: &K) -> bool {
+        return **self == *key;
+    }
+}
+
+fn same[ref Q: Finds[u32]](q: Q, x: u32) -> bool {
+    return q.is(&x);
+}
+
+fn f(n: u32) -> bool {
+    return same(3, 4) and same(n, 5);
+}
+----
+trait Finds[ref K] {
+    fn is(&self, key: &K) -> bool;
+}
+
+impl[ref K: PartialEq] Finds[K] for &K {
+    fn is(&self, key: &K) -> bool {
+        return **self == *key;
+    }
+}
+
+fn same[ref Q: Finds[u32]](q: Q, x: u32) -> bool {
+    return q.is(&x);
+}
+
+fn f(n: u32) -> bool {
+    return same(&3, 4) and same(&n, 5);
+}
+
+#### unwrapping says why there is a value
+fn f(o: Option[u32], v: Span[u32]) -> u32 {
+    let a: u32 = o.expect("there is one");
+    return a + *v.first().expect("not empty");
+}
+----
+fn f(o: Option[u32], v: Span[u32]) -> u32 {
+    let a: u32 = o orelse trap("there is one");
+    return a + *(v.first() orelse trap("not empty"));
+}
+
+#### unwrapping without a reason is a decision, and so is a similar name
+use alloc.vec.Vec;
+
+fn f(o: Option[u32], v: &mut Vec[u32]) effects [alloc, trap] -> u32 {
+    v.push_back(1);
+    v.puhs(1);
+    v.frobnicate();
+    return o.unwrap();
+}
+----
+use alloc.vec.Vec;
+
+fn f(o: Option[u32], v: &mut Vec[u32]) effects [alloc, trap] -> u32 {
+    v.push_back(1);
+    v.puhs(1);
+    v.frobnicate();
+    return o.unwrap();
+}
+? TYP-48 TYP-48 TYP-48! TYP-48
+
+#### fixes of syntax come first
+fn f(x: u32) -> u64 {
+    let mut n: u64 = 0u64;
+    if (x > 3 && x < 9) {
+        n += x;
+    }
+    return n;
+}
+----
+fn f(x: u32) -> u64 {
+    var n: u64 = 0_u64;
+    if (x > 3 and x < 9) {
+        n += u64.from(x);
+    }
+    return n;
+}
+
+#### names that are almost those of variants, constants and functions
+use alloc.vec.Vec;
+
+enum Shape { circle, square_root }
+
+fn f(a: u32) effects [alloc, trap] -> Option[u32] {
+    let x: Shape = Shape.squareRoot;
+    let v: Vec[Shape] = Vec.withCapacity(3);
+    if a == u32.max { return none; }
+    if a == f32.toBits(1.5) { return some(u32.MNI); }
+    return Some(a);
+}
+----
+use alloc.vec.Vec;
+
+enum Shape { circle, square_root }
+
+fn f(a: u32) effects [alloc, trap] -> Option[u32] {
+    let x: Shape = Shape.square_root;
+    let v: Vec[Shape] = Vec.with_capacity(3);
+    if a == u32.MAX { return Option.none; }
+    if a == f32.toBits(1.5) { return Option.some(u32.MNI); }
+    return Option.some(a);
+}
+? TYP-48! TYP-48
+
+#### atomics are written as in Rust or C++
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+fn count(n: &Atomic[u32]) effects [] -> u32 {
+    let _ = n.fetch_sub(1, Ordering.relaxed);
+    return n.fetch_add(2, Ordering.relaxed);
+}
+----
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+fn count(n: &Atomic[u32]) effects [] -> u32 {
+    let _ = n.fetch_sub_wrapping(1, Ordering.relaxed);
+    return n.fetch_add_wrapping(2, Ordering.relaxed);
+}
+
+#### a destructor and a trait's method without their effects
+struct File {
+    number: i32,
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        self.number = -1;
+    }
+}
+
+trait Shape {
+    fn sides(&self) effects [] -> u32;
+
+    fn double(&self, by: u32) fails u8 effects [alloc] -> u32;
+}
+
+impl Shape for File {
+    fn sides(self: &Self) -> u32 {
+        return 4;
+    }
+
+    fn double(
+        &self,
+        by: u32, // how often
+    ) fails u8 -> u32 {
+        return by;
+    }
+}
+----
+struct File {
+    number: i32,
+}
+
+impl Drop for File {
+    fn drop(&mut self) effects [] {
+        self.number = -1;
+    }
+}
+
+trait Shape {
+    fn sides(&self) effects [] -> u32;
+
+    fn double(&self, by: u32) fails u8 effects [alloc] -> u32;
+}
+
+impl Shape for File {
+    fn sides(&self) effects [] -> u32 {
+        return 4;
+    }
+
+    fn double(
+        &self,
+        by: u32, // how often
+    ) fails u8 effects [alloc] -> u32 {
+        return by;
+    }
+}
+
+#### a closure that takes nothing with it has no brackets
+fn twice[F: Fn(u32) -> u32](f: &F, x: u32) -> u32 {
+    return f(f(x));
+}
+
+fn plus_two(x: u32) -> u32 {
+    return twice(&fn [] (y: u32) -> u32 {
+        return y + 1;
+    }, x);
+}
+----
+fn twice[F: Fn(u32) -> u32](f: &F, x: u32) -> u32 {
+    return f(f(x));
+}
+
+fn plus_two(x: u32) -> u32 {
+    return twice(&fn (y: u32) -> u32 {
+        return y + 1;
+    }, x);
+}
+
+#### a loop that counts for indexes counts with `usize`
+fn products(v: Span[u32]) -> u32 {
+    var sum: u32 = 0;
+    for i in 0..3 {
+        sum += v[i] * v[i + 1];
+    }
+    return sum;
+}
+----
+fn products(v: Span[u32]) -> u32 {
+    var sum: u32 = 0;
+    for i in 0_usize..3 {
+        sum += v[i] * v[i + 1];
+    }
+    return sum;
+}
+
+#### a loop that also counts for something else is a choice
+fn weighted(v: Span[i64]) -> i64 {
+    var sum: i64 = 0;
+    for i in 0..3 {
+        sum += v[i] * i;
+    }
+    return sum;
+}
+----
+fn weighted(v: Span[i64]) -> i64 {
+    var sum: i64 = 0;
+    for i in 0..3 {
+        sum += v[i] * i;
+    }
+    return sum;
+}
+? TYP-45
+
+#### a division whose rest is wanted is a choice
+fn average(sum: u64, count: usize) -> f64 {
+    return sum / count;
+}
+----
+fn average(sum: u64, count: usize) -> f64 {
+    return sum / u64.from(count);
+}
+? TYP-45
+
+#### what a borrow leads to is changed with `*`
+fn each[F: FnMut(u32)](values: Span[u32], f: &mut F) {
+    for v in values {
+        f(*v);
+    }
+}
+
+fn sum_and_last(values: Span[u32], count: &mut u32) -> (u32, u32) {
+    var sum: u32 = 0;
+    var last: u32 = 0;
+    each(values, &mut fn [&mut sum, &mut last] (v: u32) {
+        sum += v;
+        last = v;
+    });
+    count = 0;
+    count += 1;
+    for v in values {
+        count += *v;
+    }
+    return (sum, last);
+}
+----
+fn each[F: FnMut(u32)](values: Span[u32], f: &mut F) {
+    for v in values {
+        f(*v);
+    }
+}
+
+fn sum_and_last(values: Span[u32], count: &mut u32) -> (u32, u32) {
+    var sum: u32 = 0;
+    var last: u32 = 0;
+    each(values, &mut fn [&mut sum, &mut last] (v: u32) {
+        *sum += v;
+        *last = v;
+    });
+    *count = 0;
+    *count += 1;
+    for v in values {
+        *count += *v;
+    }
+    return (sum, last);
+}
+
+#### a borrow that is given another place keeps its meaning
+struct Item {
+    next: u32,
+}
+
+fn choose(a: &mut u32, b: &mut u32) -> u32 {
+    var c: &mut u32 = &mut *a;
+    if *c > 3 {
+        c = &mut *b;
+    }
+    *c = 5;
+    return *c;
+}
+----
+struct Item {
+    next: u32,
+}
+
+fn choose(a: &mut u32, b: &mut u32) -> u32 {
+    var c: &mut u32 = &mut *a;
+    if *c > 3 {
+        c = &mut *b;
+    }
+    *c = 5;
+    return *c;
+}
+
+#### a type parameter says that it takes borrows
+fn pick[T](a: T, b: T, first: bool) -> T {
+    return first ? a : b;
+}
+
+fn longer(a: str, b: str) -> bool {
+    return pick(a, b, a.len() > b.len()) == a;
+}
+----
+fn pick[T](a: T, b: T, first: bool) -> T {
+    return first ? a : b;
+}
+
+fn longer(a: str, b: str) -> bool {
+    return pick(a, b, a.len() > b.len()) == a;
+}
+? TYP-30
+
+#### a closure lists everything that it uses from outside
+fn each[F: FnMut(u32)](values: Span[u32], f: &mut F) {
+    for v in values {
+        f(*v);
+    }
+}
+
+fn stats(values: Span[u32], limit: u32) -> (u32, u32) {
+    var most: u32 = 0;
+    var above: u32 = 0;
+    each(values, &mut fn (v: u32) {
+        if v > most {
+            most = v;
+        }
+        above += v > limit ? 1 : 0;
+    });
+    return (most, above);
+}
+----
+fn each[F: FnMut(u32)](values: Span[u32], f: &mut F) {
+    for v in values {
+        f(*v);
+    }
+}
+
+fn stats(values: Span[u32], limit: u32) -> (u32, u32) {
+    var most: u32 = 0;
+    var above: u32 = 0;
+    each(values, &mut fn [&mut most, &mut above, limit] (v: u32) {
+        if v > *most {
+            *most = v;
+        }
+        *above += v > limit ? 1 : 0;
+    });
+    return (most, above);
+}
+
+#### one sign in the quotes of another type
+fn count(b: u8, c: char, text: str) -> usize {
+    var n: usize = 0;
+    if b == '(' or b == ")" or b == "'" {
+        n += 1;
+    }
+    if c == "x" or c == b'y' or c == '"' {
+        n += 1;
+    }
+    for part in text.split(",") {
+        n += part.len();
+    }
+    match b {
+        '0'..='9' => {
+            n += usize.from(b - '0');
+        }
+        _ => {
+        }
+    }
+    return n;
+}
+----
+fn count(b: u8, c: char, text: str) -> usize {
+    var n: usize = 0;
+    if b == b'(' or b == b')' or b == b'\'' {
+        n += 1;
+    }
+    if c == 'x' or c == 'y' or c == '"' {
+        n += 1;
+    }
+    for part in text.split(",") {
+        n += part.len();
+    }
+    match b {
+        b'0'..=b'9' => {
+            n += usize.from(b - b'0');
+        }
+        _ => {
+        }
+    }
+    return n;
+}
+
+#### what a function of C takes is made from what there is
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "c" {
+    fn printf(format: Ptr[u8], ...) effects [io] -> c.Int;
+    fn puts(text: Ptr[u8]) effects [io] -> c.Int;
+    fn time(place: PtrMut[i64]) effects [io] -> i64;
+    fn look(place: Ptr[i64]) effects [];
+}
+
+fn show(small: u8, short: f32, yes: bool, name: str) effects [io] {
+    var now: i64 = 0;
+    unsafe("the formats fit their arguments") {
+        let _ = puts("hello");
+        let _ = puts(c"hello");
+        let _ = puts(c"hello".as_ptr());
+        let _ = time(&mut now);
+        look(&now);
+        let place: PtrMut[i64] = PtrMut.from(&mut now);
+        look(place);
+        let _ = printf("%d %f %d\n", small, short, yes);
+        let _ = puts(name);
+    }
+}
+----
+use core.c;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+extern "c" {
+    fn printf(format: Ptr[u8], ...) effects [io] -> c.Int;
+    fn puts(text: Ptr[u8]) effects [io] -> c.Int;
+    fn time(place: PtrMut[i64]) effects [io] -> i64;
+    fn look(place: Ptr[i64]) effects [];
+}
+
+fn show(small: u8, short: f32, yes: bool, name: str) effects [io] {
+    var now: i64 = 0;
+    unsafe("the formats fit their arguments") {
+        let _ = puts(c"hello".ptr());
+        let _ = puts(c"hello".ptr());
+        let _ = puts(c"hello".ptr());
+        let _ = time(PtrMut.from(&mut now));
+        look(Ptr.from(&now));
+        let place: PtrMut[i64] = PtrMut.from(&mut now);
+        look(place.as_ptr());
+        let _ = printf(c"%d %f %d\n".ptr(), i32.from(small), f64.from(short), i32.from(yes));
+        let _ = puts(name);
+    }
+}
+? TYP-3
+
+#### conditions and variadic parameters as other languages write them
+use core.ptr.Ptr;
+
+@cfg(not(os("windows")))
+fn one() {
+}
+
+@cfg(all(target_os = "linux", target_pointer_width = "64", feature == "fast"))
+fn two() {
+}
+
+extern "c" {
+    @cfg(arch = "x86_64")
+    fn printf(format: Ptr[u8], args: ...) effects [io] -> i32;
+
+    fn open(path: Ptr[u8], flags: i32, mode...) effects [io] -> i32;
+}
+----
+use core.ptr.Ptr;
+
+@cfg(none(os("windows")))
+fn one() {
+}
+
+@cfg(all(os("linux"), pointer_width(64), feature("fast")))
+fn two() {
+}
+
+extern "c" {
+    @cfg(arch("x86_64"))
+    fn printf(format: Ptr[u8], ...) effects [io] -> i32;
+
+    fn open(path: Ptr[u8], flags: i32, ...) effects [io] -> i32;
+}
+? CMP-7!
+
+#### ranges without an end
+fn rest(values: Span[u32], text: str) -> usize {
+    var n: usize = values[2..].len() + text[..3].len() + text.as_bytes()[..].len();
+    for i in ..values.len() {
+        n += i;
+    }
+    return n;
+}
+----
+fn rest(values: Span[u32], text: str) -> usize {
+    var n: usize = values[2..values.len()].len() + text[0..3].len() + text.as_bytes()[0..text.as_bytes().len()].len();
+    for i in 0..values.len() {
+        n += i;
+    }
+    return n;
+}
+
+#### null and the address of a pointer have names
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+struct Node {
+    next: PtrMut[Node],
+}
+
+fn ends(n: &Node, first: Ptr[Node]) effects [] -> bool {
+    var last: Ptr[Node] = Option.none;
+    last = first;
+    return n.next == 0 or last != 0;
+}
+
+fn apart(a: Ptr[u8], b: PtrMut[u8]) effects [] -> usize {
+    let start: usize = b;
+    return a.address().wrapping_sub(start).wrapping_add(usize.from(b));
+}
+----
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+struct Node {
+    next: PtrMut[Node],
+}
+
+fn ends(n: &Node, first: Ptr[Node]) effects [] -> bool {
+    var last: Ptr[Node] = Ptr.null();
+    last = first;
+    return n.next == PtrMut.null() or last != Ptr.null();
+}
+
+fn apart(a: Ptr[u8], b: PtrMut[u8]) effects [] -> usize {
+    let start: usize = b.addr();
+    return a.addr().wrapping_sub(start).wrapping_add(b.addr());
+}
+
+#### what is exported follows the rules of C
+@export("twice")
+pub fn twice(x: u32) -> u32 {
+    return x + x;
+}
+
+/// Its safety is told by who calls it.
+@export("first")
+pub unsafe fn first(p: core.ptr.Ptr[u8]) effects [] -> u8
+    safety "a fn of C gives a pointer to a byte"
+{
+    unsafe("the caller promises it") {
+        return p.read();
+    }
+}
+----
+@export("twice")
+pub extern "c" fn twice(x: u32) -> u32 {
+    return x + x;
+}
+
+/// Its safety is told by who calls it.
+@export("first")
+pub unsafe extern "c" fn first(p: core.ptr.Ptr[u8]) effects [] -> u8
+    safety "a fn of C gives a pointer to a byte"
+{
+    unsafe("the caller promises it") {
+        return p.read();
+    }
+}
+
+#### fields that have names are matched by them
+enum E {
+    unknown(name: String),
+    range(low: i64, high: i64),
+}
+
+fn f(e: &E) -> i64 {
+    match e {
+        E.unknown(n) => {
+            return i64.truncate(n.len());
+        }
+        E.range(a, b) => {
+            return *b - *a;
+        }
+    }
+}
+----
+enum E {
+    unknown(name: String),
+    range(low: i64, high: i64),
+}
+
+fn f(e: &E) -> i64 {
+    match e {
+        E.unknown(name: n) => {
+            return i64.truncate(n.len());
+        }
+        E.range(low: a, high: b) => {
+            return *b - *a;
+        }
+    }
+}
+
+#### a value leaves its box, and a private function says what it does
+struct Node {
+    name: String,
+}
+
+fn name(b: Box[Node]) -> String {
+    let n: Node = *b;
+    return n.name;
+}
+
+fn again(b: Box[Node]) -> String {
+    let n: Node = *b;
+    return n.name;
+}
+
+fn make(text: str) -> Box[Node] {
+    return Box.new(Node(name: String.from(text)));
+}
+
+fn made() -> Box[Node] {
+    return make("x");
+}
+
+fn count(text: str) effects [] -> usize {
+    return text.as_bytes().span().len();
+}
+----
+struct Node {
+    name: String,
+}
+
+fn name(b: Box[Node]) -> String {
+    let n: Node = b.into_inner();
+    return n.name;
+}
+
+fn again(b: Box[Node]) -> String {
+    let n: Node = b.into_inner();
+    return n.name;
+}
+
+fn make(text: str) effects [alloc, trap] -> Box[Node] {
+    return Box.new(Node(name: String.from(text)));
+}
+
+fn made() effects [alloc, trap] -> Box[Node] {
+    return make("x");
+}
+
+fn count(text: str) effects [] -> usize {
+    return text.as_bytes().len();
+}
+
+#### imports with the paths of Rust
+use std.collections.VecDeque;
+use std.mem.swap;
+use std.sync.Arc;
+use std.sync.atomic.Atomic;
+use std.time.Duration;
+
+fn f(a: &mut Arc[Duration], b: &mut VecDeque[Atomic[u32]], c: &mut u32, d: &mut u32) {
+    swap(c, d);
+}
+----
+use alloc.deque.VecDeque;
+use core.mem.swap;
+use alloc.arc.Arc;
+use core.sync.Atomic;
+use core.time.Duration;
+
+fn f(a: &mut Arc[Duration], b: &mut VecDeque[Atomic[u32]], c: &mut u32, d: &mut u32) {
+    swap(c, d);
+}
+
+#### a type that threads and tasks have
+use std.task;
+
+fn f() effects [alloc, suspend, trap] {
+    var s: Scope = await Scope.new();
+    await s.wait();
+}
+----
+use std.task;
+use std.task.Scope;
+
+fn f() effects [alloc, suspend, trap] {
+    var s: Scope = await Scope.new();
+    await s.wait();
+}
+
+#### one mistake in a pattern is one problem
+fn f(x: Option[u32]) -> u32 {
+    match x {
+        some(n) => {
+            return n + 1;
+        }
+        none => {
+            return 0;
+        }
+    }
+}
+----
+fn f(x: Option[u32]) -> u32 {
+    match x {
+        Option.some(n) => {
+            return n + 1;
+        }
+        Option.none => {
+            return 0;
+        }
+    }
+}
+
+#### fields and arguments in another order
+struct Box2[T] {
+    left: Option[T],
+    right: T,
+    top: u32,
+}
+
+fn area(width: u32, height: u32) -> u32 {
+    return width * height;
+}
+
+fn f(n: u32) -> u32 {
+    let b: Box2[u8] = Box2(top: n + 1, right: 2, left: Option.none);
+    return area(height: b.top, width: 3) + u32.from(b.right);
+}
+----
+struct Box2[T] {
+    left: Option[T],
+    right: T,
+    top: u32,
+}
+
+fn area(width: u32, height: u32) -> u32 {
+    return width * height;
+}
+
+fn f(n: u32) -> u32 {
+    let b: Box2[u8] = Box2(left: Option.none, right: 2, top: n + 1);
+    return area(width: 3, height: b.top) + u32.from(b.right);
+}
+
+#### a sum before `orelse` and `catch`
+fn get(k: u32) -> Option[u32] {
+    return k > 2 ? Option.some(k) : Option.none;
+}
+
+fn load(k: u32) fails u32 -> u32 {
+    fail k;
+}
+
+fn f(a: u32) -> u32 {
+    let b: u32 = a + load(1) catch _ => 0;
+    return b * get(1) orelse 0;
+}
+----
+fn get(k: u32) -> Option[u32] {
+    return k > 2 ? Option.some(k) : Option.none;
+}
+
+fn load(k: u32) fails u32 -> u32 {
+    fail k;
+}
+
+fn f(a: u32) -> u32 {
+    let b: u32 = a + load(1) catch _ => 0;
+    return b * get(1) orelse 0;
+}
+? ERR-6 ERR-8
+
+#### the fields of a new value have names
+struct Point {
+    x: u32,
+    y: u32,
+}
+
+fn f(n: u32) effects [trap] -> Point {
+    return Point(n + 1, 2);
+}
+----
+struct Point {
+    x: u32,
+    y: u32,
+}
+
+fn f(n: u32) effects [trap] -> Point {
+    return Point(x: n + 1, y: 2);
+}
+
+#### a float has a point
+fn f(x: f64) -> bool {
+    return x < 1e-9 or x > 25E7;
+}
+----
+fn f(x: f64) -> bool {
+    return x < 1.0e-9 or x > 25.0e7;
+}
+
+#### a new variable with the name of another one gets its own name
+fn f(x: u32, all: Span[u32]) -> u32 {
+    let y: u32 = x + 1;
+    if y > 3 {
+        let x: u32 = x * 2;
+        for y in all {
+            if *y == x {
+                return *y;
+            }
+        }
+        return x;
+    }
+    let x: u32 = y;
+    let x: u32 = x + 1;
+    return x;
+}
+----
+fn f(x: u32, all: Span[u32]) -> u32 {
+    let y: u32 = x + 1;
+    if y > 3 {
+        let x2: u32 = x * 2;
+        for y2 in all {
+            if *y2 == x2 {
+                return *y2;
+            }
+        }
+        return x2;
+    }
+    let x3: u32 = y;
+    let x2: u32 = x3 + 1;
+    return x2;
+}
+
+#### closures capture what they use, as far as it is used later
+fn call[F: FnMut() effects [E] -> u32, effect E](f: F) effects [trap, E] -> u32 {
+    var g: F = f;
+    return g();
+}
+
+fn f(n: u32, s: str) effects [alloc, trap] -> u32 {
+    let a: String = String.from(s);
+    var hits: Vec[u32] = Vec.new();
+    var total: u32 = 0;
+    let c: u32 = call(fn () -> u32 { return a.is_empty() ? 0 : n; });
+    let _ = call(fn () -> u32 { total += n; return total; });
+    let _ = call(fn () -> u32 { hits.push(n); return 0; });
+    return c + total + (a.is_empty() or hits.is_empty() ? 0 : 1);
+}
+----
+fn call[F: FnMut() effects [E] -> u32, effect E](f: F) effects [trap, E] -> u32 {
+    var g: F = f;
+    return g();
+}
+
+fn f(n: u32, s: str) effects [alloc, trap] -> u32 {
+    let a: String = String.from(s);
+    var hits: Vec[u32] = Vec.new();
+    var total: u32 = 0;
+    let c: u32 = call(fn [&a, n] () -> u32 { return a.is_empty() ? 0 : n; });
+    let _ = call(fn [&mut total, n] () -> u32 { *total += n; return *total; });
+    let _ = call(fn [&mut hits, n] () -> u32 { hits.push(n); return 0; });
+    return c + total + (a.is_empty() or hits.is_empty() ? 0 : 1);
+}
+
+#### what a borrow leads to is cloned, and not moved
+struct Log {
+    lines: Vec[String],
+}
+
+fn last(log: &Log, line: &String, i: usize) effects [alloc, trap] -> (String, String) {
+    let a: String = log.lines[i];
+    let b: String = *line;
+    return (a, b);
+}
+----
+struct Log {
+    lines: Vec[String],
+}
+
+fn last(log: &Log, line: &String, i: usize) effects [alloc, trap] -> (String, String) {
+    let a: String = log.lines[i].clone();
+    let b: String = (*line).clone();
+    return (a, b);
+}
+
+#### types and parameters get the traits that are asked of them
+enum Tree {
+    leaf(String),
+    node(left: Box[Tree], right: Box[Tree], at: Place),
+}
+
+@derive(Format)
+struct Place {
+    line: u32,
+}
+
+struct Pairs[K, V] {
+    all: Vec[(K, V)],
+}
+
+impl[K, V: Hash] Pairs[K, V] {
+    fn find(&self, k: &K) effects [alloc, trap] -> Option[V] {
+        for p in &self.all {
+            if p.0 == *k {
+                return Option.some(p.1.clone());
+            }
+        }
+        return Option.none;
+    }
+}
+
+fn f(t: &Tree) effects [alloc, trap] -> bool {
+    let copy: Tree = t.clone();
+    return copy == *t;
+}
+----
+@derive(Clone, PartialEq)
+enum Tree {
+    leaf(String),
+    node(left: Box[Tree], right: Box[Tree], at: Place),
+}
+
+@derive(Format, Clone, PartialEq)
+struct Place {
+    line: u32,
+}
+
+struct Pairs[K, V] {
+    all: Vec[(K, V)],
+}
+
+impl[K: PartialEq, V: Hash + Clone] Pairs[K, V] {
+    fn find(&self, k: &K) effects [alloc, trap] -> Option[V] {
+        for p in &self.all {
+            if p.0 == *k {
+                return Option.some(p.1.clone());
+            }
+        }
+        return Option.none;
+    }
+}
+
+fn f(t: &Tree) effects [alloc, trap] -> bool {
+    let copy: Tree = t.clone();
+    return copy == *t;
+}
+
+#### parts that stand where the fields stand are meant by position
+ref enum Op {
+    replace(at: usize, old: str, new: str),
+    move(from: usize, to: usize),
+}
+
+fn f(op: &Op) -> usize {
+    match op {
+        Op.replace(p, _, new) => return *p + new.len(),
+        Op.move(0, ..) => return 0,
+        Op.move(a, b) => return *a + *b,
+    }
+}
+----
+ref enum Op {
+    replace(at: usize, old: str, new: str),
+    move(from: usize, to: usize),
+}
+
+fn f(op: &Op) -> usize {
+    match op {
+        Op.replace(at: p, old: _, new) => return *p + new.len(),
+        Op.move(from: 0, ..) => return 0,
+        Op.move(from: a, to: b) => return *a + *b,
+    }
+}
+
+#### effects that come from several places and from other functions
+fn inner() {
+    std.io.println("in");
+}
+
+fn outer(n: u32) -> u32 {
+    let v: Vec[u32] = (0..n).collect();
+    inner();
+    return v[0];
+}
+
+@test
+fn tried() effects [trap] {
+    assert(outer(3) == 0);
+}
+----
+fn inner() effects [io] {
+    std.io.println("in");
+}
+
+fn outer(n: u32) effects [alloc, io, trap] -> u32 {
+    let v: Vec[u32] = (0..n).collect();
+    inner();
+    return v[0];
+}
+
+@test
+fn tried() effects [alloc, io, trap] {
+    assert(outer(3) == 0);
+}
+
+#### an f-string becomes a text
+fn name(n: u32) effects [alloc, trap] -> String {
+    return f"number {n}";
+}
+----
+fn name(n: u32) effects [alloc, trap] -> String {
+    return String.format(f"number {n}");
+}
+
+#### a module of the library that is not imported
+fn hello() effects [io] {
+    io.println("hello");
+}
+
+fn later(e: &io.Error) effects [alloc, block, io, trap] {
+    let f = fn () {
+        log.info("in a closure");
+    };
+    f();
+}
+----
+use std.io;
+use std.log;
+
+fn hello() effects [io] {
+    io.println("hello");
+}
+
+fn later(e: &io.Error) effects [alloc, block, io, trap] {
+    let f = fn () {
+        log.info("in a closure");
+    };
+    f();
+}
+
+#### the first name of a path that nothing declares
+fn total(items: Vec[u32]) -> usize {
+    return itmes.len();
+}
+----
+fn total(items: Vec[u32]) -> usize {
+    return itmes.len();
+}
+? MOD-8
+
+#### a trait whose method is called is imported in its place
+//! Numbers.
+
+use core.cmp.Ordering;
+use std.io;
+
+/// The distance.
+fn distance(from: u32, to: u32) -> usize {
+    return from.up_to(to);
+}
+
+fn read(text: str) fails core.num.ParseError effects [io, trap] -> u32 {
+    io.println("reading");
+    return try u32.parse(text);
+}
+----
+//! Numbers.
+
+use core.cmp.Ordering;
+use core.num.Integer;
+use core.num.Parse;
+use std.io;
+
+/// The distance.
+fn distance(from: u32, to: u32) -> usize {
+    return from.up_to(to);
+}
+
+fn read(text: str) fails core.num.ParseError effects [io, trap] -> u32 {
+    io.println("reading");
+    return try u32.parse(text);
+}
+
+#### an import goes in front of the comment of the first item
+/// Says hello.
+fn hello() effects [io] {
+    io.println("hello");
+}
+----
+use std.io;
+
+/// Says hello.
+fn hello() effects [io] {
+    io.println("hello");
+}
+
+#### borrows in constants are of static data
+static TABLE: [str; 2] = ["a", "b"];
+
+const PAIR: (u8, Option[str]) = (1, Option.some("x"));
+----
+static TABLE: [static str; 2] = ["a", "b"];
+
+const PAIR: (u8, Option[static str]) = (1, Option.some("x"));
+
+#### readers and writers with buffers are imported from where they are
+use std.io;
+
+fn copy_all() effects [alloc, block, io, trap] {
+    let r = BufReader.new(io.stdin());
+    let w = BufWriter.new(io.stdout());
+    let from: Stdin = io.stdin();
+    let to: Stdout = io.stdout();
+}
+----
+use std.io;
+use std.io.BufReader;
+use std.io.BufWriter;
+use std.io.Stdin;
+use std.io.Stdout;
+
+fn copy_all() effects [alloc, block, io, trap] {
+    let r = BufReader.new(io.stdin());
+    let w = BufWriter.new(io.stdout());
+    let from: Stdin = io.stdin();
+    let to: Stdout = io.stdout();
+}
+
+#### a type that may be the program's own is not imported without a question
+fn show(l: Level, w: BufWritter) {
+}
+----
+fn show(l: Level, w: BufWritter) {
+}
+? MOD-8 MOD-8
+
+#### the macros of Rust are what Opoka has for them
+use std.io;
+
+fn f(a: u32, name: str) effects [alloc, io, trap] -> String {
+    println!("{} and {name:?}: {:>4}", a, a + 1);
+    println!();
+    eprintln!("{{plain}}");
+    let s: String = format!("{0}-{0:02}-{b}", a, b = name);
+    assert!(a > 1);
+    assert_eq!(a, 2);
+    assert_ne!(a > 1, name.is_empty());
+    let v: Vec[u32] = vec![1, a];
+    let w: Vec[u32] = vec![0; v.len()];
+    let x: Vec[u32] = vec![];
+    if w.len() + x.len() > 5 {
+        panic!("too long");
+    }
+    return s;
+}
+----
+use std.io;
+
+fn f(a: u32, name: str) effects [alloc, io, trap] -> String {
+    io.println(f"{a} and {name}: {a + 1:>4}");
+    io.println("");
+    io.eprintln(f"{{plain}}");
+    let s: String = String.format(f"{a}-{a:02}-{name}");
+    assert(a > 1);
+    assert(a == 2);
+    assert((a > 1) != name.is_empty());
+    let v: Vec[u32] = Vec.from([1, a]);
+    let w: Vec[u32] = Vec.filled(v.len(), 0);
+    let x: Vec[u32] = Vec.new();
+    if w.len() + x.len() > 5 {
+        trap("too long");
+    }
+    return s;
+}
+
+#### `while let` is a loop with a `match`
+fn f(list: Vec[u32]) -> u32 {
+    var rest: Vec[u32] = list;
+    var sum: u32 = 0;
+    while let Some(x) = rest.pop() {
+        sum += x;
+    }
+    return sum;
+}
+----
+fn f(list: Vec[u32]) -> u32 {
+    var rest: Vec[u32] = list;
+    var sum: u32 = 0;
+    loop { match rest.pop() { Option.some(x) => {
+        sum += x;
+    } _ => break, } }
+    return sum;
+}
+
+#### texts that are added
+fn f(a: String, b: str, c: char) effects [alloc, trap] -> String {
+    var s: String = a.clone();
+    s += b;
+    s += "x";
+    s += &a;
+    s += c;
+    s = s + "{y}" + b;
+    return "a" + &a;
+}
+----
+fn f(a: String, b: str, c: char) effects [alloc, trap] -> String {
+    var s: String = a.clone();
+    s.push_str(b);
+    s.push_str("x");
+    s.push_str(a.as_str());
+    s.push(c);
+    s = String.format(f"{s}{{y}}{b}");
+    return String.format(f"a{a}");
+}
+
+#### a pattern takes the parts of what is borrowed
+fn f(list: &Vec[(usize, u32)]) -> u32 {
+    var sum: u32 = 0;
+    for &(_, c) in list {
+        sum += c;
+    }
+    for (i, &(j, c)) in list.iter().enumerate() {
+        sum += c;
+        assert(i == j);
+    }
+    return sum;
+}
+----
+fn f(list: &Vec[(usize, u32)]) -> u32 {
+    var sum: u32 = 0;
+    for (_, c) in list {
+        sum += *c;
+    }
+    for (i, (j, c)) in list.iter().enumerate() {
+        sum += *c;
+        assert(i == *j);
+    }
+    return sum;
+}
+
+#### an own trait says what its methods do
+trait Shape {
+    fn name(&self) -> String;
+}
+
+struct A {
+}
+
+struct B {
+}
+
+impl Shape for A {
+    fn name(&self) -> String {
+        return String.from("a");
+    }
+}
+
+impl Shape for B {
+    fn name(&self) -> String {
+        return String.from("b");
+    }
+}
+----
+trait Shape {
+    fn name(&self) effects [alloc, trap] -> String;
+}
+
+struct A {
+}
+
+struct B {
+}
+
+impl Shape for A {
+    fn name(&self) effects [alloc, trap] -> String {
+        return String.from("a");
+    }
+}
+
+impl Shape for B {
+    fn name(&self) effects [alloc, trap] -> String {
+        return String.from("b");
+    }
+}
+
+#### the order of two values is meant where no threads are
+fn f(a: u32, b: u32) -> Ordering {
+    return a.cmp(&b);
+}
+----
+use core.cmp.Ordering;
+
+fn f(a: u32, b: u32) -> Ordering {
+    return a.cmp(&b);
+}
+
+#### names of another form are written differently everywhere
+enum Op {
+    Push(i64),
+    AddAll,
+    /// Ends it.
+    Halt,
+}
+
+struct Machine {
+    stackSize: usize,
+}
+
+fn runAll(m: &Machine, op: Op) -> i64 {
+    match op {
+        Op.Push(nextValue) => {
+            return nextValue + i64.truncate(m.stackSize);
+        }
+        Op.AddAll | Op.Halt => {
+            return 0;
+        }
+    }
+}
+
+fn f() -> i64 {
+    return runAll(&Machine(stackSize: 1), Op.Halt);
+}
+----
+enum Op {
+    push(i64),
+    add_all,
+    /// Ends it.
+    halt,
+}
+
+struct Machine {
+    stack_size: usize,
+}
+
+fn run_all(m: &Machine, op: Op) -> i64 {
+    match op {
+        Op.push(nextValue) => {
+            return nextValue + i64.truncate(m.stack_size);
+        }
+        Op.add_all | Op.halt => {
+            return 0;
+        }
+    }
+}
+
+fn f() -> i64 {
+    return run_all(&Machine(stack_size: 1), Op.halt);
+}
+? SYN-46
+
+#### a `match` stands in a variable before a call
+use std.io;
+
+fn f(a: Option[u32], c: char) effects [alloc, io, trap] -> String {
+    io.println(match a { Option.some(x) => x, Option.none => 0 });
+    let r: Result[u32, u8] = Result.ok(1);
+    let n: u32 = r catch _ => 2;
+    io.println(n);
+    return String.from(c);
+}
+----
+use std.io;
+
+fn f(a: Option[u32], c: char) effects [alloc, io, trap] -> String {
+    let value = match a { Option.some(x) => x, Option.none => 0 }; io.println(value);
+    let r: Result[u32, u8] = Result.ok(1);
+    let n: u32 = r.get() catch _ => 2;
+    io.println(n);
+    return String.from(String.format(f"{c}").as_str());
+}
+
+#### `matches!` and a negated test
+fn f(a: Option[u32], c: char) -> bool {
+    if a is not Option.none and !matches!(c, 'a'..='z' | '_') {
+        return true;
+    }
+    return not a is Option.some(1 | 2) or matches!(a.map(fn (x: u32) -> u32 { return x + 1; }), Some(3));
+}
+----
+fn f(a: Option[u32], c: char) -> bool {
+    if not (a is Option.none) and not (c is 'a'..='z' | '_') {
+        return true;
+    }
+    return not (a is Option.some(1 | 2)) or (a.map(fn (x: u32) -> u32 { return x + 1; }) is Option.some(3));
+}
+
+#### what a closure does is allowed where the function does it anyway
+use std.io;
+
+fn all[F: Fn(str) -> String, G: Fn(u32) fails u8](a: str, f: F, g: G) effects [alloc, io, trap] {
+    g(1) catch _ => return;
+    io.println(f(a));
+}
+
+fn main() effects [alloc, io, trap] {
+    all("a", fn (s: str) effects [alloc] -> String { return String.from(s); }, fn (n: u32) fails u8 { io.println(n); });
+}
+----
+use std.io;
+
+fn all[F: Fn(str) effects [alloc, trap] -> String, G: Fn(u32) fails u8 effects [io, trap]](a: str, f: F, g: G) effects [alloc, io, trap] {
+    g(1) catch _ => return;
+    io.println(f(a));
+}
+
+fn main() effects [alloc, io, trap] {
+    all("a", fn (s: str) effects [alloc, trap] -> String { return String.from(s); }, fn (n: u32) fails u8 { io.println(n); });
+}
+
+#### a clause of the bound is a promise, and a public function may not do more without a question
+use std.io;
+
+fn quiet[F: Fn() effects []](f: F) effects [io, trap] {
+    f();
+}
+
+pub fn each[F: Fn()](f: F) {
+    f();
+}
+
+fn main() effects [io, trap] {
+    quiet(fn () { io.println("a"); });
+    each(fn () { io.println("a"); });
+}
+----
+use std.io;
+
+fn quiet[F: Fn() effects []](f: F) effects [io, trap] {
+    f();
+}
+
+pub fn each[F: Fn()](f: F) {
+    f();
+}
+
+fn main() effects [io, trap] {
+    quiet(fn () { io.println("a"); });
+    each(fn () { io.println("a"); });
+}
+? EFF-10 EFF-10
+
+#### a variable with another name in a pattern leaves the field alone
+struct Port {
+    state: u32,
+    level: u32,
+}
+
+fn f(p: &Port, q: &Port) -> u32 {
+    let Port(state: state, level: _) = p;
+    let Port(state: state, level: level) = q;
+    return *state + *level;
+}
+----
+struct Port {
+    state: u32,
+    level: u32,
+}
+
+fn f(p: &Port, q: &Port) -> u32 {
+    let Port(state: state, level: _) = p;
+    let Port(state: state2, level: level) = q;
+    return *state2 + *level;
+}
+
+#### a destructor that says that it can trap, and one that does
+struct A {
+    n: u32,
+}
+
+struct B {
+    n: u32,
+}
+
+impl Drop for A {
+    fn drop(&mut self) effects [trap] {
+        self.n = 1;
+    }
+}
+
+impl Drop for B {
+    fn drop(&mut self) {
+        self.n = self.n * 2;
+    }
+}
+----
+struct A {
+    n: u32,
+}
+
+struct B {
+    n: u32,
+}
+
+impl Drop for A {
+    fn drop(&mut self) effects [] {
+        self.n = 1;
+    }
+}
+
+impl Drop for B {
+    fn drop(&mut self) effects [] {
+        self.n = self.n * 2;
+    }
+}
+? EFF-6
+
+#### a sum of texts inside of an f-string
+fn f(a: str, b: str) effects [alloc, trap] -> String {
+    return String.format(f"{a + "-" + b}!");
+}
+----
+fn f(a: str, b: str) effects [alloc, trap] -> String {
+    return String.format(f"{a}-{b}!");
+}
+
+#### a parameter that is called like a type keeps the type's name out of it
+struct Wait {
+    left: u32,
+}
+
+fn f(Wait: Wait) -> u32 {
+    return 1;
+}
+----
+struct Wait {
+    left: u32,
+}
+
+fn f(Wait: Wait) -> u32 {
+    return 1;
+}
+? SYN-46
+
+#### a derived trait needs another one
+@derive(Copy, Eq)
+struct Point {
+    x: u32,
+}
+
+fn main() {
+}
+----
+@derive(PartialEq, Copy, Eq)
+struct Point {
+    x: u32,
+}
+
+fn main() {
+}

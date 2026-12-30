@@ -1,0 +1,135 @@
+//! Two ways to the same memory of which one has promised to be the only one (UNS-6). The comment before a test is what the interpreter
+//! says about it.
+
+use alloc.global.Global;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+fn both(a: &mut i32, b: &mut i32) effects [] -> i32 {
+    *a = 1;
+    *b = 2;
+    return *a;
+}
+
+/// undefined behaviour: memory is written around an exclusive borrow that a function has got and that is still in use there
+@test
+fn one_variable_for_two_parameters() {
+    var x: i32 = 0;
+    let p: PtrMut[i32] = PtrMut.from(&mut x);
+    unsafe("this is wrong: both lead to `x`") {
+        assert(both(p.to_mut(), p.to_mut()) == 1);
+    }
+}
+
+/// undefined behaviour: an exclusive borrow is used for memory that has been used in another way since it was made
+@test
+fn a_borrow_after_somebody_else() {
+    var x: i32 = 0;
+    let p: PtrMut[i32] = PtrMut.from(&mut x);
+    unsafe("this is wrong: the borrow is used again after the pointer") {
+        let r: &mut i32 = p.to_mut();
+        p.write(4);
+        *r += 1;
+    }
+}
+
+/// undefined behaviour: a shared borrow is used for memory that has been written in another way since it was made
+@test
+fn a_shared_borrow_of_what_changes() {
+    var x: i32 = 0;
+    let p: PtrMut[i32] = PtrMut.from(&mut x);
+    unsafe("this is wrong: the borrow is used again after the change") {
+        let r: &i32 = p.to_ref();
+        p.write(4);
+        assert(*r == 4);
+    }
+}
+
+unsafe fn sum_and_clear(list: Span[i32], all: PtrMut[i32]) -> i32
+    safety "all is what the list lies in"
+{
+    var sum: i32 = 0;
+    for x in list {
+        sum += *x;
+        unsafe("this is wrong: the list is still in use") {
+            all.write(0);
+        }
+    }
+    return sum;
+}
+
+/// undefined behaviour: memory is written around a shared borrow that a function has got and that is still in use there
+@test
+fn a_list_that_changes_in_a_loop() {
+    var a: [i32; 3] = [1, 2, 3];
+    let p: PtrMut[i32] = PtrMut.from(&mut a).cast[i32]();
+    unsafe("this is wrong: the function changes what it reads") {
+        assert(sum_and_clear(Span.from_raw(p.as_ptr(), 3), p) == 6);
+    }
+}
+
+fn change(x: &i32) effects [] {
+    unsafe("this is wrong: the caller has only lent it for reading") {
+        Ptr.from(x).as_mut_ptr().write(5);
+    }
+}
+
+/// undefined behaviour: memory is written around a shared borrow that a function has got and that is still in use there
+@test
+fn a_change_through_a_shared_borrow() {
+    let x: i32 = 1;
+    change(&x);
+    assert(x == 5);
+}
+
+fn first_and_all(first: &mut i32, all: Ptr[i32]) effects [] -> i32 {
+    *first = 7;
+    unsafe("this is wrong: the first one is lent exclusively") {
+        return all.read();
+    }
+}
+
+/// undefined behaviour: memory is read around an exclusive borrow that a function has got and that is still in use there
+@test
+fn a_look_at_what_is_lent() {
+    var a: [i32; 2] = [1, 2];
+    let p: PtrMut[i32] = PtrMut.from(&mut a).cast[i32]();
+    unsafe("this is wrong: the pointer leads there too") {
+        assert(first_and_all(p.to_mut(), p.as_ptr()) == 7);
+    }
+}
+
+/// undefined behaviour: an exclusive borrow is used for memory that has been used in another way since it was made
+@test
+fn two_halves_that_overlap() {
+    var a: [u8; 5] = [0; 5];
+    let p: PtrMut[u8] = PtrMut.from(&mut a).cast[u8]();
+    unsafe("this is wrong: both have the byte in the middle") {
+        let left: SpanMut[u8] = SpanMut.from_raw(p, 3);
+        let right: SpanMut[u8] = SpanMut.from_raw(p.add(2), 3);
+        right[0] = 1;
+        left[0] = 1;
+        left[2] = 1;
+    }
+}
+
+fn give_back(x: &mut u64, p: PtrMut[u8]) effects [] {
+    *x = 1;
+    unsafe("this is wrong: `x` is in it") {
+        Global().deallocate(p, Layout(size: 8, align: 8));
+    }
+}
+
+/// undefined behaviour: memory is written around an exclusive borrow that a function has got and that is still in use there
+@test
+fn the_end_of_what_is_lent() effects [alloc, trap] {
+    let p: PtrMut[u8] = Global().allocate(Layout(size: 8, align: 8)) catch _ => trap(
+        "there is no memory",
+    );
+    unsafe("this is wrong: the function gives back what it has got") {
+        p.cast[u64]().write(0);
+        give_back(p.cast[u64]().to_mut(), p);
+    }
+}

@@ -1,0 +1,130 @@
+//! Data for C that is part of the program: pointers in constants and statics, and functions at addresses.
+
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+type Step = extern "c" fn(c.Int) effects [] -> c.Int;
+
+/// Like `struct option` of `getopt`, with a function.
+@layout(c)
+@derive(Copy, Clone)
+struct Command {
+    name: Ptr[u8],
+    run: Option[Step],
+    flag: PtrMut[c.Int],
+    codes: Ptr[u16],
+    count: c.Int,
+}
+
+unsafe("the only one is a static that nothing changes") impl Sync for Command {
+}
+
+extern "c" fn double(x: c.Int) effects [] -> c.Int {
+    return x.wrapping_mul(2);
+}
+
+unsafe extern "c" fn less(x: c.Int) effects [] -> c.Int
+    safety "for the test, `x` is never the least number"
+{
+    return x.wrapping_sub(1);
+}
+
+static CODES: [u16; 5] = [10, 20, 30, 40, 50];
+
+static COMMANDS: [Command; 3] = [
+    Command(
+        name: c"double".ptr(),
+        run: Option.some(double),
+        flag: PtrMut.null(),
+        codes: Ptr.from(&CODES[1]),
+        count: 2,
+    ),
+    Command(
+        name: c"less".ptr(),
+        run: Option.some(less),
+        flag: PtrMut.null(),
+        codes: Ptr.from(&CODES[4]),
+        count: 1,
+    ),
+    Command(name: Ptr.null(), run: Option.none, flag: PtrMut.null(), codes: Ptr.null(), count: 0),
+];
+
+static var LAST: Ptr[Command] = Ptr.from(&COMMANDS[2]);
+
+const NOWHERE: PtrMut[c.Void] = PtrMut.from_address(0xffff_ffff_ffff_ffff);
+
+const REGISTERS: Ptr[u32] = Ptr.from_address(0xfe20_0000);
+
+/// As C has it for a function that is never called: `((destructor)-1)`.
+const TRANSIENT: Option[Step] = c.function_at(Ptr.from_address(0xffff_ffff_ffff_ffff));
+
+const NONE: Option[Step] = c.function_at(Ptr.null());
+
+const SAME: bool = Ptr.from(&CODES) == Ptr.from(&CODES);
+
+/// Goes through a table as C code does, until the entry without a name.
+unsafe fn run(table: Ptr[Command], name: CStr, x: c.Int) effects [] -> Option[c.Int]
+    safety "`table` points to commands, and the last one has no name"
+{
+    var next: Ptr[Command] = table;
+    unsafe("this stops at the command without a name, and a command of this file runs with any number") {
+        loop {
+            let command: Command = next.read();
+            if command.name.is_null() {
+                return Option.none;
+            }
+            if CStr.from_ptr(command.name) == name {
+                match command.run {
+                    Option.none => {
+                        return Option.none;
+                    }
+                    Option.some(f) => {
+                        return Option.some(f(x));
+                    }
+                }
+            }
+            next = next.add(1);
+        }
+    }
+}
+
+@test
+fn tables_are_ready_when_the_program_starts() {
+    let table: Ptr[Command] = Ptr.from(&COMMANDS).cast[Command]();
+    unsafe("the table is as `run` needs it") {
+        assert(run(table, c"double", 21) == Option.some(42));
+        assert(run(table, c"less", 21) == Option.some(20));
+        assert(run(table, c"none", 21) == Option.none);
+        assert(COMMANDS[0].codes.read() == 20 and COMMANDS[0].codes.add(1).read() == 30);
+        assert(COMMANDS[1].codes.read() == 50);
+        assert(LAST.read().name.is_null() and LAST.read().count == 0);
+        assert(LAST == table.add(2));
+    }
+}
+
+@test
+fn some_pointers_are_only_numbers() {
+    assert(NOWHERE.addr() == 0xffff_ffff_ffff_ffff and not NOWHERE.is_null());
+    assert(REGISTERS.addr() == 0xfe20_0000 and SAME);
+    assert(TRANSIENT.is_some() and NONE.is_none());
+}
+
+@test
+fn functions_have_addresses() {
+    let own: Step = double;
+    let address: Ptr[c.Void] = c.address_of(own);
+    assert(not address.is_null());
+    let again: Option[Step] = c.function_at(address);
+    match again {
+        Option.none => assert(false),
+        Option.some(f) => {
+            unsafe("it is `double`") {
+                assert(f(4) == 8 and c.address_of(f) == address);
+            }
+        }
+    }
+    let nothing: Option[Step] = c.function_at(Ptr.null());
+    assert(nothing.is_none());
+}

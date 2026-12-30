@@ -1,0 +1,116 @@
+use std.io;
+
+struct Problem {
+    at: usize,
+    why: String,
+}
+
+enum Number {
+    value(n: u64, next: usize),
+    cut_off,
+    too_large,
+}
+
+fn number(d: Span[u8], start: usize, end: usize) -> Number {
+    var n: u64 = 0;
+    for i in 0_usize..10 {
+        if start + i >= end {
+            return Number.cut_off;
+        }
+        let b: u8 = d[start + i];
+        if i == 9 and b > 1 {
+            return Number.too_large;
+        }
+        n |= u64.from(b & 127) << (7 * u64.from(i));
+        if b < 128 {
+            return Number.value(n: n, next: start + i + 1);
+        }
+    }
+    return Number.too_large;
+}
+
+fn records(d: Span[u8], start: usize, end: usize) fails Problem effects [alloc, trap] -> Vec[String] {
+    var out: Vec[String] = Vec.new();
+    var sum: u32 = 0;
+    var at: usize = start;
+    while at < end {
+        let here: usize = at;
+        let kind: u8 = d[at];
+        if kind < 1 or kind > 4 {
+            fail Problem(at: here, why: String.format(f"unknown kind {kind}"));
+        }
+        var length: u64 = 0;
+        match number(d, at + 1, end) {
+            Number.value(n, next) => {
+                length = n;
+                at = next;
+            }
+            Number.cut_off => fail Problem(at: here, why: String.from("cut off")),
+            Number.too_large => fail Problem(at: here, why: String.from("bad length")),
+        }
+        if length > u64.from(end - at) {
+            fail Problem(at: here, why: String.from("cut off"));
+        }
+        let stop: usize = at + usize.saturate(length);
+        let content: Span[u8] = d[at..stop];
+        match kind {
+            1 => {
+                match number(d, at, stop) {
+                    Number.value(n, next) if next == stop => {
+                        let half: i64 = i64.truncate(n >> 1);
+                        out.push(String.format(f"{(n & 1) == 0 ? half : -half - 1}"));
+                    }
+                    _ => fail Problem(at: here, why: String.from("bad number")),
+                }
+            }
+            2 => {
+                let text: String = String.from_utf8(content.to_vec()) orelse fail Problem(at: here, why: String.from("bad text"));
+                out.push(String.format(f"\"{text}\""));
+            }
+            3 => {
+                let inside: Vec[String] = try records(d, at, stop);
+                out.push(String.format(f"[{inside.join(", ")}]"));
+            }
+            _ => {
+                if content != sum.to_be_bytes().span() {
+                    fail Problem(at: here, why: String.from("bad sum"));
+                }
+            }
+        }
+        for b in d[here..stop] {
+            sum = sum.wrapping_mul(31).wrapping_add(u32.from(*b));
+        }
+        at = stop;
+    }
+    return out;
+}
+
+fn bytes(text: str) effects [alloc, trap] -> Option[Vec[u8]] {
+    var digits: Vec[u8] = Vec.new();
+    for c in text.chars() {
+        if not c.is_whitespace() {
+            digits.push(u8.truncate(c.to_digit(16) orelse return Option.none));
+        }
+    }
+    if digits.len() % 2 != 0 {
+        return Option.none;
+    }
+    return Option.some(digits.chunks(2).map(fn (p: Span[u8]) -> u8 {
+        return p[0] * 16 + p[1];
+    }).collect());
+}
+
+fn main() effects [alloc, io, trap] {
+    let text: String = io.read_text() catch _ => trap("no input");
+    let data: Vec[u8] = bytes(text.as_str()) orelse {
+        io.println("error: not hexadecimal");
+        return;
+    };
+    let all: Vec[String] = records(data.span(), 0, data.len()) catch p {
+        io.println(f"error at {p.at}: {p.why}");
+        return;
+    };
+    for line in &all {
+        io.println(f"{*line}");
+    }
+}

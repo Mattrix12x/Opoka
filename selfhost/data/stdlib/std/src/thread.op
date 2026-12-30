@@ -1,0 +1,246 @@
+//! Threads. A `Scope` lends to its threads what is around it, and waits for them. `spawn` starts one that borrows
+//! nothing and that may run for longer.
+
+use alloc.boxed.Box;
+use core.cell.Interior;
+use core.mem.forget;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use core.time.Duration;
+use std.sys;
+
+/// Threads that may borrow what is around them, because they end before the scope does:
+///
+///     var s: Scope = Scope.new();
+///     s.spawn(fn [&mut left] () {
+///         *left += 1;
+///     });
+///     s.spawn(fn [&mut right] () {
+///         *right += 1;
+///     });
+///     s.wait();
+///
+/// A scope has to end with `wait` on every way out of the function. Where there are several, `defer` helps.
+pub ref linear struct Scope {
+    /// How many of its threads run, on the heap, or null as long as there was none.
+    running: PtrMut[Atomic[u32]],
+}
+
+unsafe("only the owner changes the scope, and the count is atomic") impl Send for Scope {
+}
+
+impl Scope {
+    pub fn new() effects [] -> static Scope {
+        return Scope(running: PtrMut.null());
+    }
+
+    /// Runs `f` on a new thread. What `f` borrows stays borrowed until `wait`.
+    pub fn spawn[F: FnOnce() effects [block, E] + Send, effect E](
+        &mut self in f,
+        f: F,
+    ) effects [alloc, trap, E] {
+        let running: PtrMut[Atomic[u32]] = self.one_more();
+        launch(fn [f, running] () effects [block, E] {
+            f();
+            leave(running);
+        });
+    }
+
+    /// The same for a function with a result. `join` of the handle waits for it.
+    pub fn spawn_with_result[ref T: Send, F: FnOnce() effects [block, E] -> T + Send, effect E](
+        &mut self in f,
+        f: F,
+    ) effects [alloc, trap, E] -> JoinHandle[T] in f {
+        let running: PtrMut[Atomic[u32]] = self.one_more();
+        let packet: PtrMut[Packet[T]] = new_packet();
+        launch(fn [f, running, packet] () effects [block, E] {
+            finish(packet, f());
+            leave(running);
+        });
+        return JoinHandle(packet: packet);
+    }
+
+    /// Waits until all threads of the scope have ended.
+    pub fn wait(self) effects [block] {
+        let Scope(running) = self;
+        if running.is_null() {
+            return;
+        }
+        unsafe("the count is there until it is freed here, when no thread uses it any more") {
+            let count: &Atomic[u32] = running.to_ref();
+            loop {
+                let left: u32 = count.load(Ordering.acquire);
+                if left == 0 {
+                    break;
+                }
+                sys.wait(count, left);
+            }
+            let _ = Box.from_raw(running);
+        }
+    }
+
+    /// Counts a thread that is about to begin.
+    fn one_more(&mut self) effects [alloc, trap] -> PtrMut[Atomic[u32]] {
+        if self.running.is_null() {
+            self.running = Box.new(Atomic.new(0_u32)).into_raw();
+        }
+        unsafe("the count is there until `wait`") {
+            let _ = self.running.as_ref().fetch_add_wrapping(1, Ordering.relaxed);
+        }
+        return self.running;
+    }
+}
+
+/// Counts a thread that has done its work. After this, nothing that it has borrowed has to be there any more.
+fn leave(running: PtrMut[Atomic[u32]]) effects [] {
+    unsafe("the scope frees the count only when it is 0, and waking needs only the address") {
+        if running.to_ref().fetch_sub_wrapping(1, Ordering.release) == 1 {
+            sys.wake(running.as_ptr(), 1);
+        }
+    }
+}
+
+/// Runs `f` on a new thread, which may go on when this function's caller has returned. So `f` borrows nothing. When
+/// `main` returns, the program ends, with all its threads.
+///
+/// If nobody needs the result, `let _ = thread.spawn(..);` lets the thread go on alone.
+pub fn spawn[T: Send, F: FnOnce() effects [block, E] -> T + Send, effect E](
+    f: static F,
+) effects [alloc, trap, E] -> JoinHandle[T] {
+    let run: F = f;
+    let packet: PtrMut[Packet[T]] = new_packet();
+    launch(fn [run, packet] () effects [block, E] {
+        finish(packet, run());
+    });
+    return JoinHandle(packet: packet);
+}
+
+/// Gives a function to a new thread. Whoever calls this takes care of what it borrows and of what it sends.
+internal fn launch[F: FnOnce() effects [block, E], effect E](f: F) effects [alloc, trap, E] {
+    let memory: PtrMut[F] = Box.new(f).into_raw();
+    unsafe("the functions above say what each thread needs until when") {
+        if not sys.start(memory) {
+            trap("the system cannot start another thread");
+        }
+    }
+}
+
+/// The result of a thread that is not there yet, or that nobody has taken yet.
+pub struct JoinHandle[ref T] {
+    packet: PtrMut[Packet[T]],
+}
+
+unsafe("the handle gives a value that another thread has made") impl[
+    ref T: Send,
+] Send for JoinHandle[T] {
+}
+
+unsafe("a borrow of a handle only says whether the thread has finished") impl[
+    ref T: Send,
+] Sync for JoinHandle[T] {
+}
+
+/// What a thread and the handle of its result share. The last of them that is done with it frees it.
+struct Packet[ref T] {
+    state: Atomic[u32],
+    result: Interior[Option[T]],
+}
+
+/// The thread has not finished.
+const RUNNING: u32 = 0;
+
+/// It has not, and somebody waits at the address.
+const AWAITED: u32 = 1;
+
+/// The result is there, and belongs to the handle.
+const DONE: u32 = 2;
+
+/// There is no handle any more.
+const ALONE: u32 = 3;
+
+fn new_packet[ref T]() effects [alloc, trap] -> PtrMut[Packet[T]] {
+    return Box.new(
+        Packet[T](state: Atomic.new(RUNNING), result: Interior.new(Option.none)),
+    ).into_raw();
+}
+
+fn finish[ref T](packet: PtrMut[Packet[T]], value: T) effects [] {
+    unsafe("before the exchange only this thread uses the result, and after it only whoever has the other half") {
+        let p: &Packet[T] = packet.to_ref();
+        p.result.get().write(Option.some(value));
+        let place: Ptr[Atomic[u32]] = Ptr.from(&p.state);
+        match p.state.swap(DONE, Ordering.acq_rel) {
+            AWAITED => {
+                sys.wake(place, 1);
+            }
+            ALONE => {
+                let _ = Box.from_raw(packet);
+            }
+            _ => {
+            }
+        }
+    }
+}
+
+impl[ref T] JoinHandle[T] {
+    /// Waits until the thread has finished, and gives what its function returned.
+    pub fn join(self) effects [block, trap] -> T in self {
+        let packet: PtrMut[Packet[T]] = self.packet;
+        unsafe("the thread does not touch the packet after it has said that it is done") {
+            forget(self);
+            let state: &Atomic[u32] = &packet.to_ref().state;
+            loop {
+                let now: u32 = state.load(Ordering.acquire);
+                if now == DONE {
+                    break;
+                }
+                if now == RUNNING {
+                    let _ = state.compare_exchange(
+                        RUNNING,
+                        AWAITED,
+                        Ordering.relaxed,
+                        Ordering.relaxed,
+                    ) catch _ => continue;
+                }
+                sys.wait(state, AWAITED);
+            }
+            let Packet(result, ..) = Box.from_raw(packet).into_inner();
+            return result.into_inner() orelse trap("a thread has left no result");
+        }
+    }
+
+    /// Whether the thread has finished, so that `join` does not wait.
+    pub fn is_finished(&self) effects [] -> bool {
+        unsafe("the packet is there as long as the handle") {
+            return self.packet.as_ref().state.load(Ordering.acquire) == DONE;
+        }
+    }
+}
+
+impl[ref T] Drop for JoinHandle[T] {
+    /// The thread goes on, and its result is destroyed.
+    fn drop(&mut self) effects [] {
+        unsafe("whoever is the last to change the state frees the packet") {
+            if self.packet.as_ref().state.swap(ALONE, Ordering.acq_rel) == DONE {
+                let _ = Box.from_raw(self.packet);
+            }
+        }
+    }
+}
+
+/// Lets this thread do nothing for so long, or longer.
+pub fn sleep(time: Duration) effects [block, io] {
+    sys.sleep(time);
+}
+
+/// Lets another thread have the processor, in a loop that waits for one.
+pub fn yield_now() effects [block] {
+    sys.yield_now();
+}
+
+/// How many threads can run at once here, as far as the system says: at least 1.
+pub fn available_parallelism() effects [io] -> usize {
+    return sys.processors();
+}

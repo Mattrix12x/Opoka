@@ -1,0 +1,100 @@
+use alloc.boxed.Box;
+
+struct Refused {
+    missing: i64,
+}
+
+trait Account {
+    fn balance(&self) -> i64;
+
+    fn change(&mut self, amount: i64) fails Refused;
+}
+
+struct Cash {
+    amount: i64,
+}
+
+struct Credit {
+    amount: i64,
+    limit: i64,
+}
+
+/// Full when it holds `most`.
+struct Jar {
+    amount: i64,
+    most: i64,
+}
+
+impl Account for Cash {
+    fn balance(&self) -> i64 {
+        return self.amount;
+    }
+
+    fn change(&mut self, amount: i64) fails Refused {
+        let after: i64 = self.amount + amount;
+        if after < 0 {
+            fail Refused(missing: -after);
+        }
+        self.amount = after;
+    }
+}
+
+impl Account for Credit {
+    fn balance(&self) -> i64 {
+        return self.amount;
+    }
+
+    fn change(&mut self, amount: i64) fails Refused {
+        let after: i64 = self.amount + amount;
+        if after < -self.limit {
+            fail Refused(missing: -self.limit - after);
+        }
+        self.amount = after;
+    }
+}
+
+impl Account for Jar {
+    fn balance(&self) -> i64 {
+        return self.amount;
+    }
+
+    fn change(&mut self, amount: i64) fails Refused {
+        let after: i64 = self.amount + amount;
+        if after < 0 {
+            fail Refused(missing: -after);
+        }
+        if after > self.most {
+            fail Refused(missing: after - self.most);
+        }
+        self.amount = after;
+    }
+}
+
+enum TransferError {
+    no_account(at: usize),
+    same_account,
+    refused(at: usize, missing: i64),
+}
+
+fn transfer(
+    accounts: SpanMut[Box[dyn Account]],
+    from: usize,
+    to: usize,
+    amount: i64,
+) fails TransferError -> i64 {
+    var all: SpanMut[Box[dyn Account]] = accounts;
+    for i in [from, to].span() {
+        if *i >= all.len() {
+            fail TransferError.no_account(at: *i);
+        }
+    }
+    if from == to {
+        fail TransferError.same_account;
+    }
+    all[from].change(-amount) catch e => fail TransferError.refused(at: from, missing: e.missing);
+    all[to].change(amount) catch e {
+        all[from].change(amount) catch _ => trap("what was taken can be given back");
+        fail TransferError.refused(at: to, missing: e.missing);
+    };
+    return all[from].balance();
+}

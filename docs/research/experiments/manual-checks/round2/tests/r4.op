@@ -1,0 +1,16 @@
+@test
+fn hidden_test() {
+    let values: [i32; 6] = [-4, 0, 2, 7, 7, 100];
+    for (i, v) in values.span().iter().enumerate() {
+        let at: usize = position(values.span(), *v) orelse trap("it is there");
+        assert(values[at] == *v and (i == at or *v == 7));
+    }
+    let missing: [i32; 6] = [-5, -1, 1, 3, 8, 101];
+    for x in missing.span() {
+        assert(position(values.span(), *x) == Option.none);
+    }
+    let empty: [i32; 0] = [];
+    let one: [i32; 1] = [5];
+    assert(position(empty.span(), 1) == Option.none and position(one.span(), 5) == Option.some(0));
+    assert(position(one.span(), 4) == Option.none and position(one.span(), 6) == Option.none);
+}

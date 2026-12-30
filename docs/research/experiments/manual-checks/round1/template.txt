@@ -1,0 +1,142 @@
+You are helping to test a new programming language. It is called Opoka, and you have never seen it. (It has nothing to do with the computer algebra system of that name.) All that you need is in this message. Please do not search the web and do not run any tools: the test is what you write by yourself, the first time.
+
+Your answer goes to a real compiler and to hidden tests, so the exact syntax matters. If something is not explained, make your best guess. Rust is the closest language, but many details are different.
+
+
+# PART 0: THE LANGUAGE
+
+Opoka compiles to machine code, has no garbage collector, and checks ownership like Rust: every value has one owner, values that are not `Copy` move, and there are either many readers `&x` or one writer `&mut x`.
+
+This program is correct and shows most of what you need:
+
+```
+{{guide.op}}
+```
+
+Rules, above all where Opoka is different from Rust, C and Python:
+
+1. `let` cannot be changed and `var` can. Write the type: `var n: u32 = 0;`. Only a tuple is taken apart without types: `let (a, b) = pair;`. A variable must not have the name of another variable that is still visible.
+2. `if`, `for`, `while` and `loop` are statements without a value. To choose a value, write `condition ? a : b`. A function gives its result with `return`; a last line without `return` is an error. Statements end with `;`.
+3. `and`, `or`, `not` instead of `&&`, `||`, `!`.
+4. There is no `::`, no `<T>` and no macro with `!`. Write `Vec.new()`, `Vec[u32]`, `fn f[T: Ord](x: T)`. A variant always has the name of its enum in front: `Option.some(x)`, `Option.none`, `Shape.dot`.
+5. A struct is made by a call that names every field: `Point(x: 1, y: 2)`. There are no braces.
+6. The parts of a function come in this order, and what is not needed is left out: `fn name(x: T) fails Error effects [alloc, io, trap] -> Result in x`.
+7. Effects: `alloc` gets memory (`push`, `String.from`, `Box.new`, `Vec.with_capacity`, ...), `io` prints, `trap` can stop the program (arithmetic, an index, `assert`). A function lists the effects of everything that it calls. Without the clause it has `effects [trap]`. If you write the clause, `trap` has to be in it if it is needed.
+8. Failures: `fail e;` leaves with a failure. Each call that can fail is written `try f(x)`, which hands the failure on, or `f(x) catch e => value` or `f(x) catch _ => return 0`. For an `Option`: `x orelse value`, `x orelse return 0`, `x orelse fail e`. There is no `?` and no `unwrap`.
+9. A function whose result is a borrow or a view (`&T`, `str`, `Span[T]`) says from which parameter: `-> str in text`, `-> &T in self`.
+10. Numbers never change their type by themselves, and all indexes and lengths are `usize`. `u64.from(x)` if every value fits, `u32.truncate(x)` keeps the low bits, `u8.try_from(x)` gives an `Option`, `f64.round_from(x)` makes a float. A loop over plain numbers counts with `i64`, so write `0_usize..10` if you need indexes; `0..v.len()` already counts with `usize`.
+11. Overflow, a division by zero and a wrong index stop the program. `a.checked_add(b)`, `checked_sub`, `checked_mul`, `checked_div` and `a.checked_neg()` give an `Option` instead. `a.wrapping_add(b)` wraps around.
+12. `str` is a view of text and `String` owns text; `s.as_str()` makes the view, and texts are compared as `str`. `Span[T]` is a view of many values, from `v.span()` of a `Vec` or an array, or `v[a..b]`. There is no `&[T]`. `for x in v.span()` gives an `&T`, so read it with `*x`.
+13. A `Vec` cannot hold borrows or views, such as `Vec[str]` or `Vec[&T]`. Use `Vec[String]` or `Vec[usize]`.
+14. `match` on something borrowed gives borrows of its parts; read them with `*part`. An arm is `pattern => { statements }` or `pattern => call(x),`, with a guard `pattern if x > 3 => ...`. All cases have to be there; `_` is the rest.
+15. A result that you do not want has to be thrown away on purpose: `let _ = v.pop();`.
+16. `f"{name} {point.x} {f(y)}"` stands only directly in `io.println(..)`, `String.format(..)` or `text.write(..)`. In the braces are names, fields, calls and indexes, but no operators.
+17. `Vec`, `String`, `Box` and `io` need their `use` line, one name for each line. `Option`, `Result`, `Span`, `SpanMut` and `assert` are always there.
+
+What the library has (use nothing else):
+
+- `Option`: `is_some() is_none() as_ref() as_mut() take() copied()`
+- `Vec`: `new() with_capacity(n) push(x) pop() len() is_empty() get(i) first() last() insert(i, x) remove(i) swap_remove(i) truncate(n) clear() extend(span) span() span_mut()`, `v[i]`, `v[a..b]`
+- `Span`: `len() is_empty() get(i) first() last() contains(&x) split_at(i) iter()`; `iter().enumerate()` gives pairs `(i, x)`
+- `SpanMut`: `len() swap(i, j) sort() fill(x) as_span()`, `s[i] = x`
+- `str`: `len() is_empty() chars() bytes() as_bytes() find(part) contains(part) starts_with(part) ends_with(part) trim() split(' ')`, `text[a..b]`
+- `char`: `to_digit(10) is_ascii_digit() is_whitespace()`, `u32.from(c)`
+- `String`: `new() from(text) format(f"..") write(f"..") push(c) push_str(text) as_str() len() is_empty() clear()`
+- `Box`: `new(x)`, `*b` is what is in it; `core.mem.replace(&mut place, new_value)` gives the old value
+
+
+# PART 1: WRITE SIX PROGRAMS
+
+Use exactly these names and signatures. Add whatever else you need, but no `main` and no tests.
+
+**1.** The sum of the decimal digits: `digit_sum(1234)` is 10, and `digit_sum(0)` is 0.
+
+```
+fn digit_sum(n: u64) -> u32
+```
+
+**2.** The words of a text in the opposite order, with one space between them. There can be several spaces between words and at the ends: `"  the quick   fox "` becomes `"fox quick the"`, and a text without words becomes `""`.
+
+```
+fn reverse_words(text: str) effects [alloc, trap] -> String
+```
+
+**3.** A machine that calculates on a stack. Copy the two enums. `add` and `multiply` take two numbers from the stack and put the result there, `negate` takes one, and `duplicate` doubles the topmost. The result of `run` is the topmost number at the end. If the operation number `i` (from 0) does not find enough numbers, it fails with `too_few(at: i)`. If its result does not fit into an `i64`, it fails with `overflow(at: i)`. If the stack is empty at the end, it fails with `nothing_left`.
+
+```
+enum Op {
+    push(i64),
+    add,
+    multiply,
+    negate,
+    duplicate,
+}
+
+@derive(PartialEq, Format)
+enum RunError {
+    too_few(at: usize),
+    overflow(at: usize),
+    nothing_left,
+}
+
+fn run(program: Span[Op]) fails RunError effects [alloc, trap] -> i64
+```
+
+**4.** A struct `Matrix` of `i64` with these methods. `new` fills it with 0. `times` multiplies two matrices and gives `Option.none` if their sizes do not fit together.
+
+```
+fn new(rows: usize, columns: usize) effects [alloc, trap] -> Matrix
+fn get(&self, row: usize, column: usize) -> i64
+fn set(&mut self, row: usize, column: usize, value: i64)
+fn times(&self, other: &Matrix) effects [alloc, trap] -> Option[Matrix]
+```
+
+**5.** A trait `Priced` with one method, a struct `Book` with the fields `title: String` and `cents: u64` that implements it, and a function that finds the cheapest item, the first of them if several cost the same.
+
+```
+fn price(&self) -> u64
+fn cheapest[T: Priced](items: Span[T]) -> Option[&T] in items
+```
+
+**6.** A struct `Tree`, a binary search tree without balancing. `insert` says whether the key is new. `depth` is 0 for an empty tree and 1 for a single key. `in_order` gives the keys from the smallest to the largest.
+
+```
+fn new() effects [] -> Tree
+fn insert(&mut self, key: i64) effects [alloc, trap] -> bool
+fn contains(&self, key: i64) -> bool
+fn depth(&self) -> usize
+fn in_order(&self) effects [alloc, trap] -> Vec[i64]
+```
+
+
+# PART 2: REPAIR SIX PROGRAMS
+
+Each of these is wrong, and the text below it is what the compiler really says. The compiler does not always see all mistakes at once. Write the whole program again so that it is right. Keep the names of the functions, and change a signature only if that is needed.
+
+{{repairs}}
+
+# PART 3: NOTES
+
+At most 10 short lines: what was unclear in this message or in the compiler's messages, where did you have to guess, and what would make it easier for an AI to write this language without mistakes?
+
+
+# HOW TO ANSWER
+
+Answer with one single code block and nothing else. A line with four slashes starts each part, exactly like this:
+
+```
+//// model: (your name and version)
+//// 1
+(the program for 1)
+//// 2
+...
+//// 6
+...
+//// r1
+(the repaired program r1)
+...
+//// r6
+...
+//// notes
+// (your notes)
+```

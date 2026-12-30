@@ -1,0 +1,337 @@
+//! What `std.net` needs from the system: sockets, as the C library has them.
+
+use core.c.Int;
+use core.net.IpAddr;
+use core.net.Ipv4Addr;
+use core.net.Ipv6Addr;
+use core.net.SocketAddr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.time.Duration;
+
+extern "c" {
+    fn __errno_location() effects [] -> Ptr[Int];
+    fn socket(family: Int, kind: Int, protocol: Int) effects [io] -> Int;
+    fn connect(fd: Int, address: Ptr[u8], size: u32) effects [block, io] -> Int;
+    fn bind(fd: Int, address: Ptr[u8], size: u32) effects [io] -> Int;
+    fn listen(fd: Int, waiting: Int) effects [io] -> Int;
+    fn accept4(
+        fd: Int,
+        address: PtrMut[u8],
+        size: PtrMut[u32],
+        flags: Int,
+    ) effects [block, io] -> Int;
+    fn getsockname(fd: Int, address: PtrMut[u8], size: PtrMut[u32]) effects [io] -> Int;
+    fn getpeername(fd: Int, address: PtrMut[u8], size: PtrMut[u32]) effects [io] -> Int;
+    fn setsockopt(fd: Int, level: Int, name: Int, value: Ptr[u8], size: u32) effects [io] -> Int;
+    fn shutdown(fd: Int, how: Int) effects [io] -> Int;
+    fn sendto(
+        fd: Int,
+        data: Ptr[u8],
+        count: usize,
+        flags: Int,
+        address: Ptr[u8],
+        size: u32,
+    ) effects [block, io] -> isize;
+    fn recvfrom(
+        fd: Int,
+        buffer: PtrMut[u8],
+        count: usize,
+        flags: Int,
+        address: PtrMut[u8],
+        size: PtrMut[u32],
+    ) effects [block, io] -> isize;
+    fn getaddrinfo(
+        name: Ptr[u8],
+        service: Ptr[u8],
+        hints: Ptr[Found],
+        result: PtrMut[PtrMut[Found]],
+    ) effects [alloc, block, io] -> Int;
+    fn freeaddrinfo(first: PtrMut[Found]) effects [];
+}
+
+/// An error number: a signal has come before anything has happened.
+const INTERRUPTED: Int = 4;
+
+/// Seconds and microseconds.
+@layout(c)
+struct Time {
+    seconds: i64,
+    micros: i64,
+}
+
+/// What the system has found for a name.
+@layout(c)
+struct Found {
+    flags: Int,
+    family: Int,
+    kind: Int,
+    protocol: Int,
+    size: u32,
+    address: Ptr[u8],
+    name: Ptr[u8],
+    next: PtrMut[Found],
+}
+
+const AF_INET: Int = 2;
+
+const AF_INET6: Int = 10;
+
+internal const STREAM: Int = 1;
+
+internal const DATAGRAM: Int = 2;
+
+const SOCK_CLOEXEC: Int = 0x8_0000;
+
+const SOL_SOCKET: Int = 1;
+
+/// Without this, writing to a connection that the other side has closed would end the program.
+const MSG_NOSIGNAL: Int = 0x4000;
+
+/// An address as the system has it: the family, the port with its higher byte first, and then what belongs to the family.
+struct Raw {
+    bytes: [u8; 28],
+    size: u32,
+}
+
+impl Raw {
+    fn empty() effects [] -> Raw {
+        return Raw(bytes: [0; 28], size: 28);
+    }
+
+    fn of(a: SocketAddr) -> Raw {
+        var raw: Raw = Raw.empty();
+        let port: [u8; 2] = a.port.to_be_bytes();
+        raw.bytes[2] = port[0];
+        raw.bytes[3] = port[1];
+        match a.ip {
+            IpAddr.v4(ip) => {
+                raw.bytes[0] = 2;
+                raw.size = 16;
+                for i in 0..4_usize {
+                    raw.bytes[4 + i] = ip.octets[i];
+                }
+            }
+            IpAddr.v6(ip) => {
+                raw.bytes[0] = 10;
+                for i in 0..16_usize {
+                    raw.bytes[8 + i] = ip.segments[i / 2].to_be_bytes()[i % 2];
+                }
+            }
+        }
+        return raw;
+    }
+
+    fn address(&self) -> SocketAddr {
+        let b: &[u8; 28] = &self.bytes;
+        let port: u16 = u16.from_be_bytes([b[2], b[3]]);
+        if b[0] == 2 {
+            return SocketAddr(ip: IpAddr.v4(Ipv4Addr.new(b[4], b[5], b[6], b[7])), port: port);
+        }
+        var s: [u16; 8] = [0; 8];
+        for i in 0..8_usize {
+            s[i] = u16.from_be_bytes([b[8 + 2 * i], b[9 + 2 * i]]);
+        }
+        return SocketAddr(ip: IpAddr.v6(Ipv6Addr(segments: s)), port: port);
+    }
+}
+
+fn result(code: Int) fails Int effects [] -> Int {
+    if code < 0 {
+        unsafe("the place of the number is there for each thread") {
+            fail __errno_location().read();
+        }
+    }
+    return code;
+}
+
+/// A socket for addresses such as `a`.
+internal fn open_socket(a: SocketAddr, kind: Int) fails Int effects [io] -> Int {
+    let family: Int = match a.ip {
+        IpAddr.v4(_) => AF_INET,
+        IpAddr.v6(_) => AF_INET6,
+    };
+    unsafe("this only takes numbers") {
+        return try result(socket(family, kind | SOCK_CLOEXEC, 0));
+    }
+}
+
+internal fn connect_to(fd: Int, a: SocketAddr) fails Int effects [block, io, trap] {
+    let raw: Raw = Raw.of(a);
+    unsafe("the address has so many bytes") {
+        let _ = try result(connect(fd, raw.bytes.span().ptr(), raw.size));
+    }
+}
+
+/// Gives a socket an address of this machine.
+internal fn bind_to(fd: Int, a: SocketAddr) fails Int effects [io, trap] {
+    let raw: Raw = Raw.of(a);
+    unsafe("the address has so many bytes") {
+        let _ = try result(bind(fd, raw.bytes.span().ptr(), raw.size));
+    }
+}
+
+internal fn listen_at(fd: Int) fails Int effects [io] {
+    unsafe("this only takes numbers") {
+        let _ = try result(listen(fd, 1024));
+    }
+}
+
+/// Waits for somebody who connects.
+internal fn accept_from(fd: Int) fails Int effects [block, io, trap] -> (Int, SocketAddr) {
+    var raw: Raw = Raw.empty();
+    loop {
+        unsafe("there is space for every address") {
+            let other: Int = accept4(
+                fd,
+                raw.bytes.span_mut().ptr(),
+                PtrMut.from(&mut raw.size),
+                SOCK_CLOEXEC,
+            );
+            if other >= 0 {
+                return (other, raw.address());
+            }
+            let code: Int = __errno_location().read();
+            if code != INTERRUPTED {
+                fail code;
+            }
+        }
+    }
+}
+
+/// The address of a socket on this side, or on the other one.
+internal fn address_of(fd: Int, other_side: bool) fails Int effects [io, trap] -> SocketAddr {
+    var raw: Raw = Raw.empty();
+    unsafe("there is space for every address") {
+        let (p, n) = (raw.bytes.span_mut().ptr(), PtrMut.from(&mut raw.size));
+        let _ = try result(other_side ? getpeername(fd, p, n) : getsockname(fd, p, n));
+    }
+    return raw.address();
+}
+
+/// Settings that are a number or a time.
+internal fn set_reuse(fd: Int) fails Int effects [io] {
+    let on: Int = 1;
+    unsafe("the value has four bytes") {
+        let _ = try result(setsockopt(fd, SOL_SOCKET, 2, Ptr.from(&on).cast[u8](), 4));
+    }
+}
+
+internal fn set_no_delay(fd: Int, on: bool) fails Int effects [io] {
+    let value: Int = on ? 1 : 0;
+    unsafe("the value has four bytes") {
+        let _ = try result(setsockopt(fd, 6, 1, Ptr.from(&value).cast[u8](), 4));
+    }
+}
+
+/// How long to wait at most for reading, or for writing. 0 is for ever.
+internal fn set_timeout(fd: Int, writing: bool, time: Duration) fails Int effects [io] {
+    let value: Time = Time(
+        seconds: i64.saturate(time.as_secs()),
+        micros: i64.from(time.subsec_nanos() / 1000),
+    );
+    unsafe("the value has sixteen bytes, seconds and microseconds") {
+        let _ = try result(
+            setsockopt(fd, SOL_SOCKET, writing ? 21 : 20, Ptr.from(&value).cast[u8](), 16),
+        );
+    }
+}
+
+internal fn shut_down(fd: Int, how: Int) fails Int effects [io] {
+    unsafe("this only takes numbers") {
+        let _ = try result(shutdown(fd, how));
+    }
+}
+
+/// Sends bytes on a connection, or to an address.
+internal fn send_to(
+    fd: Int,
+    bytes: Span[u8],
+    to: Option[SocketAddr],
+) fails Int effects [block, io, trap] -> usize {
+    var raw: Raw = Raw.empty();
+    raw.size = 0;
+    match to {
+        Option.some(a) => {
+            raw = Raw.of(a);
+        }
+        Option.none => {
+        }
+    }
+    loop {
+        unsafe("both views are there, and without an address, its length is 0") {
+            let address: Ptr[u8] = raw.size == 0 ? Ptr.null() : raw.bytes.span().ptr();
+            let n: isize = sendto(fd, bytes.ptr(), bytes.len(), MSG_NOSIGNAL, address, raw.size);
+            if n >= 0 {
+                return usize.truncate(n);
+            }
+            let code: Int = __errno_location().read();
+            if code != INTERRUPTED {
+                fail code;
+            }
+        }
+    }
+}
+
+/// Waits for bytes, and says how many have come and from where. On a connection, the address means nothing.
+internal fn receive_from(
+    fd: Int,
+    into: SpanMut[u8],
+) fails Int effects [block, io, trap] -> (usize, SocketAddr) {
+    var raw: Raw = Raw.empty();
+    let space: SpanMut[u8] = into;
+    loop {
+        unsafe("there is space for so many bytes, and for every address") {
+            let n: isize = recvfrom(
+                fd,
+                space.ptr(),
+                space.len(),
+                0,
+                raw.bytes.span_mut().ptr(),
+                PtrMut.from(&mut raw.size),
+            );
+            if n >= 0 {
+                return (usize.truncate(n), raw.address());
+            }
+            let code: Int = __errno_location().read();
+            if code != INTERRUPTED {
+                fail code;
+            }
+        }
+    }
+}
+
+/// The addresses that belong to a name, which ends with 0.
+internal fn look_up(name: Span[u8], port: u16) effects [alloc, block, io, trap] -> Vec[SocketAddr] {
+    var out: Vec[SocketAddr] = Vec.new();
+    let hints: Found = Found(
+        flags: 0,
+        family: 0,
+        kind: STREAM,
+        protocol: 0,
+        size: 0,
+        address: Ptr.null(),
+        name: Ptr.null(),
+        next: PtrMut.null(),
+    );
+    var first: PtrMut[Found] = PtrMut.null();
+    unsafe("the name ends with 0, and the list belongs to this function until it is given back") {
+        if getaddrinfo(name.ptr(), Ptr.null(), Ptr.from(&hints), PtrMut.from(&mut first)) != 0 {
+            return out;
+        }
+        var at: PtrMut[Found] = first;
+        while not at.is_null() {
+            let f: &Found = at.to_ref();
+            if f.size == 16 or f.size == 28 {
+                var raw: Raw = Raw.empty();
+                raw.bytes.span_mut().ptr().copy_from(f.address, usize.from(f.size));
+                var a: SocketAddr = raw.address();
+                a.port = port;
+                out.push(a);
+            }
+            at = f.next;
+        }
+        freeaddrinfo(first);
+    }
+    return out;
+}

@@ -1,0 +1,20 @@
+//! What the compiler puts around a program: the end of one that traps or fails.
+
+use std.io;
+
+extern "c" {
+    fn abort() effects [io] -> never;
+}
+
+/// Reports a trap on standard error and ends the process (ERR-12).
+pub fn report_trap(what: str, place: str) effects [io] -> never {
+    io.eprintln(f"trap: {what}\n  at {place}");
+    unsafe("abort takes nothing and does not return") {
+        abort();
+    }
+}
+
+/// Reports the error that `main` failed with (ERR-14).
+pub fn report_failure[E: Format](error: &E) effects [io, trap] {
+    io.eprintln(f"error: {error}");
+}

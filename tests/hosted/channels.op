@@ -1,0 +1,151 @@
+//! Channels: queues between threads. In the interpreter, each test runs in many orders.
+
+use alloc.arc.Arc;
+use alloc.string.String;
+use core.sync.Atomic;
+use core.sync.Ordering;
+use std.sync.Receiver;
+use std.sync.Sender;
+use std.sync.channel;
+use std.thread;
+use std.thread.JoinHandle;
+use std.thread.Scope;
+
+@test
+fn values_come_in_order() effects [alloc, block, trap] {
+    for capacity in 0_usize..3 {
+        let (sender, receiver) = channel[u32](capacity);
+        var s: Scope = Scope.new();
+        s.spawn(fn [sender] () effects [alloc, block, trap] {
+            for i in 0_u32..5 {
+                assert(sender.send(i));
+            }
+        });
+        for i in 0_u32..5 {
+            assert(receiver.receive() == Option.some(i));
+        }
+        assert(receiver.receive().is_none() and receiver.try_receive().is_none());
+        s.wait();
+    }
+}
+
+/// Several send and several receive. Each value goes to one of them.
+@test
+fn each_value_has_one_receiver() effects [alloc, block, trap] {
+    for capacity in 0_usize..2 {
+        let total: Atomic[u32] = Atomic.new(0);
+        let (sender, receiver) = channel[u32](capacity);
+        var s: Scope = Scope.new();
+        for i in 0_u32..2 {
+            let mine: Sender[u32] = sender.clone();
+            s.spawn(fn [mine, i] () effects [alloc, block, trap] {
+                assert(mine.send(1 + 2 * i) and mine.send(2 + 2 * i));
+            });
+            let jobs: Receiver[u32] = receiver.clone();
+            s.spawn(fn [jobs, &total] () effects [block, trap] {
+                loop {
+                    let n: u32 = jobs.receive() orelse break;
+                    let _ = total.fetch_add_wrapping(n, Ordering.relaxed);
+                }
+            });
+        }
+        let _ = sender;
+        let _ = receiver;
+        s.wait();
+        assert(total.load(Ordering.relaxed) == 10);
+    }
+}
+
+/// A sender learns that nobody listens any more, and keeps nothing.
+@test
+fn nobody_listens() effects [alloc, block, trap] {
+    for capacity in 0_usize..2 {
+        let (sender, receiver) = channel[String](capacity);
+        var s: Scope = Scope.new();
+        s.spawn(fn [receiver] () effects [block, trap] {
+            let first: Option[String] = receiver.receive();
+            assert(first.is_some());
+        });
+        var sent: u32 = 0;
+        while sender.send(String.format(f"number {sent}")) {
+            sent += 1;
+        }
+        assert(sent >= 1 and sent <= 2 + u32.truncate(capacity));
+        s.wait();
+    }
+}
+
+/// What is left in a channel ends with it.
+@test
+fn values_that_nobody_takes() effects [alloc, block, trap] {
+    let ends: Atomic[u32] = Atomic.new(0);
+    let shared: Arc[Atomic[u32]] = Arc.new(ends);
+    {
+        let (sender, receiver) = channel[Tracked](4);
+        let one: Tracked = Tracked(ends: shared.clone());
+        let two: Tracked = Tracked(ends: shared.clone());
+        assert(sender.send(one) and sender.send(two));
+        let _ = receiver.try_receive();
+        assert(shared.load(Ordering.relaxed) == 1);
+        let _ = receiver;
+        assert(
+            not sender.send(Tracked(ends: shared.clone())) and shared.load(Ordering.relaxed) == 2,
+        );
+    }
+    assert(shared.load(Ordering.relaxed) == 3);
+}
+
+struct Tracked {
+    ends: Arc[Atomic[u32]],
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) effects [] {
+        let _ = self.ends.fetch_add_wrapping(1, Ordering.relaxed);
+    }
+}
+
+/// Only the end of the last sender ends the wait.
+@test
+fn the_last_sender_ends_it() effects [alloc, block, trap] {
+    let (sender, receiver) = channel[u32](1);
+    var s: Scope = Scope.new();
+    for _ in 0..2 {
+        let mine: Sender[u32] = sender.clone();
+        s.spawn(fn [mine] () effects [block] {
+            thread.yield_now();
+            let _ = mine;
+        });
+    }
+    let _ = sender;
+    assert(receiver.receive().is_none());
+    s.wait();
+}
+
+/// A question goes with the channel for its answer.
+struct Question {
+    number: u32,
+    answer: Sender[u32],
+}
+
+@test
+fn channels_go_through_channels() effects [alloc, block, trap] {
+    let (sender, questions) = channel[Question](1);
+    let server: JoinHandle[u32] = thread.spawn(
+        fn [questions] () effects [alloc, block, trap] -> u32 {
+            var count: u32 = 0;
+            loop {
+                let q: Question = questions.receive() orelse return count;
+                count += 1;
+                assert(q.answer.send(q.number * q.number));
+            }
+        },
+    );
+    for i in 1_u32..4 {
+        let (answer, back) = channel[u32](1);
+        assert(sender.send(Question(number: i, answer: answer)));
+        assert(back.receive() == Option.some(i * i));
+    }
+    let _ = sender;
+    assert(server.join() == 3);
+}

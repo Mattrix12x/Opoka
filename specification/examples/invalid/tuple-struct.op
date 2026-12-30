@@ -1,0 +1,2 @@
+// expect: hint: the fields of a struct are named
+struct Meters(f64);

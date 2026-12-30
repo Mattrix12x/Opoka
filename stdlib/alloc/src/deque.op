@@ -1,0 +1,486 @@
+//! `VecDeque`: a sequence that grows and shrinks at both ends, such as a queue.
+
+use alloc.global.Global;
+use alloc.vec.Elements;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.fmt.Formatter;
+use core.iter.FromIterator;
+use core.iter.IntoIterator;
+use core.mem.size_of;
+use core.ops.Index;
+use core.ops.IndexMut;
+use core.ptr.PtrMut;
+use core.span.Items;
+use core.span.ItemsMut;
+
+/// Values in a ring of memory, which is taken anew when it is full. `push_back` and `pop_front` make it a queue.
+pub struct VecDeque[ref T, ref A: Allocator = Global] {
+    ptr: PtrMut[T],
+    /// How many values there is memory for: 0 or a power of two.
+    capacity: usize,
+    /// Where the first value is. The others follow, and go on at the beginning after the end.
+    head: usize,
+    length: usize,
+    source: A,
+}
+
+impl[ref T] VecDeque[T] {
+    /// An empty queue, which has no memory yet.
+    pub fn new() effects [] -> VecDeque[T] {
+        return VecDeque.new_in(Global());
+    }
+
+    /// An empty queue with space for at least `count` values.
+    pub fn with_capacity(count: usize) effects [alloc, trap] -> VecDeque[T] {
+        var q: VecDeque[T] = VecDeque.new();
+        q.reserve(count);
+        return q;
+    }
+
+    /// A queue with the values of an array, a view, a vector or an iterator.
+    pub fn from[ref E: Elements[T]](values: E) effects [alloc, trap, E] -> VecDeque[T] in values {
+        var q: VecDeque[T] = VecDeque.new();
+        q.extend(values);
+        return q;
+    }
+
+    /// Adds values at the end.
+    pub fn extend[ref E: Elements[T]](&mut self in values, values: E) effects [alloc, trap, E] {
+        var rest: E.Rest = values.elements();
+        loop {
+            self.push_back(E.next_of(&mut rest) orelse break);
+        }
+    }
+}
+
+impl[ref T, ref A: Allocator] VecDeque[T, A] {
+    pub fn new_in(source: A) effects [] -> VecDeque[T, A] in source {
+        return VecDeque(
+            ptr: PtrMut.from_address(Layout.of[T]().align),
+            capacity: 0,
+            head: 0,
+            length: 0,
+            source: source,
+        );
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.length;
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.length == 0;
+    }
+
+    /// Makes space for `count` more values.
+    pub fn reserve(&mut self, count: usize) effects [alloc, trap] {
+        let wanted: usize = self.length + count;
+        if wanted <= self.capacity {
+            return;
+        }
+        var larger: usize = self.capacity.max(4);
+        while larger < wanted {
+            larger *= 2;
+        }
+        self.move_to(larger);
+    }
+
+    /// Moves the values into new memory, the first one to its beginning.
+    fn move_to(&mut self, capacity: usize) effects [alloc, trap] {
+        let layout: Layout = Layout.array[T](capacity) orelse trap("out of memory");
+        let memory: PtrMut[T] = (self.source.allocate(layout) catch _ => trap(
+            "out of memory",
+        )).cast[T]();
+        // The values from the first one to the end of the ring, and those that go on at its beginning.
+        let first: usize = self.capacity.wrapping_sub(self.head).min(self.length);
+        unsafe("both parts are initialised, and there is space for them in the new memory") {
+            memory.copy_from(self.ptr.add(self.head).as_ptr(), first);
+            memory.add(first).copy_from(self.ptr.as_ptr(), self.length.wrapping_sub(first));
+        }
+        self.release();
+        self.ptr = memory;
+        self.capacity = capacity;
+        self.head = 0;
+    }
+
+    /// All values as one view, which can be sorted. They may have to move for that.
+    pub fn make_contiguous(&mut self) effects [alloc, trap] -> SpanMut[T] in self {
+        if self.capacity - self.head < self.length {
+            self.move_to(self.capacity);
+        }
+        unsafe("the values are there without a gap, and the queue stays borrowed exclusively") {
+            return SpanMut.from_raw(self.ptr.add(self.head), self.length);
+        }
+    }
+
+    pub fn push_back(&mut self in value, value: T) effects [alloc, trap] {
+        self.reserve(1);
+        unsafe("there is space behind the last value") {
+            self.place(self.length).write(value);
+        }
+        self.length = self.length.wrapping_add(1);
+    }
+
+    pub fn push_front(&mut self in value, value: T) effects [alloc, trap] {
+        self.reserve(1);
+        self.head = self.head.wrapping_sub(1) & self.capacity.wrapping_sub(1);
+        self.length = self.length.wrapping_add(1);
+        unsafe("there was space before the first value, which this is now") {
+            self.place(0).write(value);
+        }
+    }
+
+    /// Takes the first value out.
+    @discardable
+    pub fn pop_front(&mut self) effects [] -> Option[T] in *self {
+        if self.length == 0 {
+            return Option.none;
+        }
+        unsafe("the first value is there, and is no longer counted after this") {
+            let value: T = self.place(0).read();
+            self.head = self.head.wrapping_add(1) & self.capacity.wrapping_sub(1);
+            self.length = self.length.wrapping_sub(1);
+            return Option.some(value);
+        }
+    }
+
+    /// Takes the last value out.
+    @discardable
+    pub fn pop_back(&mut self) effects [] -> Option[T] in *self {
+        if self.length == 0 {
+            return Option.none;
+        }
+        self.length = self.length.wrapping_sub(1);
+        unsafe("the last value is there, and is no longer counted") {
+            return Option.some(self.place(self.length).read());
+        }
+    }
+
+    /// Puts a value before the one with the number `i`, or behind the last one. The fewer values there are on one side
+    /// of it, the fewer have to move.
+    pub fn insert(&mut self in value, i: usize, value: T) effects [alloc, trap] {
+        assert(i <= self.length);
+        self.reserve(1);
+        let behind: usize = self.length - i;
+        unsafe("there is space for one more, and each value moves by one into a place that is free by then") {
+            if i < behind {
+                self.head = self.head.wrapping_sub(1) & self.capacity.wrapping_sub(1);
+                for k in 0..i {
+                    self.place(k).copy_from(self.place(k + 1).as_ptr(), 1);
+                }
+            } else {
+                for k in 0..behind {
+                    let to: usize = self.length - k;
+                    self.place(to).copy_from(self.place(to - 1).as_ptr(), 1);
+                }
+            }
+            self.place(i).write(value);
+        }
+        self.length += 1;
+    }
+
+    /// Takes the value with the number `i` out, if it is there.
+    @discardable
+    pub fn remove(&mut self, i: usize) -> Option[T] in *self {
+        if i >= self.length {
+            return Option.none;
+        }
+        let behind: usize = self.length - i - 1;
+        unsafe("the value moves out, and those on the shorter side of it close the gap") {
+            let value: T = self.place(i).read();
+            if i < behind {
+                for k in 0..i {
+                    self.place(i - k).copy_from(self.place(i - k - 1).as_ptr(), 1);
+                }
+                self.head = self.head.wrapping_add(1) & self.capacity.wrapping_sub(1);
+            } else {
+                for k in i..i + behind {
+                    self.place(k).copy_from(self.place(k + 1).as_ptr(), 1);
+                }
+            }
+            self.length -= 1;
+            return Option.some(value);
+        }
+    }
+
+    pub fn get(&self, i: usize) effects [] -> Option[&T] in self {
+        if i >= self.length {
+            return Option.none;
+        }
+        unsafe("the value is there, and the queue stays borrowed") {
+            return Option.some(self.place(i).to_ref());
+        }
+    }
+
+    pub fn front(&self) effects [] -> Option[&T] in self {
+        return self.get(0);
+    }
+
+    pub fn back(&self) effects [] -> Option[&T] in self {
+        return self.get(self.length.wrapping_sub(1));
+    }
+
+    pub fn get_mut(&mut self, i: usize) effects [] -> Option[&mut T] in self {
+        if i >= self.length {
+            return Option.none;
+        }
+        unsafe("the value is there, and the queue stays borrowed exclusively") {
+            return Option.some(self.place(i).to_mut());
+        }
+    }
+
+    pub fn front_mut(&mut self) effects [] -> Option[&mut T] in self {
+        return self.get_mut(0);
+    }
+
+    pub fn back_mut(&mut self) effects [] -> Option[&mut T] in self {
+        let last: usize = self.length.wrapping_sub(1);
+        return self.get_mut(last);
+    }
+
+    /// Borrows of the values, from the first to the last.
+    pub fn iter(&self) effects [] -> core.iter.Chain[Items[T], Items[T]] in self {
+        let (first, rest) = self.spans();
+        return first.iter().chain(rest.iter());
+    }
+
+    /// The same, with values that can be changed.
+    pub fn iter_mut(&mut self) effects [] -> core.iter.Chain[ItemsMut[T], ItemsMut[T]] in self {
+        let first: usize = self.capacity.wrapping_sub(self.head).min(self.length);
+        let (p, q) = (self.ptr, self.ptr);
+        let (head, count) = (self.head, self.length.wrapping_sub(first));
+        unsafe("both parts are initialised and apart, and the queue stays borrowed exclusively") {
+            let front: SpanMut[T] = SpanMut.from_raw(p.add(head), first);
+            let rest: SpanMut[T] = SpanMut.from_raw(q, count);
+            return front.iter_mut().chain(rest.iter_mut());
+        }
+    }
+
+    /// The values as two views: those from the first one to the end of the ring, and the others.
+    pub fn spans(&self) effects [] -> (Span[T], Span[T]) in self {
+        let first: usize = self.capacity.wrapping_sub(self.head).min(self.length);
+        unsafe("both parts are initialised, and the views keep the queue borrowed") {
+            return (
+                Span.from_raw(self.ptr.add(self.head).as_ptr(), first),
+                Span.from_raw(self.ptr.as_ptr(), self.length.wrapping_sub(first)),
+            );
+        }
+    }
+
+    /// Exchanges two values.
+    pub fn swap(&mut self, i: usize, j: usize) {
+        assert(i < self.length and j < self.length);
+        unsafe("both values are there, and each place gets the value of the other one") {
+            let (p, q) = (self.place(i), self.place(j));
+            let (x, y) = (p.read(), q.read());
+            p.write(y);
+            q.write(x);
+        }
+    }
+
+    /// Removes all values but the first `count`.
+    pub fn truncate(&mut self, count: usize) effects [] {
+        while self.length > count {
+            let _ = self.pop_back();
+        }
+    }
+
+    /// Keeps only the values for which `keep` is true.
+    pub fn retain[F: FnMut(&T) effects [trap, F] -> bool](&mut self, keep: F) effects [trap, F] {
+        var f: F = keep;
+        for _ in 0..self.length {
+            unsafe("every value is taken from the front once, and a wanted one goes to the back") {
+                let x: PtrMut[T] = self.place(0);
+                if f(x.to_ref()) {
+                    self.place(self.length).copy_from(x.as_ptr(), 1);
+                    self.head = self.head.wrapping_add(1) & self.capacity.wrapping_sub(1);
+                } else {
+                    let _ = self.pop_front();
+                }
+            }
+        }
+    }
+
+    /// Removes all values. The memory stays for others.
+    pub fn clear(&mut self) effects [] {
+        loop {
+            let _ = self.pop_front() orelse break;
+        }
+    }
+
+    /// The place of the value with a number, which may be one behind the last if there is space.
+    unsafe fn place(&self, i: usize) effects [] -> PtrMut[T]
+        safety "there is memory, and `i` is less than the capacity"
+    {
+        unsafe("the capacity is a power of two, so this is inside the memory") {
+            return self.ptr.add(self.head.wrapping_add(i) & self.capacity.wrapping_sub(1));
+        }
+    }
+
+    /// Gives the memory back. The values in it have moved, or are gone.
+    fn release(&mut self) effects [] {
+        if self.capacity == 0 or size_of[T]() == 0 {
+            return;
+        }
+        let layout: Layout = Layout(
+            size: self.capacity.wrapping_mul(size_of[T]()),
+            align: Layout.of[T]().align,
+        );
+        unsafe("the memory came from this allocator with this layout") {
+            self.source.deallocate(self.ptr.cast[u8](), layout);
+        }
+    }
+}
+
+impl[ref T, ref A: Allocator] Drop for VecDeque[T, A] {
+    fn drop(&mut self) effects [] {
+        self.clear();
+        self.release();
+    }
+}
+
+unsafe("a queue owns its values, so sending it sends them") impl[
+    ref T: Send,
+    ref A: Allocator + Send,
+] Send for VecDeque[T, A] {
+}
+
+unsafe("a shared queue only gives out shared borrows of its values") impl[
+    ref T: Sync,
+    ref A: Allocator + Sync,
+] Sync for VecDeque[T, A] {
+}
+
+impl[ref T, ref A: Allocator] Index for VecDeque[T, A] {
+    type Item = T;
+
+    fn at(&self, i: usize) -> &T in self {
+        return self.get(i) orelse trap("a queue has no value with this number");
+    }
+}
+
+impl[ref T, ref A: Allocator] IndexMut for VecDeque[T, A] {
+    fn at_mut(&mut self, i: usize) -> &mut T in self {
+        if i >= self.length {
+            trap("a queue has no value with this number");
+        }
+        unsafe("the value is there, and the queue stays borrowed exclusively") {
+            return self.place(i).to_mut();
+        }
+    }
+}
+
+/// The values of a queue that a loop takes apart, from the first to the last.
+pub struct IntoIter[ref T, ref A: Allocator = Global] {
+    rest: VecDeque[T, A],
+}
+
+impl[ref T, ref A: Allocator] IntoIterator for VecDeque[T, A] {
+    type Iter = IntoIter[T, A];
+
+    fn into_iter(self) effects [] -> IntoIter[T, A] in self {
+        return IntoIter(rest: self);
+    }
+}
+
+impl[ref T, ref A: Allocator] Iterator for IntoIter[T, A] {
+    type Item = T;
+
+    fn next(&mut self) effects [] -> Option[T] in *self {
+        return self.rest.pop_front();
+    }
+}
+
+impl[ref T, ref A: Allocator] IntoIterator for &VecDeque[T, A] {
+    type Iter = core.iter.Chain[Items[T], Items[T]];
+
+    fn into_iter(self) effects [] -> core.iter.Chain[Items[T], Items[T]] in self {
+        return self.iter();
+    }
+}
+
+impl[ref T, ref A: Allocator] IntoIterator for &mut VecDeque[T, A] {
+    type Iter = core.iter.Chain[ItemsMut[T], ItemsMut[T]];
+
+    fn into_iter(self) effects [] -> core.iter.Chain[ItemsMut[T], ItemsMut[T]] in self {
+        return self.iter_mut();
+    }
+}
+
+impl[ref T: PartialEq, ref A: Allocator] VecDeque[T, A] {
+    pub fn contains(&self, value: &T) -> bool {
+        let (first, rest) = self.spans();
+        return first.contains(value) or rest.contains(value);
+    }
+}
+
+impl[ref T] FromIterator[T] for VecDeque[T] {
+    fn from_iter[ref I: Iterator, I.Item = T](
+        source: I,
+    ) effects [alloc, trap, I] -> VecDeque[T] in source {
+        var q: VecDeque[T] = VecDeque.with_capacity(source.at_least());
+        var rest: I = source;
+        for x in &mut rest {
+            q.push_back(x);
+        }
+        return q;
+    }
+}
+
+impl[ref T] Default for VecDeque[T] {
+    fn default() effects [] -> VecDeque[T] {
+        return VecDeque.new();
+    }
+}
+
+impl[ref T: Clone] Clone for VecDeque[T] {
+    fn clone(&self) effects [alloc, trap] -> VecDeque[T] in *self {
+        var out: VecDeque[T] = VecDeque.with_capacity(self.length);
+        let (first, rest) = self.spans();
+        for part in [first, rest].span() {
+            for x in *part {
+                out.push_back(x.clone());
+            }
+        }
+        return out;
+    }
+}
+
+impl[ref T: PartialEq, ref A: Allocator] PartialEq for VecDeque[T, A] {
+    fn eq(&self, other: &VecDeque[T, A]) -> bool {
+        if self.length != other.length {
+            return false;
+        }
+        for i in 0..self.length {
+            if self[i] != other[i] {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+impl[ref T: Eq, ref A: Allocator] Eq for VecDeque[T, A] {
+}
+
+impl[ref T: Format, ref A: Allocator] Format for VecDeque[T, A] {
+    fn format(&self, out: &mut Formatter) {
+        out.write_str("[");
+        for i in 0..self.length {
+            if i > 0 {
+                out.write_str(", ");
+            }
+            self[i].format(out);
+        }
+        out.write_str("]");
+    }
+}
+
+impl[ref T] core.iter.Extend[T] for VecDeque[T] {
+    fn with_one(self, value: T) effects [alloc, trap] -> VecDeque[T] in [self, value] {
+        var out: VecDeque[T] = self;
+        out.push_back(value);
+        return out;
+    }
+}

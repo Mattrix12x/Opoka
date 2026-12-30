@@ -1,0 +1,99 @@
+//! Formatting, derived traits and comparisons.
+
+use alloc.string.String;
+use alloc.vec.Vec;
+use core.fmt.FixedBuffer;
+
+fn show[effect E](out: &mut String, args: core.fmt.Args[E]) effects [alloc, trap, E] {
+    out.clear();
+    out.write(args);
+}
+
+@derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Format, Default)
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+@derive(PartialEq, PartialOrd, Clone, Format)
+enum Shape {
+    empty,
+    circle(center: Point, radius: u32),
+    named(String),
+}
+
+@test
+fn literals_stand_inside_interpolations() effects [alloc, trap] {
+    let name: Option[str] = Option.none;
+    var s: String = String.new();
+    s.write(
+        f"{name orelse "{none}"}|{"a,b".split(',').count()}|{u32.from('"')}|{b'}'}|{b"xyz".len():>4}|{c"four".len()}",
+    );
+    assert(s.as_str() == "{none}|2|34|125|   3|4");
+}
+
+@test
+fn formatting() effects [alloc, trap] {
+    var s: String = String.new();
+    let minus: i32 = -42;
+    show(&mut s, f"[{42:5}] [{42:<5}] [{42:^6}] [{42:05}] [{42:+}] [{minus:06}]");
+    assert(s.as_str() == "[   42] [42   ] [  42  ] [00042] [+42] [-00042]");
+    show(&mut s, f"{255:x} {255:X} {255:o} {5:b} {255:08b}");
+    assert(s.as_str() == "ff FF 377 101 11111111");
+    let text: str = "héllo";
+    show(&mut s, f"[{text:>7}] [{text:.2}] [{text:*^9}]");
+    assert(s.as_str() == "[  héllo] [hé] [**héllo**]");
+    let p: Point = Point(x: 1, y: -2);
+    let shape: Shape = Shape.circle(center: p, radius: 7);
+    show(&mut s, f"{p} {shape} {Shape.empty}");
+    assert(
+        s.as_str() == "Point(x: 1, y: -2) Shape.circle(center: Point(x: 1, y: -2), radius: 7) Shape.empty",
+    );
+    var list: Vec[u8] = Vec.new();
+    list.push(1);
+    list.push(2);
+    let pair: (u8, bool) = (3, true);
+    let array: [char; 2] = ['a', 'b'];
+    show(&mut s, f"{list} {pair} {array}");
+    assert(s.as_str() == "[1, 2] (3, true) [a, b]");
+    var small: FixedBuffer[8] = FixedBuffer.new();
+    assert(small.write(f"{12345}"));
+    assert(not small.write(f"{12345}"));
+    assert(small.as_str() == "12345123");
+}
+
+@test
+fn comparisons() effects [alloc, trap] {
+    let (a, b) = (Point(x: 1, y: 5), Point(x: 1, y: 7));
+    assert(a < b and a != b and a.cmp(&b) == core.cmp.Ordering.less);
+    let (e, c, d) = (
+        Shape.empty,
+        Shape.circle(center: a, radius: 1),
+        Shape.named(String.from("x")),
+    );
+    assert(e < c and c < d and d == Shape.named(String.from("x")));
+    assert((1, 2.0) < (1, 3.0) and [1, 2] < [1, 3] and "abc" < "abd" and "ab" < "abc");
+    assert(Option.some(3) > Option.none and Point.default() == Point(x: 0, y: 0));
+    let copy: Shape = c.clone();
+    assert(copy == c);
+    let (l, r) = ([1, 2, 3], [1, 2, 3]);
+    assert(l.span() == r.span() and l == r);
+}
+
+@test
+fn a_chosen_value_is_written_like_any_other() effects [alloc, trap] {
+    for n in 1_u32..4 {
+        let word: String = String.format(n > 1 ? "many" : "one");
+        let text: String = String.format(n > 2 ? "more" : (n > 1 ? word.as_str() : "1"));
+        let number: String = String.format(n > 2 ? n : 0);
+        assert(
+            word.as_str() == (n > 1 ? "many" : "one") and number.as_str() == (n > 2 ? "3" : "0"),
+        );
+        assert(text.as_str() == (n > 2 ? "more" : (n > 1 ? "many" : "1")));
+        assert(
+            String.format(
+                n > 1 ? f"{n}!" : "none",
+            ).as_str() == (n > 2 ? "3!" : (n > 1 ? "2!" : "none")),
+        );
+    }
+}

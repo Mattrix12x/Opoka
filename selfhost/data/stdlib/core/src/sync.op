@@ -1,0 +1,126 @@
+//! Atomic values and the order of memory accesses (chapter 08).
+
+use core.cell.Interior;
+use core.ptr.PtrMut;
+
+extern "intrinsic" {
+    fn atomic_load[T](p: PtrMut[T], order: Ordering) effects [] -> T;
+    fn atomic_store[T](p: PtrMut[T], value: T, order: Ordering) effects [];
+    fn atomic_swap[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_add[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_sub[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_and[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_or[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_xor[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_min[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_max[T](p: PtrMut[T], value: T, order: Ordering) effects [] -> T;
+    fn atomic_exchange_if[T](
+        p: PtrMut[T],
+        expected: T,
+        value: T,
+        success: Ordering,
+        failure: Ordering,
+    ) effects [] -> (T, bool);
+}
+
+/// How an atomic access orders the memory accesses around it (CON-16).
+@derive(Copy, Clone, PartialEq, Eq, Format)
+pub enum Ordering {
+    relaxed,
+    acquire,
+    release,
+    acq_rel,
+    seq_cst,
+}
+
+/// A value that several threads can use at once: an integer, a `bool` or a pointer (TYP-25).
+pub struct Atomic[T: Copy] {
+    value: Interior[T],
+}
+
+unsafe("every access to the content is one atomic operation") impl[T: Copy] Sync for Atomic[T] {
+}
+
+impl[T: Copy] Atomic[T] {
+    pub fn new(value: T) effects [] -> Atomic[T] {
+        return Atomic(value: Interior.new(value));
+    }
+
+    pub fn load(&self, order: Ordering) effects [] -> T {
+        return atomic_load(self.value.get(), order);
+    }
+
+    pub fn store(&self, value: T, order: Ordering) effects [] {
+        atomic_store(self.value.get(), value, order);
+    }
+
+    /// Stores a value and returns the one before it.
+    pub fn swap(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_swap(self.value.get(), value, order);
+    }
+
+    /// Adds, wrapping around, and returns the value before. For integers, as the next three.
+    pub fn fetch_add_wrapping(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_add(self.value.get(), value, order);
+    }
+
+    pub fn fetch_sub_wrapping(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_sub(self.value.get(), value, order);
+    }
+
+    /// Keeps the smaller value, and returns the one before.
+    pub fn fetch_min(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_min(self.value.get(), value, order);
+    }
+
+    /// Keeps the larger value, and returns the one before.
+    pub fn fetch_max(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_max(self.value.get(), value, order);
+    }
+
+    /// Combines the bits, and returns the value before. For integers and `bool`, as the next two.
+    pub fn fetch_and(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_and(self.value.get(), value, order);
+    }
+
+    pub fn fetch_or(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_or(self.value.get(), value, order);
+    }
+
+    pub fn fetch_xor(&self, value: T, order: Ordering) effects [] -> T {
+        return atomic_xor(self.value.get(), value, order);
+    }
+
+    /// Stores `value` if the content is `expected`, and returns the value before. Fails with the value
+    /// that it found if that is another; `failure` is the order of the access then.
+    pub fn compare_exchange(
+        &self,
+        expected: T,
+        value: T,
+        success: Ordering,
+        failure: Ordering,
+    ) fails T effects [] -> T {
+        let (before, same) = atomic_exchange_if(
+            self.value.get(),
+            expected,
+            value,
+            success,
+            failure,
+        );
+        if not same {
+            fail before;
+        }
+        return before;
+    }
+
+    /// The same for a loop that tries again: it may fail although it found `expected`.
+    pub fn compare_exchange_weak(
+        &self,
+        expected: T,
+        value: T,
+        success: Ordering,
+        failure: Ordering,
+    ) fails T effects [] -> T {
+        return try self.compare_exchange(expected, value, success, failure);
+    }
+}

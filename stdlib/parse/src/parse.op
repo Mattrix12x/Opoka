@@ -1,0 +1,339 @@
+//! Reading texts that follow a grammar. A `Scanner` goes through a text from its start to its end, and knows where
+//! it is, so its errors say the line and the column.
+//!
+//!     fn sum(s: &mut Scanner) fails SyntaxError effects [alloc, trap] -> i64 {
+//!         var total: i64 = try s.number();
+//!         while s.eat("+") {
+//!             total += try s.number();
+//!         }
+//!         return total;
+//!     }
+//!
+//!     var s: Scanner = Scanner.new("1 + 2 + 3");
+//!     let n: i64 = try sum(&mut s);
+//!     try s.end();
+//!
+//! `eat`, `expect`, `number`, `name`, `string` and `end` leave out white space before what they read. To treat
+//! comments as white space too, set `comment` to what they begin with. The other methods read exactly what is there.
+
+use core.fmt.Args;
+use core.fmt.Formatter;
+use core.num.Parse;
+use core.num.ParseError;
+
+/// What is wrong with a text, and where. Line and column begin at 1, and a column is a character.
+@derive(Clone, PartialEq, Eq)
+pub struct SyntaxError {
+    pub line: usize,
+    pub column: usize,
+    pub message: String,
+}
+
+/// `3:14: expected ")"`.
+impl Format for SyntaxError {
+    fn format(&self, out: &mut Formatter) {
+        out.write(f"{self.line}:{self.column}: ");
+        out.write_str(self.message.as_str());
+    }
+}
+
+impl SyntaxError {
+    /// The error with the line of the text that it is in, and a mark below the place.
+    pub fn with_line(&self, text: str) effects [alloc, trap] -> String {
+        let line: str = text.lines().nth(self.line - 1) orelse "";
+        var all: String = String.format(f"{*self}\n{line}\n");
+        // A tab stays a tab, so that the mark is below its place however wide that is.
+        for c in line.chars().take(self.column - 1) {
+            all.push(c == '\t' ? '\t' : ' ');
+        }
+        all.push('^');
+        return all;
+    }
+}
+
+/// A place in a text.
+@derive(Copy, Clone)
+pub ref struct Scanner {
+    text: str,
+    at: usize,
+    /// Comments begin with this and end with the line. There are none if it is empty.
+    pub comment: static str,
+}
+
+impl Scanner {
+    pub fn new(text: str) effects [] -> Scanner in text {
+        return Scanner(text: text, at: 0, comment: "");
+    }
+
+    /// How many bytes have been read.
+    pub fn position(&self) effects [] -> usize {
+        return self.at;
+    }
+
+    /// Goes to a place where it has been before.
+    pub fn go_to(&mut self, position: usize) {
+        assert(self.text.is_char_boundary(position));
+        self.at = position;
+    }
+
+    /// What has not been read.
+    pub fn rest(&self) -> str in *self {
+        return self.text[self.at..self.text.len()];
+    }
+
+    /// What was read since `position`.
+    pub fn since(&self, position: usize) -> str in *self {
+        return self.text[position..self.at];
+    }
+
+    /// The next character, which stays unread.
+    pub fn peek(&self) -> Option[char] {
+        return self.rest().chars().next();
+    }
+
+    pub fn next(&mut self) -> Option[char] {
+        let c: char = self.peek() orelse return Option.none;
+        self.at += c.len_utf8();
+        return Option.some(c);
+    }
+
+    /// Reads as long as a condition holds.
+    pub fn take_while[F: Fn(char) effects [trap, F] -> bool](
+        &mut self,
+        wanted: F,
+    ) effects [trap, F] -> str in *self {
+        let start: usize = self.at;
+        loop {
+            let c: char = self.peek() orelse break;
+            if not wanted(c) {
+                break;
+            }
+            self.at += c.len_utf8();
+        }
+        return self.since(start);
+    }
+
+    /// Reads up to a text, or to the end if it does not come. The text itself stays unread.
+    pub fn take_until(&mut self, end: str) -> str in *self {
+        let start: usize = self.at;
+        self.at = start + (self.rest().find(end) orelse self.rest().len());
+        return self.since(start);
+    }
+
+    /// Leaves out white space and comments.
+    pub fn skip_space(&mut self) {
+        loop {
+            let _ = self.take_while(fn (c: char) -> bool {
+                return c.is_whitespace();
+            });
+            if self.comment.is_empty() or not self.rest().starts_with(self.comment) {
+                return;
+            }
+            let _ = self.take_until("\n");
+        }
+    }
+
+    /// Whether nothing but white space is left.
+    pub fn is_done(&mut self) -> bool {
+        self.skip_space();
+        return self.at == self.text.len();
+    }
+
+    /// Reads a text if it is next, and says whether it was. A word is not the beginning of a longer one: `eat("if")`
+    /// does not read a part of `iffy`.
+    pub fn eat(&mut self, what: str) -> bool {
+        self.skip_space();
+        let after: str = self.rest().strip_prefix(what) orelse return false;
+        if is_word(what.chars().last()) and is_word(after.chars().next()) {
+            return false;
+        }
+        self.at += what.len();
+        return true;
+    }
+
+    /// Reads a text that has to be next.
+    pub fn expect(&mut self, what: str) fails SyntaxError effects [alloc, trap] {
+        if not self.eat(what) {
+            fail self.expected(String.format(f"\"{what}\"").as_str());
+        }
+    }
+
+    /// Nothing may be left but white space.
+    pub fn end(&mut self) fails SyntaxError effects [alloc, trap] {
+        if not self.is_done() {
+            fail self.expected("the end");
+        }
+    }
+
+    /// A word of letters, digits and `_` that does not begin with a digit.
+    pub fn name(&mut self) fails SyntaxError effects [alloc, trap] -> str in *self {
+        self.skip_space();
+        let first: char = self.peek() orelse '0';
+        if not is_word(Option.some(first)) or first.is_ascii_digit() {
+            fail self.expected("a name");
+        }
+        return self.take_while(fn (c: char) -> bool {
+            return is_word(Option.some(c));
+        });
+    }
+
+    /// A number, such as `-12`, or `1.5e-3` if a float is wanted.
+    pub fn number[T: Parse](&mut self) fails SyntaxError effects [alloc, trap] -> T {
+        self.skip_space();
+        let start: usize = self.at;
+        let _ = self.one("+-");
+        self.digits();
+        let whole: usize = self.at;
+        if self.one(".") {
+            let after: usize = self.at;
+            self.digits();
+            if self.at == after {
+                // `1..5` and `1.max` have a number before the point.
+                self.at = whole;
+            }
+        }
+        if self.at > start and self.since(start).ends_with(fn (c: char) -> bool {
+            return c.is_ascii_digit();
+        }) {
+            let before: usize = self.at;
+            if self.one("eE") {
+                let _ = self.one("+-");
+                let after: usize = self.at;
+                self.digits();
+                if self.at == after {
+                    self.at = before;
+                }
+            }
+        }
+        let text: str = self.since(start);
+        return text.parse() catch e {
+            self.at = start;
+            if e == ParseError.too_large {
+                fail self.error(f"{text} is too large");
+            }
+            fail self.expected(text.contains(".") ? "a whole number" : "a number");
+        };
+    }
+
+    /// A text in quotes, `"` or `'`, with the escapes `\n \t \r \0 \\ \" \'` and `\u{1f600}`.
+    pub fn string(&mut self) fails SyntaxError effects [alloc, trap] -> String {
+        self.skip_space();
+        let start: usize = self.at;
+        let quote: char = self.peek() orelse fail self.expected("a text in quotes");
+        if quote != '"' and quote != '\'' {
+            fail self.expected("a text in quotes");
+        }
+        self.at += 1;
+        var all: String = String.new();
+        loop {
+            let before: usize = self.at;
+            let c: char = self.next() orelse '\n';
+            if self.at == before {
+                self.at = start;
+                fail self.error(f"this text has no end");
+            }
+            if c == quote {
+                return all;
+            }
+            if c != '\\' {
+                all.push(c);
+                continue;
+            }
+            let place: Scanner = Scanner(text: self.text, at: before, comment: "");
+            all.push(self.escape() orelse fail place.error(f"there is no such escape"));
+        }
+    }
+
+    /// What follows a `\`.
+    fn escape(&mut self) -> Option[char] {
+        let c: char = self.next() orelse return Option.none;
+        match c {
+            'n' => {
+                return Option.some('\n');
+            }
+            't' => {
+                return Option.some('\t');
+            }
+            'r' => {
+                return Option.some('\r');
+            }
+            '0' => {
+                return Option.some('\0');
+            }
+            '\\' | '"' | '\'' => {
+                return Option.some(c);
+            }
+            'u' => {
+                if not self.one("{") {
+                    return Option.none;
+                }
+                var code: u32 = 0;
+                let digits: str = self.take_until("}");
+                if digits.is_empty() or digits.len() > 6 or not self.one("}") {
+                    return Option.none;
+                }
+                for d in digits.chars() {
+                    code = code * 16 + (d.to_digit(16) orelse return Option.none);
+                }
+                return char.try_from(code);
+            }
+            _ => {
+                return Option.none;
+            }
+        }
+    }
+
+    /// Reads one character if it is one of these.
+    fn one(&mut self, wanted: str) -> bool {
+        let c: char = self.peek() orelse return false;
+        if not wanted.contains(c) {
+            return false;
+        }
+        self.at += c.len_utf8();
+        return true;
+    }
+
+    fn digits(&mut self) {
+        let _ = self.take_while(fn (c: char) -> bool {
+            return c.is_ascii_digit();
+        });
+    }
+
+    /// An error at this place.
+    pub fn error[effect E](&self, message: Args[E]) effects [alloc, trap, E] -> SyntaxError {
+        let before: str = self.text[0..self.at];
+        let start: usize = (before.rfind("\n") orelse return SyntaxError(
+            line: 1,
+            column: before.chars().count() + 1,
+            message: String.format(message),
+        )) + 1;
+        return SyntaxError(
+            line: before.bytes().filter(fn (b: &u8) -> bool {
+                return *b == b'\n';
+            }).count() + 1,
+            column: before[start..before.len()].chars().count() + 1,
+            message: String.format(message),
+        );
+    }
+
+    /// The error that something else had to be next: `expected a name, found ")"`.
+    pub fn expected(&self, what: str) effects [alloc, trap] -> SyntaxError {
+        let c: char = self.peek() orelse return self.error(f"expected {what}, found the end");
+        if c == '\n' or c == '\r' {
+            return self.error(f"expected {what}, found the end of the line");
+        }
+        var copy: Scanner = *self;
+        var found: str = copy.take_while(fn (c: char) -> bool {
+            return is_word(Option.some(c));
+        });
+        if found.is_empty() {
+            found = self.rest()[0..c.len_utf8()];
+        }
+        return self.error(f"expected {what}, found \"{found}\"");
+    }
+}
+
+fn is_word(c: Option[char]) -> bool {
+    let c1: char = c orelse return false;
+    return c1.is_ascii_alphanumeric() or c1 == '_' or not c1.is_ascii();
+}

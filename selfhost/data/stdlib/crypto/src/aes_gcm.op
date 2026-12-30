@@ -1,0 +1,367 @@
+//! AES-GCM (NIST SP 800-38D) with keys of 16 or 32 bytes: encrypts a message, and shows whether somebody has changed it.
+//! This is for what others have decided. ChaCha20-Poly1305 is several times faster here, because nothing depends on tables
+//! or on instructions of the processor: both would have to hide the key, and only the second can.
+//!
+//! A nonce is used once with a key, never again. Otherwise anybody can read and forge messages.
+
+use crypto.chacha20poly1305.Forged;
+use crypto.digest.equal;
+
+/// 64 bytes, of which each number has one bit: the bit `i` of the number `b` is the bit `b` of the byte `i`. So a step on
+/// the eight numbers is one on 64 bytes, which are four blocks.
+@derive(Copy, Clone)
+struct Slices {
+    bits: [u64; 8],
+}
+
+/// Exchanges the rows and columns of 8 times 8 bits.
+fn turned(x: u64) effects [] -> u64 {
+    var y: u64 = x;
+    var t: u64 = (y ^ (y >> 7)) & 0x00aa_00aa_00aa_00aa;
+    y = y ^ t ^ (t << 7);
+    t = (y ^ (y >> 14)) & 0x0000_cccc_0000_cccc;
+    y = y ^ t ^ (t << 14);
+    t = (y ^ (y >> 28)) & 0x0000_0000_f0f0_f0f0;
+    return y ^ t ^ (t << 28);
+}
+
+fn sliced(bytes: &[u8; 64]) -> Slices {
+    var out: [u64; 8] = [0; 8];
+    for g in 0..8_usize {
+        var x: u64 = 0;
+        for i in 0..8_usize {
+            x |= u64.from(bytes[8 * g + i]) << u64.from(8 * i);
+        }
+        x = turned(x);
+        for b in 0..8_usize {
+            out[b] |= ((x >> u64.from(8 * b)) & 0xff) << u64.from(8 * g);
+        }
+    }
+    return Slices(bits: out);
+}
+
+impl Slices {
+    fn bytes(self) -> [u8; 64] {
+        var out: [u8; 64] = [0; 64];
+        for g in 0..8_usize {
+            var x: u64 = 0;
+            for b in 0..8_usize {
+                x |= ((self.bits[b] >> u64.from(8 * g)) & 0xff) << u64.from(8 * b);
+            }
+            x = turned(x);
+            for i in 0..8_usize {
+                out[8 * g + i] = u8.truncate(x >> u64.from(8 * i));
+            }
+        }
+        return out;
+    }
+
+    fn xor(self, other: &Slices) -> Slices {
+        var out: Slices = self;
+        for b in 0..8_usize {
+            out.bits[b] ^= other.bits[b];
+        }
+        return out;
+    }
+
+    /// The product of each byte with the one of `y` in its place, in the field of AES.
+    fn times(self, y: Slices) -> Slices {
+        var out: [u64; 8] = [0; 8];
+        var x: [u64; 8] = self.bits;
+        for i in 0..8_usize {
+            for b in 0..8_usize {
+                out[b] ^= x[b] & y.bits[i];
+            }
+            x = doubled(x);
+        }
+        return Slices(bits: out);
+    }
+
+    /// The square of each byte: x^i becomes x^2i, and x^8, x^10, x^12 and x^14 are sums of smaller powers.
+    fn squared(self) -> Slices {
+        let x: [u64; 8] = self.bits;
+        return Slices(
+            bits: [
+                x[0] ^ x[4] ^ x[6],
+                x[4] ^ x[6] ^ x[7],
+                x[1] ^ x[5],
+                x[4] ^ x[5] ^ x[6] ^ x[7],
+                x[2] ^ x[4] ^ x[7],
+                x[5] ^ x[6],
+                x[3] ^ x[5],
+                x[6] ^ x[7],
+            ],
+        );
+    }
+
+    /// The table of AES, calculated: the inverse of each byte, and then a step on its bits.
+    fn substituted(self) -> Slices {
+        let x2: Slices = self.squared();
+        let x3: Slices = x2.times(self);
+        let x12: Slices = x3.squared().squared();
+        let x15: Slices = x12.times(x3);
+        let x240: Slices = x15.squared().squared().squared().squared();
+        let i: [u64; 8] = x240.times(x12).times(x2).bits;
+        var out: [u64; 8] = [0; 8];
+        for b in 0..8_usize {
+            out[b] = i[b] ^ i[(b + 4) % 8] ^ i[(b + 5) % 8] ^ i[(b + 6) % 8] ^ i[(b + 7) % 8];
+            if ((0x63 >> b) & 1) == 1 {
+                out[b] = ~out[b];
+            }
+        }
+        return Slices(bits: out);
+    }
+
+    /// Moves the rows of each block, by 0 to 3 places.
+    fn rows_moved(self) -> Slices {
+        var out: [u64; 8] = self.bits;
+        for x in out.span_mut() {
+            let a: u64 = *x;
+            *x = (a & 0x1111_1111_1111_1111) | ((a >> 4) & 0x0222_0222_0222_0222) | ((a << 12) & 0x2000_2000_2000_2000) | ((a >> 8) & 0x0044_0044_0044_0044) | ((a << 8) & 0x4400_4400_4400_4400) | ((a >> 12) & 0x0008_0008_0008_0008) | ((a << 4) & 0x8880_8880_8880_8880);
+        }
+        return Slices(bits: out);
+    }
+
+    /// Mixes the four bytes of each column.
+    fn columns_mixed(self) -> Slices {
+        let a: [u64; 8] = self.bits;
+        var next: [u64; 8] = [0; 8];
+        var both: [u64; 8] = [0; 8];
+        for b in 0..8_usize {
+            next[b] = ((a[b] >> 1) & 0x7777_7777_7777_7777) | ((a[b] << 3) & 0x8888_8888_8888_8888);
+            both[b] = a[b] ^ next[b];
+        }
+        let twice: [u64; 8] = doubled(both);
+        var out: [u64; 8] = [0; 8];
+        for b in 0..8_usize {
+            // The two bytes after the next one are the sum of this one and the next one, two places further.
+            let far: u64 = ((both[b] >> 2) & 0x3333_3333_3333_3333) | ((both[
+                b,
+            ] << 2) & 0xcccc_cccc_cccc_cccc);
+            out[b] = twice[b] ^ next[b] ^ far;
+        }
+        return Slices(bits: out);
+    }
+}
+
+/// Twice each byte in the field of AES.
+fn doubled(x: [u64; 8]) -> [u64; 8] {
+    return [x[7], x[0] ^ x[7], x[1], x[2] ^ x[7], x[3] ^ x[7], x[4], x[5], x[6]];
+}
+
+/// The keys of all rounds, each for four blocks.
+struct Aes {
+    keys: [Slices; 15],
+    rounds: usize,
+}
+
+impl Aes {
+    fn new(key: Span[u8]) -> Aes {
+        assert(key.len() == 16 or key.len() == 32);
+        let n: usize = key.len() / 4;
+        let rounds: usize = n + 6;
+        var words: [[u8; 4]; 60] = [[0; 4]; 60];
+        for i in 0..key.len() {
+            words[i / 4][i % 4] = key[i];
+        }
+        var constant: u8 = 1;
+        for i in n..4 * (rounds + 1) {
+            var t: [u8; 4] = words[i - 1];
+            if i % n == 0 {
+                t = substituted_word([t[1], t[2], t[3], t[0]]);
+                t[0] ^= constant;
+                constant = (constant << 1) ^ ((constant >> 7) * 0x1b);
+            } else if n == 8 and i % n == 4 {
+                t = substituted_word(t);
+            }
+            for k in 0..4_usize {
+                words[i][k] = words[i - n][k] ^ t[k];
+            }
+        }
+        var keys: [Slices; 15] = [Slices(bits: [0; 8]); 15];
+        for r in 0..=rounds {
+            var b: [u8; 64] = [0; 64];
+            for i in 0..64_usize {
+                b[i] = words[4 * r + i % 16 / 4][i % 4];
+            }
+            keys[r] = sliced(&b);
+        }
+        return Aes(keys: keys, rounds: rounds);
+    }
+
+    /// Encrypts four blocks.
+    fn encrypt(&self, blocks: &[u8; 64]) -> [u8; 64] {
+        var s: Slices = sliced(blocks).xor(&self.keys[0]);
+        for r in 1..self.rounds {
+            s = s.substituted().rows_moved().columns_mixed().xor(&self.keys[r]);
+        }
+        return s.substituted().rows_moved().xor(&self.keys[self.rounds]).bytes();
+    }
+
+    /// Combines data with what the blocks from a number on become.
+    fn stream(&self, nonce: &[u8; 12], first: u32, data: SpanMut[u8]) {
+        var counter: u32 = first;
+        var block: [u8; 64] = [0; 64];
+        var i: usize = 64;
+        for b in data {
+            if i == 64 {
+                for k in 0..4_usize {
+                    let n: [u8; 4] = counter.to_be_bytes();
+                    for j in 0..16_usize {
+                        block[16 * k + j] = j < 12 ? nonce[j] : n[j - 12];
+                    }
+                    counter = counter.wrapping_add(1);
+                }
+                block = self.encrypt(&block);
+                i = 0;
+            }
+            *b ^= block[i];
+            i += 1;
+        }
+    }
+}
+
+fn substituted_word(w: [u8; 4]) -> [u8; 4] {
+    var b: [u8; 64] = [0; 64];
+    for i in 0..4_usize {
+        b[i] = w[i];
+    }
+    let s: [u8; 64] = sliced(&b).substituted().bytes();
+    return [s[0], s[1], s[2], s[3]];
+}
+
+/// The lower half of a product without carries. With only every fourth bit set, sums stay below the next one that counts.
+fn product(x: u64, y: u64) effects [] -> u64 {
+    let (m0, m1, m2, m3) = (
+        0x1111_1111_1111_1111_u64,
+        0x2222_2222_2222_2222_u64,
+        0x4444_4444_4444_4444_u64,
+        0x8888_8888_8888_8888_u64,
+    );
+    let (x0, x1, x2, x3) = (x & m0, x & m1, x & m2, x & m3);
+    let (y0, y1, y2, y3) = (y & m0, y & m1, y & m2, y & m3);
+    let z0: u64 = x0.wrapping_mul(y0) ^ x1.wrapping_mul(y3) ^ x2.wrapping_mul(y2) ^ x3.wrapping_mul(
+        y1,
+    );
+    let z1: u64 = x0.wrapping_mul(y1) ^ x1.wrapping_mul(y0) ^ x2.wrapping_mul(y3) ^ x3.wrapping_mul(
+        y2,
+    );
+    let z2: u64 = x0.wrapping_mul(y2) ^ x1.wrapping_mul(y1) ^ x2.wrapping_mul(y0) ^ x3.wrapping_mul(
+        y3,
+    );
+    let z3: u64 = x0.wrapping_mul(y3) ^ x1.wrapping_mul(y2) ^ x2.wrapping_mul(y1) ^ x3.wrapping_mul(
+        y0,
+    );
+    return (z0 & m0) | (z1 & m1) | (z2 & m2) | (z3 & m3);
+}
+
+/// The bits in the opposite order.
+fn reversed(x: u64) effects [] -> u64 {
+    var y: u64 = ((x >> 1) & 0x5555_5555_5555_5555) | ((x & 0x5555_5555_5555_5555) << 1);
+    y = ((y >> 2) & 0x3333_3333_3333_3333) | ((y & 0x3333_3333_3333_3333) << 2);
+    y = ((y >> 4) & 0x0f0f_0f0f_0f0f_0f0f) | ((y & 0x0f0f_0f0f_0f0f_0f0f) << 4);
+    return y.swap_bytes();
+}
+
+/// The sum of the blocks of a message, each times a power of a secret number, in the field of 2^128 numbers.
+struct Ghash {
+    h: (u64, u64),
+    sum: (u64, u64),
+}
+
+fn number(b: Span[u8]) -> u64 {
+    var x: u64 = 0;
+    for v in b {
+        x = (x << 8) | u64.from(*v);
+    }
+    return x;
+}
+
+impl Ghash {
+    fn update(&mut self, data: Span[u8]) {
+        for part in data.chunks(16) {
+            var block: [u8; 16] = [0; 16];
+            for i in 0..part.len() {
+                block[i] = part[i];
+            }
+            self.block(number(block[0..8]), number(block[8..16]));
+        }
+    }
+
+    fn block(&mut self, high: u64, low: u64) effects [] {
+        let (h1, h0) = self.h;
+        let (y1, y0) = (self.sum.0 ^ high, self.sum.1 ^ low);
+        let (z0, z1) = (product(y0, h0), product(y1, h1));
+        let z2: u64 = product(y0 ^ y1, h0 ^ h1) ^ z0 ^ z1;
+        // The upper halves are the lower ones of the reversed numbers.
+        let (r0, r1, g0, g1) = (reversed(y0), reversed(y1), reversed(h0), reversed(h1));
+        let (u0, u1) = (product(r0, g0), product(r1, g1));
+        let u2: u64 = product(r0 ^ r1, g0 ^ g1) ^ u0 ^ u1;
+        let a: u64 = z0;
+        let b: u64 = z2 ^ (reversed(u0) >> 1);
+        let c: u64 = z1 ^ (reversed(u2) >> 1);
+        let d: u64 = reversed(u1) >> 1;
+        let v0: u64 = a << 1;
+        var v1: u64 = (b << 1) | (a >> 63);
+        var v2: u64 = (c << 1) | (b >> 63);
+        var v3: u64 = (d << 1) | (c >> 63);
+        v2 = v2 ^ v0 ^ (v0 >> 1) ^ (v0 >> 2) ^ (v0 >> 7);
+        v1 = v1 ^ (v0 << 63) ^ (v0 << 62) ^ (v0 << 57);
+        v3 = v3 ^ v1 ^ (v1 >> 1) ^ (v1 >> 2) ^ (v1 >> 7);
+        v2 = v2 ^ (v1 << 63) ^ (v1 << 62) ^ (v1 << 57);
+        self.sum = (v3, v2);
+    }
+}
+
+fn tag(aes: &Aes, nonce: &[u8; 12], known: Span[u8], data: Span[u8]) -> [u8; 16] {
+    let zero: [u8; 64] = aes.encrypt(&[0; 64]);
+    var g: Ghash = Ghash(h: (number(zero[0..8]), number(zero[8..16])), sum: (0, 0));
+    g.update(known);
+    g.update(data);
+    g.block(u64.from(known.len()).wrapping_mul(8), u64.from(data.len()).wrapping_mul(8));
+    var out: [u8; 16] = [0; 16];
+    let (a, b): ([u8; 8], [u8; 8]) = (g.sum.0.to_be_bytes(), g.sum.1.to_be_bytes());
+    for i in 0..8_usize {
+        out[i] = a[i];
+        out[8 + i] = b[i];
+    }
+    aes.stream(nonce, 1, out.span_mut());
+    return out;
+}
+
+/// Encrypts a message with a key of 16 or 32 bytes. The result is 16 bytes longer. `known` is not encrypted and not part of
+/// the result, but nobody can change it either: whoever opens the message has to give the same.
+pub fn seal(
+    key: Span[u8],
+    nonce: &[u8; 12],
+    known: Span[u8],
+    message: Span[u8],
+) effects [alloc, trap] -> Vec[u8] {
+    let aes: Aes = Aes.new(key);
+    var out: Vec[u8] = Vec.with_capacity(message.len() + 16);
+    out.extend_from_span(message);
+    aes.stream(nonce, 2, out.span_mut());
+    let t: [u8; 16] = tag(&aes, nonce, known, out.span());
+    out.extend_from_span(t.span());
+    return out;
+}
+
+/// Decrypts what `seal` has made, or fails if anything is different.
+pub fn open(
+    key: Span[u8],
+    nonce: &[u8; 12],
+    known: Span[u8],
+    sealed: Span[u8],
+) fails Forged effects [alloc, trap] -> Vec[u8] {
+    if sealed.len() < 16 {
+        fail Forged();
+    }
+    let aes: Aes = Aes.new(key);
+    let (data, t) = sealed.split_at(sealed.len() - 16);
+    if not equal(tag(&aes, nonce, known, data).span(), t) {
+        fail Forged();
+    }
+    var out: Vec[u8] = Vec.from(data);
+    aes.stream(nonce, 2, out.span_mut());
+    return out;
+}

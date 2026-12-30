@@ -1,0 +1,65 @@
+//! Counts prime numbers on four threads. Each takes the next piece of the range when it is free, so none of them waits for
+//! the others.
+
+use core.sync.Atomic;
+use core.sync.Ordering;
+use std.io;
+use std.sync.Mutex;
+use std.thread.Scope;
+
+const LIMIT: u32 = 20_000;
+
+const PIECE: u32 = 1_000;
+
+fn is_prime(n: u32) -> bool {
+    var d: u32 = 2;
+    while d * d <= n {
+        if n % d == 0 {
+            return false;
+        }
+        d += 1;
+    }
+    return n >= 2;
+}
+
+struct Found {
+    count: u32,
+    largest: u32,
+}
+
+/// Works on one piece after the other until none is left.
+fn work(next: &Atomic[u32], found: &Mutex[Found]) effects [block, trap] {
+    loop {
+        // Only the number itself is shared here, so it needs no order.
+        let start: u32 = next.fetch_add_wrapping(PIECE, Ordering.relaxed);
+        if start >= LIMIT {
+            return;
+        }
+        var mine: Found = Found(count: 0, largest: 0);
+        for n in start..LIMIT.min(start + PIECE) {
+            if is_prime(n) {
+                mine.count += 1;
+                mine.largest = n;
+            }
+        }
+        var all = found.lock();
+        all.count += mine.count;
+        all.largest = all.largest.max(mine.largest);
+    }
+}
+
+fn main() effects [alloc, block, io, trap] {
+    let next: Atomic[u32] = Atomic.new(0);
+    let found: Mutex[Found] = Mutex.new(Found(count: 0, largest: 0));
+    var s: Scope = Scope.new();
+    for _ in 0..4_u32 {
+        s.spawn(fn [&next, &found] () {
+            work(next, found);
+        });
+    }
+    s.wait();
+    let all: Found = found.into_inner();
+    io.println(
+        f"there are {all.count} prime numbers below {LIMIT}, and {all.largest} is the largest",
+    );
+}

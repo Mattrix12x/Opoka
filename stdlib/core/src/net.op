@@ -1,0 +1,273 @@
+//! Addresses in networks, as values. `std.net` uses them.
+
+use core.fmt.Formatter;
+use core.num.Integer;
+use core.num.Parse;
+use core.num.ParseError;
+
+/// An address such as `127.0.0.1`.
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+pub struct Ipv4Addr {
+    pub octets: [u8; 4],
+}
+
+impl Ipv4Addr {
+    /// This machine: `127.0.0.1`.
+    pub const LOCALHOST: Ipv4Addr = Ipv4Addr(octets: [127, 0, 0, 1]);
+    /// All addresses of this machine, for a server: `0.0.0.0`.
+    pub const UNSPECIFIED: Ipv4Addr = Ipv4Addr(octets: [0, 0, 0, 0]);
+
+    pub fn new(a: u8, b: u8, c: u8, d: u8) effects [] -> Ipv4Addr {
+        return Ipv4Addr(octets: [a, b, c, d]);
+    }
+
+    pub fn is_loopback(self) -> bool {
+        return self.octets[0] == 127;
+    }
+
+    /// Whether it is for private networks: `10.x`, `172.16.x` to `172.31.x` and `192.168.x`.
+    pub fn is_private(self) -> bool {
+        let (a, b) = (self.octets[0], self.octets[1]);
+        return a == 10 or (a == 172 and b >= 16 and b < 32) or (a == 192 and b == 168);
+    }
+}
+
+/// An address such as `2001:db8::1`.
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+pub struct Ipv6Addr {
+    pub segments: [u16; 8],
+}
+
+impl Ipv6Addr {
+    /// This machine: `::1`.
+    pub const LOCALHOST: Ipv6Addr = Ipv6Addr(segments: [0, 0, 0, 0, 0, 0, 0, 1]);
+    /// All addresses of this machine, for a server: `::`.
+    pub const UNSPECIFIED: Ipv6Addr = Ipv6Addr(segments: [0, 0, 0, 0, 0, 0, 0, 0]);
+
+    /// Whether it is this machine: `::1`, or an address such as `::ffff:127.0.0.1`.
+    pub fn is_loopback(self) -> bool {
+        return self == Ipv6Addr.LOCALHOST or self.to_v4().is_some_and(Ipv4Addr.is_loopback);
+    }
+
+    /// The IPv4 address that an address such as `::ffff:192.0.2.1` stands for. A server that listens at `::` sees
+    /// those who come by IPv4 with such addresses.
+    pub fn to_v4(self) -> Option[Ipv4Addr] {
+        let s: [u16; 8] = self.segments;
+        if s[0..5].iter().any(fn (x: &u16) -> bool {
+            return *x != 0;
+        }) or s[5] != 0xffff {
+            return Option.none;
+        }
+        let (a, b) = (s[6].to_be_bytes(), s[7].to_be_bytes());
+        return Option.some(Ipv4Addr.new(a[0], a[1], b[0], b[1]));
+    }
+}
+
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+pub enum IpAddr {
+    v4(Ipv4Addr),
+    v6(Ipv6Addr),
+}
+
+impl IpAddr {
+    pub fn is_loopback(self) -> bool {
+        match self {
+            IpAddr.v4(a) => {
+                return a.is_loopback();
+            }
+            IpAddr.v6(a) => {
+                return a.is_loopback();
+            }
+        }
+    }
+}
+
+/// An address and a port, such as `127.0.0.1:80` or `[::1]:80`.
+@derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)
+pub struct SocketAddr {
+    pub ip: IpAddr,
+    pub port: u16,
+}
+
+impl Format for Ipv4Addr {
+    fn format(&self, out: &mut Formatter) {
+        let o: &[u8; 4] = &self.octets;
+        out.write(f"{o[0]}.{o[1]}.{o[2]}.{o[3]}");
+    }
+}
+
+impl Format for Ipv6Addr {
+    /// The longest row of zeros becomes `::`, as RFC 5952 wants it.
+    fn format(&self, out: &mut Formatter) {
+        let s: &[u16; 8] = &self.segments;
+        if s[0] == 0 and s[1] == 0 and s[2] == 0 and s[3] == 0 and s[4] == 0 and s[5] == 0xffff {
+            let (a, b) = (s[6].to_be_bytes(), s[7].to_be_bytes());
+            out.write(f"::ffff:{a[0]}.{a[1]}.{b[0]}.{b[1]}");
+            return;
+        }
+        var best: (usize, usize) = (8, 1);
+        var i: usize = 0;
+        while i < 8 {
+            var n: usize = 0;
+            while i + n < 8 and s[i + n] == 0 {
+                n += 1;
+            }
+            if n > best.1 {
+                best = (i, n);
+            }
+            i += n + 1;
+        }
+        i = 0;
+        while i < 8 {
+            if i == best.0 {
+                out.write_str("::");
+                i += best.1;
+                continue;
+            }
+            out.write(f"{s[i]:x}");
+            i += 1;
+            if i < 8 and i != best.0 {
+                out.write_str(":");
+            }
+        }
+    }
+}
+
+impl Format for IpAddr {
+    fn format(&self, out: &mut Formatter) {
+        match self {
+            IpAddr.v4(a) => a.format(out),
+            IpAddr.v6(a) => a.format(out),
+        }
+    }
+}
+
+impl Format for SocketAddr {
+    fn format(&self, out: &mut Formatter) {
+        match self.ip {
+            IpAddr.v4(a) => out.write(f"{a}:{self.port}"),
+            IpAddr.v6(a) => out.write(f"[{a}]:{self.port}"),
+        }
+    }
+}
+
+fn wrong(position: usize) effects [] -> ParseError {
+    return ParseError.bad_digit(position: position);
+}
+
+/// Reads the four numbers of an address, whose text begins at `start`, for the place in an error.
+fn read_v4(text: str, start: usize) fails ParseError -> [u8; 4] {
+    var out: [u8; 4] = [0; 4];
+    var at: usize = start;
+    var n: usize = 0;
+    for part in text.split('.') {
+        // `010` was octal once, so nobody knows what is meant.
+        if n == 4 or part.is_empty() or part.len() > 3 or (part.len() > 1 and part.starts_with(
+            '0',
+        )) {
+            fail wrong(at);
+        }
+        if not part.chars().all(fn (c: char) -> bool {
+            return c.is_ascii_digit();
+        }) {
+            fail wrong(at);
+        }
+        out[n] = part.parse() catch _ => fail wrong(at);
+        n += 1;
+        at += part.len() + 1;
+    }
+    if n != 4 {
+        fail wrong(at);
+    }
+    return out;
+}
+
+impl Parse for Ipv4Addr {
+    fn parse(text: str) fails ParseError -> Ipv4Addr {
+        return Ipv4Addr(octets: try read_v4(text, 0));
+    }
+}
+
+impl Parse for Ipv6Addr {
+    fn parse(text: str) fails ParseError -> Ipv6Addr {
+        // The numbers before `::` and those after it
+        var out: [u16; 8] = [0; 8];
+        var last: [u16; 8] = [0; 8];
+        let (first, rest) = text.split_once("::") orelse (text, "");
+        let n: usize = try read_segments(first, 0, &mut out);
+        if first.len() < text.len() and first.contains('.') {
+            // Four numbers with points are the end of an address, and not the middle.
+            fail wrong(first.len());
+        }
+        if first.len() == text.len() {
+            if n != 8 {
+                fail wrong(text.len());
+            }
+            return Ipv6Addr(segments: out);
+        }
+        let m: usize = try read_segments(rest, first.len() + 2, &mut last);
+        if n + m > 7 {
+            fail wrong(first.len());
+        }
+        for i in 0..m {
+            out[8 - m + i] = last[i];
+        }
+        return Ipv6Addr(segments: out);
+    }
+}
+
+/// Reads numbers with `:` between them, and says how many there are. The last two may be four numbers with points.
+fn read_segments(text: str, start: usize, out: &mut [u16; 8]) fails ParseError -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    var n: usize = 0;
+    var at: usize = start;
+    for part in text.split(':') {
+        let is_last: bool = at + part.len() == start + text.len();
+        if part.contains('.') and is_last and n < 7 {
+            let b: [u8; 4] = try read_v4(part, at);
+            out[n] = u16.from_be_bytes([b[0], b[1]]);
+            out[n + 1] = u16.from_be_bytes([b[2], b[3]]);
+            return n + 2;
+        }
+        if n == 8 or part.is_empty() or part.len() > 4 or not part.chars().all(
+            fn (c: char) -> bool {
+                return c.to_digit(16).is_some();
+            },
+        ) {
+            fail wrong(at);
+        }
+        out[n] = u16.from_str_radix(part, 16) catch _ => fail wrong(at);
+        n += 1;
+        at += part.len() + 1;
+    }
+    return n;
+}
+
+impl Parse for IpAddr {
+    fn parse(text: str) fails ParseError -> IpAddr {
+        if text.contains(':') {
+            return IpAddr.v6(try Ipv6Addr.parse(text));
+        }
+        return IpAddr.v4(try Ipv4Addr.parse(text));
+    }
+}
+
+impl Parse for SocketAddr {
+    fn parse(text: str) fails ParseError -> SocketAddr {
+        let (host, port) = text.rsplit_once(':') orelse fail wrong(text.len());
+        let at: usize = host.len() + 1;
+        if not port.chars().all(fn (c: char) -> bool {
+            return c.is_ascii_digit();
+        }) {
+            fail wrong(at);
+        }
+        let number: u16 = port.parse() catch _ => fail wrong(at);
+        if host.starts_with('[') {
+            let inner: str = host[1..host.len()].strip_suffix(']') orelse fail wrong(host.len());
+            return SocketAddr(ip: IpAddr.v6(try Ipv6Addr.parse(inner)), port: number);
+        }
+        return SocketAddr(ip: IpAddr.v4(try Ipv4Addr.parse(host)), port: number);
+    }
+}

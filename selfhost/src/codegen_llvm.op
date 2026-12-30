@@ -1,0 +1,1462 @@
+//! Written by `compiler/port` from `opoka-codegen-llvm`.
+
+use alloc.btree.BTreeSet;
+use alloc.map.HashMap;
+use alloc.vec.IntoIter;
+use core.mem;
+use core.span.Items;
+use opc.assembly.Plan;
+use opc.assembly.plan;
+use opc.lir.Address;
+use opc.lir.Asm;
+use opc.lir.AsmOperand;
+use opc.lir.AsmOptions;
+use opc.lir.Attributes;
+use opc.lir.Base;
+use opc.lir.Binary;
+use opc.lir.Block;
+use opc.lir.BlockData;
+use opc.lir.Callee;
+use opc.lir.Compare;
+use opc.lir.Convert;
+use opc.lir.Data;
+use opc.lir.End;
+use opc.lir.Extend;
+use opc.lir.Facts;
+use opc.lir.FloatCompare;
+use opc.lir.Function;
+use opc.lir.Inst;
+use opc.lir.Invalid;
+use opc.lir.Linkage;
+use opc.lir.LirTarget;
+use opc.lir.LirValue;
+use opc.lir.Loc;
+use opc.lir.Module;
+use opc.lir.Op;
+use opc.lir.Order;
+use opc.lir.Overflowing;
+use opc.lir.Param;
+use opc.lir.Passing;
+use opc.lir.Signature;
+use opc.lir.SlotData;
+use opc.lir.Symbol;
+use opc.lir.Type;
+use opc.lir.Unary;
+use opc.lir.Update;
+use opc.lir.mask;
+use opc.lir.verify;
+use opc.support;
+use opc.target.Arch;
+use opc.target.Feature;
+use opc.target.Features;
+use opc.target.Target;
+
+pub type CodegenLlvmAnswer[ref T] = Result[T, String];
+
+pub fn codegen_llvm_name(n: str) effects [alloc, trap] -> String {
+return String.format(f"\"{bytes(n.as_bytes())}\"");
+}
+
+pub fn bytes(b: Span[u8]) effects [alloc, trap] -> String {
+return b.iter().map(fn (c: &u8) -> String {
+if (c is b' '..=b'~') and (not (c is b'"' | b'\\')) {
+return String.format(f"{char.from(*c)}");
+} else {
+let shown2 = String.format(f"{c:02x}").to_ascii_uppercase();
+return String.format(f"\\{shown2}");
+}
+}).collect[String]();
+}
+
+pub fn ty(t: Type) effects [alloc, trap] -> String {
+return match t {
+Type.i8 => String.from("i8"),
+Type.i16 => String.from("i16"),
+Type.i32 => String.from("i32"),
+Type.i64 => String.from("i64"),
+Type.i128 => String.from("i128"),
+Type.f32 => String.from("float"),
+Type.f64 => String.from("double"),
+Type.ptr(0) => String.from("ptr"),
+Type.ptr(n) => String.format(f"ptr addrspace({n})"),
+Type.vector(l, n2) => String.format(f"<{n2} x {ty(l.of())}>"),
+};
+}
+
+pub fn codegen_llvm_short(t: Type) effects [alloc, trap] -> String {
+return match t {
+Type.f32 => String.from("f32"),
+Type.f64 => String.from("f64"),
+Type.ptr(n) => String.format(f"p{n}"),
+Type.vector(l, n2) => String.format(f"v{n2}{codegen_llvm_short(l.of())}"),
+t2 => ty(t2),
+};
+}
+
+pub fn codegen_llvm_results(s: &Signature) effects [alloc, trap] -> String {
+match s.results.span() {
+list2 if list2.len() == 0 => {
+return String.from("void");
+}
+list3 if list3.len() == 1 => {
+let r = &list3[0];
+return ty(r.ty);
+}
+more => {
+let shown2: String = more.iter().map(fn (r2: &Param) -> String {
+return ty(r2.ty);
+}).collect[Vec[String]]().join(", ");
+return String.format(f"{{ {shown2} }}");
+}
+}
+}
+
+pub fn variadic(s: &Signature) effects [alloc, trap] -> String {
+let n: u32 = s.named orelse {
+return String.new();
+};
+let named2: String = s.params.iter().take(usize.from(n)).map(fn (p: &Param) -> String {
+return String.format(f"{ty(p.ty)}{", "}");
+}).collect[String]();
+return String.format(f" ({named2}...)");
+}
+
+pub fn codegen_llvm_of_c(p: &Param) effects [alloc, trap] -> Param {
+let passed: bool = p.facts.passing != Passing.value;
+let field: Extend = p.facts.extend;
+let rest: Facts = Facts.default();
+let facts2: Facts = Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: rest.non_null, bytes: rest.bytes, align: rest.align, range: rest.range, extend: field, passing: rest.passing);
+return Param(ty: p.ty, facts: passed ? p.facts : facts2);
+}
+
+pub fn facts(p: &Param, result: bool) effects [alloc, trap] -> String {
+let f = &p.facts;
+var out: String = String.from(" noundef");
+match f.passing {
+Passing.value => {
+
+}
+Passing.copy => {
+return String.format(f" noundef byval([{f.bytes} x i8]) align {f.align}");
+}
+Passing.result => {
+return String.format(f" noalias sret([{f.bytes} x i8]) align {f.align}");
+}
+}
+if p.ty.is_ptr() {
+for (is_, text2) in [(f.no_alias and (not result), " noalias"), (f.read_only and (not result), " readonly"), (f.non_null, " nonnull")] {
+if is_ {
+out.push_str(text2);
+}
+}
+if f.align > 1 {
+let _ = out.write(f" align {f.align}");
+}
+if f.bytes > 0 {
+let _ = out.write(f" dereferenceable({f.bytes})");
+}
+}
+match f.extend {
+Extend.no => {
+
+}
+Extend.zero => {
+out.push_str(" zeroext");
+}
+Extend.sign => {
+out.push_str(" signext");
+}
+}
+return out;
+}
+
+pub ref struct CodegenLlvmUnit {
+    pub m: &Module,
+    pub needed: BTreeSet[String],
+    pub places: PlacesPlaces,
+    pub arch: Arch,
+    pub named: BTreeSet[String],
+    pub told: str,
+}
+
+pub fn codegen_llvm_text(m: &Module, name2: str, cpu2: Option[&Cpu]) effects [alloc, trap] -> CodegenLlvmAnswer[String] {
+match verify(m).first() {
+Option.some(first) => {
+return Result.err(String.format(f"this LIR is not valid: {first.shown()}"));
+}
+_ => {
+}
+}
+var unit: CodegenLlvmUnit = CodegenLlvmUnit(m: m, needed: BTreeSet[String].new(), places: PlacesPlaces.new(m, name2), arch: m.target.arch, named: BTreeSet[String].new(), told: cpu2.map(fn (c: &Cpu) -> str {
+return c.told.as_str();
+}) orelse "");
+var out: String = String.format(f"source_filename = {codegen_llvm_name(name2)}\ntarget triple = \"{m.target.triple}\"\n");
+for d in &m.data {
+data(&mut out, m, d);
+}
+for f in &m.functions {
+if f.is_defined() {
+var got: Result[(), String];
+match function_define(&mut unit, f, &mut out) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(String.format(f"{e}\n  in `{f.shown.is_empty() ? (&f.name) : (&f.shown)}`"));
+}
+}
+(got.get() catch e2 => return Result.err(e2));
+} else {
+let result: String = f.signature.results.first().filter(fn [f] (unused0: & &Param) -> bool {
+return f.signature.results.len() == 1;
+}).map(fn (r: &Param) -> String {
+return facts(r, true);
+}) orelse String.new();
+var params2: Vec[String] = f.signature.params.iter().map(fn (p: &Param) -> String {
+return String.format(f"{ty(p.ty)}{facts(p, false)}");
+}).collect[Vec[String]]();
+params2.extend(f.signature.named.map(fn (unused02: u32) -> String {
+return String.from("...");
+}).into_iter());
+let _ = out.write(f"declare {near(m.target)}{result} {codegen_llvm_results(&f.signature)} @{codegen_llvm_name(f.name.as_str())}({params2.join(", ")}){f.attributes.never_returns ? " noreturn nounwind" : " nounwind"}\n");
+}
+}
+for x2 in unit.needed.iter() {
+out.push_str(String.format(f"declare {x2}\n").as_str());
+}
+let kept2 = m.functions.iter().filter(fn (f2: & &Function) -> bool {
+return f2.attributes.section.is_some();
+}).map(fn (f3: &Function) -> String {
+return codegen_llvm_name(f3.name.as_str());
+});
+let kept3: Vec[String] = kept2.chain(m.data.iter().filter(fn (d2: & &Data) -> bool {
+return d2.section.is_some();
+}).map(fn (d3: &Data) -> String {
+return codegen_llvm_name(d3.name.as_str());
+})).collect[Vec[String]]();
+let named2: Vec[String] = unit.named.iter().map(fn (n: &String) -> String {
+return codegen_llvm_name(n.as_str());
+}).filter(fn [&kept3] (n2: &String) -> bool {
+return not kept3.contains(n2);
+}).collect[Vec[String]]();
+for (list2, all2) in [("llvm.used", kept3), ("llvm.compiler.used", named2)] {
+if not all2.is_empty() {
+let all3: Vec[String] = all2.iter().map(fn (n3: &String) -> String {
+return String.format(f"ptr @{n3}");
+}).collect[Vec[String]]();
+let _ = out.write(f"@{list2} = appending global [{all3.len()} x ptr] [{all3.join(", ")}], section \"llvm.metadata\"\n");
+}
+}
+out.push_str(unit.places.finish().as_str());
+return Result.ok(out);
+}
+
+pub fn data(out: &mut String, m: &Module, d: &Data) effects [alloc, trap] {
+let kind2 = d.writable ? "global" : "constant";
+if d.linkage == Linkage.import {
+let _ = out.write(f"@{codegen_llvm_name(d.name.as_str())} = external {near(m.target)}{kind2} i8\n");
+return;
+}
+var pieces2: Vec[(String, String)] = Vec[(String, String)].new();
+var plain2 = fn [d, &mut pieces2] (from: usize, to: usize) -> Vec[(String, String)] {
+var at2: usize = from;
+while at2 < to {
+let zeros: usize = d.bytes.span()[at2..to].iter().take_while(fn (b: & &u8) -> bool {
+return (*(*b)) == 0;
+}).count();
+if (zeros >= 32) or (((at2 + zeros) == to) and (zeros > 0)) {
+pieces2.push((String.format(f"[{zeros} x i8]"), String.from("zeroinitializer")));
+at2 += zeros;
+continue;
+}
+var end2: usize = at2 + zeros;
+while (end2 < to) and (not d.bytes.span()[end2..to.min(end2 + 32)].iter().all(fn (b2: &u8) -> bool {
+return (*b2) == 0;
+})) {
+end2 += 1;
+}
+pieces2.push((String.format(f"[{end2 - at2} x i8]"), String.format(f"c\"{bytes(d.bytes.span()[at2..end2])}\"")));
+at2 = end2;
+}
+return core.mem.replace(&mut *pieces2, Vec[(String, String)].new());
+};
+var addresses: Vec[(u32, Symbol)] = d.addresses.clone();
+addresses.sort_by_key(fn (a: &(u32, Symbol)) -> u32 {
+return a.0;
+});
+let (all_, at_): (Vec[(String, String)], usize) = (Vec[(String, String)].new(), 0_usize);
+var all2: Vec[(String, String)] = all_;
+var at3: usize = at_;
+for (offset, symbol) in addresses {
+all2.extend(plain2(at3, usize.from(offset)));
+let to2: String = match symbol {
+Symbol.func(f) => String.format(f"@{codegen_llvm_name(m.functions[f.index()].name.as_str())}"),
+Symbol.data(e, 0) => String.format(f"@{codegen_llvm_name(m.data[e.index()].name.as_str())}"),
+Symbol.data(e2, k2) => String.format(f"getelementptr (i8, ptr @{codegen_llvm_name(m.data[e2.index()].name.as_str())}, i64 {k2})"),
+};
+all2.push((String.from("ptr"), to2));
+at3 = usize.from(offset) + 8;
+}
+all2.extend(plain2(at3, d.bytes.len()));
+let types = support.listed(all2.iter().map(fn (p: &(String, String)) -> str {
+return p.0.as_str();
+}));
+let values: Vec[String] = all2.iter().map(fn (p2: &(String, String)) -> String {
+return String.format(f"{p2.0} {p2.1}");
+}).collect[Vec[String]]();
+let linkage2 = (d.linkage.is_exported() and m.target.hosted()) ? support.trim_end_matches(codegen_llvm_linkage(d.linkage), "dso_local") : codegen_llvm_linkage(d.linkage);
+let section: String = d.section.as_ref().map(fn (s: &String) -> String {
+return String.format(f", section {codegen_llvm_name(s.as_str())}");
+}) orelse String.new();
+let _ = out.write(f"@{codegen_llvm_name(d.name.as_str())} = {linkage2} {kind2} <{{ {types.join(", ")} }}> <{{ {values.join(", ")} }}>{section}, align {d.align.max(1)}\n");
+}
+
+pub fn codegen_llvm_linkage(l: Linkage) effects [alloc, trap] -> static str {
+return match l {
+Linkage.export => "dso_local",
+Linkage.weak => "weak dso_local",
+Linkage.hidden => "hidden",
+Linkage.local | Linkage.import => "internal",
+};
+}
+
+pub fn features(m: &Module, told: str, own: &Features) effects [alloc, trap] -> String {
+var all2: Features = m.features.clone();
+all2.extend(own);
+let has2 = all2.iter().map(fn [&m] (name2: str) -> String {
+return String.format(f"+{of_1(name2, &*m).llvm}");
+});
+let not_: Span[str] = match m.target.arch {
+_ if (not m.target.kernel) => [].span(),
+Arch.x86_64 => TABLE_CODEGEN_LLVM_2.span(),
+Arch.aarch64 => TABLE_CODEGEN_LLVM_3.span(),
+};
+let strict = m.target.aligns() ? Option.some("+strict-align") : Option.none;
+let told2: Option[str] = Option.some(told).filter(fn (t: &str) -> bool {
+return not t.is_empty();
+});
+return told2.map(fn (x: str) -> String {
+return String.from(x);
+}).into_iter().chain(has2).chain(not_.iter().copied().chain(strict.into_iter()).map(fn (x2: str) -> String {
+return String.from(x2);
+})).collect[Vec[String]]().join(",");
+}
+
+fn of_1(name2: str, m: &Module) effects [alloc, trap] -> static &Feature {
+return (Feature.named(m.target.arch, name2) orelse trap("only known ones are in the list"));
+}
+
+static TABLE_CODEGEN_LLVM_2: [static str; 5] = ["-x87", "-mmx", "-sse", "-sse2", "+soft-float"];
+
+static TABLE_CODEGEN_LLVM_3: [static str; 2] = ["-fp-armv8", "-neon"];
+
+pub fn near(t: static &Target) effects [alloc, trap] -> static str {
+return t.hosted() ? "" : "dso_local ";
+}
+
+
+
+
+
+@derive(PartialEq, Clone)
+pub struct Cpu {
+    pub name: String,
+    pub features: Features,
+    pub told: String,
+}
+
+pub fn codegen_llvm_option(target2: static &Target, name2: str) effects [alloc, trap] -> String {
+return String.format(f"{(target2.arch == Arch.x86_64) ? "-march" : "-mcpu"}={name2}");
+}
+
+
+
+
+
+pub ref struct FunctionWriter {
+    pub u: &mut CodegenLlvmUnit,
+    pub f: &Function,
+    pub out: String,
+    pub plain: Vec[Option[String]],
+    pub truth: Vec[bool],
+    pub next: u32,
+    pub at: Loc,
+}
+
+pub fn function_define(u: &mut CodegenLlvmUnit in f, f: &Function, out: &mut String) effects [alloc, trap] -> CodegenLlvmAnswer[()] {
+let s = &f.signature;
+let params2: Vec[String] = s.params.iter().zip(f.blocks[0].params.iter()).map(fn (p0: (&Param, &LirValue)) -> String {
+let (p, v) = p0;
+return String.format(f"{ty(p.ty)}{facts(p, false)} %v{v.n0}");
+}).collect[Vec[String]]();
+let result: String = s.results.first().filter(fn [s] (unused0: & &Param) -> bool {
+return s.results.len() == 1;
+}).map(fn (r: &Param) -> String {
+return facts(r, true);
+}) orelse String.new();
+let a = &f.attributes;
+let hosted: bool = u.m.target.hosted();
+var attributes: String = String.from(hosted ? "nounwind uwtable \"probe-stack\"=\"inline-asm\"" : "nounwind");
+var holds2: bool = not hosted;
+if not holds2 {
+var list2: Vec[&Inst] = Vec.new();
+for x in f.blocks.iter() {
+for x2 in &x.insts {
+list2.push(x2);
+}
+}
+holds2 = list2.into_iter().any(fn (x3: &Inst) -> bool {
+var fits2: bool = false;
+match &x3.op {
+Op.asm_(a2) => {
+fits2 = not a2.options.no_stack;
+}
+_ => {
+}
+}
+return fits2;
+});
+}
+let asm_2: bool = holds2;
+for (is_, text2) in [(a.cold, " cold"), (a.never_returns, " noreturn"), (a.inline == Option.some(true), " alwaysinline"), ((a.inline == Option.some(false)) or a.naked, " noinline"), (a.naked, " naked"), (asm_2, " noredzone")] {
+if is_ {
+attributes.push_str(text2);
+}
+}
+let features2: String = features(u.m, u.told, &a.features);
+if not features2.is_empty() {
+let _ = attributes.write(f" \"target-features\"=\"{features2}\"");
+}
+match &a.section {
+Option.some(s2) => {
+let _ = attributes.write(f" section {codegen_llvm_name(s2.as_str())}");
+}
+_ => {
+}
+}
+if a.align != 0 {
+let _ = attributes.write(f" align {a.align}");
+}
+let linkage2 = codegen_llvm_linkage(f.linkage);
+let place2: String = u.places.enter(f);
+let _ = out.write(f"define {linkage2}{result} {codegen_llvm_results(s)} @{codegen_llvm_name(f.name.as_str())}({params2.join(", ")}) {attributes}{place2} {{\n");
+var w: FunctionWriter = FunctionWriter(u: u, f: f, out: String.new(), plain: Vec[Option[String]].filled(f.values.len(), Option.none), truth: Vec[bool].filled(f.values.len(), false), next: 0, at: Loc.default());
+w.constants();
+var ways: Vec[Vec[(String, Span[LirValue])]] = Vec[Vec[(String, Span[LirValue])]].filled(f.blocks.len(), Vec[(String, Span[LirValue])].new());
+let label_ = fn [f] (b: usize, k2: usize) -> Option[String] {
+let targets = f.blocks[b].end.targets();
+let to: Block = targets[k2].block;
+let twice: bool = (not targets[k2].args.is_empty()) and (targets.iter().filter(fn [to] (t: & & &LirTarget) -> bool {
+return t.block == to;
+}).count() > 1);
+return twice ? Option.some(String.format(f"b{b}.{k2}")) : Option.none;
+};
+for (b2, block) in f.blocks.iter().enumerate() {
+for (k3, t2) in block.end.targets().into_iter().enumerate() {
+ways[t2.block.index()].push((label_(b2, k3) orelse String.format(f"b{b2}"), t2.args.span()));
+}
+}
+for (b3, block2) in f.blocks.iter().enumerate() {
+let _ = w.out.write(f"b{b3}:\n");
+if b3 == 0 {
+for (i, s3) in f.slots.iter().enumerate() {
+let _ = w.out.write(f"  %s{i} = alloca [{s3.size} x i8], align {s3.align.max(1)}\n");
+}
+} else {
+for (k4, p2) in block2.params.iter().enumerate() {
+let from: Vec[String] = ways[b3].iter().map(fn [&w, k4] (p02: &(String, Span[LirValue])) -> String {
+let (l, args) = p02;
+return String.format(f"[ {w.value(args[k4])}, %{l} ]");
+}).collect[Vec[String]]();
+if from.is_empty() {
+let _ = w.out.write(f"  %v{p2.n0} = freeze {ty(f.ty(*p2))} poison\n");
+} else {
+let _ = w.out.write(f"  %v{p2.n0} = phi {ty(f.ty(*p2))} {from.join(", ")}\n");
+}
+}
+}
+for x4 in &block2.insts {
+w.at = x4.at;
+(w.inst(&x4.op, x4.results.span()).get() catch e => return Result.err(e));
+}
+w.at = block2.at;
+let to2 = fn [&label_, b3, f] (k5: usize) -> String {
+let shown2: String = label_(b3, k5) orelse String.format(f"b{f.blocks[b3].end.targets()[k5].block.n0}");
+return String.format(f"label %{shown2}");
+};
+w.end(&block2.end, &to2);
+for (k6, t3) in block2.end.targets().into_iter().enumerate() {
+match label_(b3, k6) {
+Option.some(l2) => {
+let _ = w.out.write(f"{l2}:\n  br label %b{t3.block.n0}\n");
+}
+_ => {
+}
+}
+}
+}
+let text3: String = w.out;
+let _ = out.write(f"{text3}}}\n");
+return Result.ok(());
+}
+
+static TABLE_CODEGEN_LLVM_4: [Type; 1] = [Type.i128];
+
+static TABLE_CODEGEN_LLVM_5: [Type; 1] = [Type.i128];
+
+pub fn type_of(arg: str) effects [alloc, trap] -> String {
+let arg2 = arg.split(" align ").next() orelse arg;
+return match arg2 {
+a if a.starts_with('<') => String.format(f"{a.split('>').next() orelse a}>"),
+a2 if a2.starts_with("ptr addrspace") => String.format(f"{String.from(a2.split(')').next() orelse a2)}{")"}"),
+a3 => String.from(a3.split(' ').next() orelse a3),
+};
+}
+
+pub fn function_number(t: Type, n: u128) effects [alloc, trap] -> String {
+return match t {
+Type.ptr(_) if (n == 0) => String.from("null"),
+Type.ptr(_) => String.format(f"inttoptr (i64 {u64.truncate(n)} to {ty(t)})"),
+_ => String.format(f"{n}"),
+};
+}
+
+pub fn function_all(t: Type, n: u128) effects [alloc, trap] -> String {
+match t {
+Type.vector(l, count2) => {
+let shown2: String = Vec[String].filled(usize.from(count2), String.format(f"{ty(l.of())} {n}")).join(", ");
+return String.format(f"<{shown2}>");
+}
+_ => {
+return String.format(f"{n}");
+}
+}
+}
+
+pub fn function_float(t: Type, bits: u64) effects [alloc, trap] -> String {
+if t == Type.f64 {
+let shown2 = String.format(f"{bits:016x}").to_ascii_uppercase();
+return String.format(f"0x{shown2}");
+}
+let b: u32 = u32.truncate(bits);
+let (sign, exponent, fraction): (u64, u32, u64) = (u64.from(b >> 31) << 63, (b >> 23) & 0xff_u32, u64.from(b & 0x7f_ffff));
+let wide2: u64 = (exponent == 0xff) ? ((sign | (0x7ff << 52)) | (fraction << 29)) : f64.round_from(f32.from_bits(b)).to_bits();
+let shown3 = String.format(f"{wide2:016x}").to_ascii_uppercase();
+return String.format(f"0x{shown3}");
+}
+
+pub fn function_order(o: Order) effects [alloc, trap] -> static str {
+return match o {
+Order.relaxed => "monotonic",
+Order.acquire => "acquire",
+Order.release => "release",
+Order.acquire_release => "acq_rel",
+Order.sequential => "seq_cst",
+};
+}
+
+pub struct PlacesPlaces {
+    pub nodes: Vec[String],
+    pub files: Vec[usize],
+    pub unit: usize,
+    pub scope: Option[(usize, u32)],
+    pub scopes: HashMap[u32, usize],
+    pub seen: HashMap[Loc, usize],
+    pub likely: Option[(usize, usize)],
+    pub ranges: HashMap[String, usize],
+}
+
+pub fn places_quoted(s: str) effects [alloc, trap] -> String {
+return String.format(f"\"{bytes(s.as_bytes())}\"");
+}
+
+impl FunctionWriter {
+pub fn constants(&mut self) effects [alloc, trap] {
+var list2: Vec[&Inst] = Vec.new();
+for x in self.f.blocks.iter() {
+for x2 in &x.insts {
+list2.push(x2);
+}
+}
+label loop_ for x3 in list2.into_iter() {
+var text2: String;
+match &x3.op {
+Op.int(t, n) => {
+text2 = function_number(*t, *n);
+}
+Op.float(t2, n2) => {
+text2 = function_float(*t2, *n2);
+}
+Op.func(g) => {
+text2 = String.format(f"@{codegen_llvm_name(self.u.m.functions[g.index()].name.as_str())}");
+}
+Op.address(Address(base: Base.data(d), offset)) => {
+let d2: String = codegen_llvm_name(self.u.m.data[d.index()].name.as_str());
+text2 = ((*offset) == 0) ? String.format(f"@{d2}") : String.format(f"getelementptr (i8, ptr @{d2}, i64 {offset})");
+}
+Op.address(Address(base: Base.slot(s), offset: 0)) => {
+text2 = String.format(f"%s{s.n0}");
+}
+_ => {
+continue loop_;
+}
+}
+self.plain[x3.results[0].index()] = Option.some(text2);
+}
+}
+
+pub fn value(&self, v: LirValue) effects [alloc, trap] -> String {
+return self.plain[v.index()].clone() orelse String.format(f"%v{v.n0}");
+}
+
+pub fn typed(&self, v: LirValue) effects [alloc, trap] -> String {
+return String.format(f"{ty(self.f.ty(v))} {self.value(v)}");
+}
+
+pub fn fresh(&mut self) effects [alloc, trap] -> String {
+self.next += 1;
+return String.format(f"%t{self.next}");
+}
+
+pub fn put(&mut self, text2: str) effects [alloc, trap] {
+let place2: String = self.u.places.at(self.at, false);
+let _ = self.out.write(f"  {text2}{place2}\n");
+}
+
+pub fn put_call(&mut self, text2: str) effects [alloc, trap] {
+let place2: String = self.u.places.at(self.at, true);
+let _ = self.out.write(f"  {text2}{place2}\n");
+}
+
+pub fn intrinsic(&mut self, result: Option[str], what: str, over: Span[Type], gives: str, args: Span[String]) effects [alloc, trap] {
+let shown2: String = over.iter().map(fn (t: &Type) -> String {
+return String.format(f".{codegen_llvm_short(*t)}");
+}).collect[String]();
+let name2: String = String.format(f"@llvm.{what}{shown2}");
+let types: Vec[String] = args.iter().map(fn (a: &String) -> String {
+return type_of(a.as_str());
+}).collect[Vec[String]]();
+let _ = self.u.needed.insert(String.format(f"{gives} {name2}({types.join(", ")})"));
+let call2: String = String.format(f"call {gives} {name2}({args.join(", ")})");
+match result {
+Option.some(r) => {
+self.put_call(String.format(f"{r} = {call2}").as_str());
+}
+Option.none => {
+self.put_call(call2.as_str());
+}
+}
+}
+
+pub fn condition(&mut self, c: LirValue) effects [alloc, trap] -> String {
+if self.truth[c.index()] {
+return String.format(f"%v{c.n0}.b");
+}
+let (t, c2): (String, String) = (self.fresh(), self.typed(c));
+self.put(String.format(f"{t} = icmp ne {c2}, 0").as_str());
+return t;
+}
+
+pub fn address(&mut self, a: &Address) effects [alloc, trap] -> String {
+var space: String;
+match a.base {
+Base.value(v) => {
+space = ty(self.f.ty(v));
+}
+_ => {
+space = String.from("ptr");
+}
+}
+var base: String;
+match a.base {
+Base.value(v2) => {
+base = self.value(v2);
+}
+Base.slot(s) => {
+base = String.format(f"%s{s.n0}");
+}
+Base.data(d) => {
+let d2: String = codegen_llvm_name(self.u.m.data[d.index()].name.as_str());
+return (a.offset == 0) ? String.format(f"ptr @{d2}") : String.format(f"ptr getelementptr (i8, ptr @{d2}, i64 {a.offset})");
+}
+}
+if a.offset == 0 {
+return String.format(f"{space} {base}");
+}
+let t: String = self.fresh();
+self.put(String.format(f"{t} = getelementptr i8, {space} {base}, i64 {a.offset}").as_str());
+return String.format(f"{space} {t}");
+}
+
+pub fn inst(&mut self, op2: &Op, results2: Span[LirValue]) effects [alloc, trap] -> CodegenLlvmAnswer[()] {
+let f = self.f;
+let of = fn [f] (v: LirValue) -> Type {
+return f.ty(v);
+};
+let r2: String = results2.first().map(fn (r: &LirValue) -> String {
+return String.format(f"%v{r.n0}");
+}).unwrap_or_default();
+let t: Option[Type] = results2.first().map(fn [&of] (r3: &LirValue) -> Type {
+return of(*r3);
+});
+let shown2: String = t.map(ty).unwrap_or_default();
+let plain2 = &self.plain;
+if results2.first().is_some_and(fn [plain2] (r4: &LirValue) -> bool {
+return plain2[r4.index()].is_some();
+}) {
+return Result.ok(());
+}
+match op2 {
+Op.int(_, _) | Op.float(_, _) | Op.func(_) => {
+trap("internal error: entered unreachable code: {}");
+}
+Op.address(a) => {
+let base: String = self.address(&Address(base: a.base, offset: 0));
+self.put(String.format(f"{r2} = getelementptr i8, {base}, i64 {a.offset}").as_str());
+}
+Op.offset(p, n, step2) => {
+let what: String = ((*step2) == 1) ? String.from("i8") : String.format(f"[{step2} x i8]");
+let (p2, n2): (String, String) = (self.typed(*p), self.typed(*n));
+self.put(String.format(f"{r2} = getelementptr {what}, {p2}, {n2}").as_str());
+}
+Op.unary(o, a2) => {
+self.unary(r2.as_str(), *o, *a2);
+}
+Op.binary(o2, a3, b) => {
+self.binary(r2.as_str(), *o2, *a3, *b);
+}
+Op.overflowing(Overflowing.mul_signed, a4, b2) if ((of(*a4) == Type.i128) and (self.u.arch != Arch.x86_64)) => {
+self.wide_product(results2, *a4, *b2);
+}
+Op.overflowing(o3, a5, b3) => {
+let what2: static str = match o3 {
+Overflowing.add_signed => "sadd",
+Overflowing.add_unsigned => "uadd",
+Overflowing.sub_signed => "ssub",
+Overflowing.sub_unsigned => "usub",
+Overflowing.mul_signed => "smul",
+Overflowing.mul_unsigned => "umul",
+};
+let (pair, args): (String, [String; 2]) = (self.fresh(), [self.typed(*a5), self.typed(*b3)]);
+let gives: String = String.format(f"{{ {shown2}, i1 }}");
+self.intrinsic(Option.some(pair.as_str()), String.format(f"{what2}.with.overflow").as_str(), [of(*a5)].span(), gives.as_str(), args.span());
+self.put(String.format(f"{r2} = extractvalue {gives} {pair}, 0").as_str());
+self.put(String.format(f"%v{results2[1].n0}.b = extractvalue {gives} {pair}, 1").as_str());
+self.put(String.format(f"%v{results2[1].n0} = zext i1 %v{results2[1].n0}.b to i8").as_str());
+self.truth[results2[1].index()] = true;
+}
+Op.compare(p3, a6, b4) => {
+let what3: static str = match p3 {
+Compare.equal => "eq",
+Compare.not_equal => "ne",
+Compare.less_signed => "slt",
+Compare.less_equal_signed => "sle",
+Compare.greater_signed => "sgt",
+Compare.greater_equal_signed => "sge",
+Compare.less_unsigned => "ult",
+Compare.less_equal_unsigned => "ule",
+Compare.greater_unsigned => "ugt",
+Compare.greater_equal_unsigned => "uge",
+};
+let text2: String = String.format(f"icmp {what3} {self.typed(*a6)}, {self.value(*b4)}");
+self.truth(results2[0], text2.as_str(), of(*a6));
+}
+Op.float_compare(p4, a7, b5) => {
+let what4: static str = match p4 {
+FloatCompare.equal => "oeq",
+FloatCompare.not_equal => "une",
+FloatCompare.less => "olt",
+FloatCompare.less_equal => "ole",
+FloatCompare.greater => "ogt",
+FloatCompare.greater_equal => "oge",
+};
+let text3: String = String.format(f"fcmp {what4} {self.typed(*a7)}, {self.value(*b5)}");
+self.truth(results2[0], text3.as_str(), of(*a7));
+}
+Op.select(c, a8, b6) => {
+let c2: String = self.condition(*c);
+let (a9, b7): (String, String) = (self.typed(*a8), self.typed(*b6));
+let hint: String = self.u.places.list("unpredictable", String.new());
+self.put(String.format(f"{r2} = select i1 {c2}, {a9}, {b7}{hint}").as_str());
+}
+Op.convert(how, a10, to) => {
+var what5: static str;
+match how {
+Convert.reduce => {
+what5 = "trunc";
+}
+Convert.extend_signed => {
+what5 = "sext";
+}
+Convert.extend_unsigned => {
+what5 = "zext";
+}
+Convert.promote => {
+what5 = "fpext";
+}
+Convert.demote => {
+what5 = "fptrunc";
+}
+Convert.from_signed => {
+what5 = "sitofp";
+}
+Convert.from_unsigned => {
+what5 = "uitofp";
+}
+Convert.bits => {
+what5 = "bitcast";
+}
+Convert.ptr_to_int => {
+what5 = "ptrtoint";
+}
+Convert.int_to_ptr => {
+what5 = "inttoptr";
+}
+Convert.space => {
+what5 = "addrspacecast";
+}
+Convert.to_signed | Convert.to_unsigned => {
+let what6 = ((*how) == Convert.to_signed) ? "fptosi.sat" : "fptoui.sat";
+let arg: String = self.typed(*a10);
+self.intrinsic(Option.some(r2.as_str()), what6, [*to, of(*a10)].span(), shown2.as_str(), [arg].span());
+return Result.ok(());
+}
+}
+let a11: String = self.typed(*a10);
+self.put(String.format(f"{r2} = {what5} {a11} to {shown2}").as_str());
+}
+Op.load(t2, a12, how2) => {
+let (a13, data2): (String, bool) = (self.address(a12), a12.base is Base.data(_));
+var more: String = String.new();
+match how2.range {
+Option.some((lo, hi)) => {
+if t2.is_int() {
+if not ((lo == 0) and (hi == mask(*t2))) {
+more.push_str(self.u.places.list("range", String.format(f"{shown2} {function_number(*t2, lo)}, {shown2} {function_number(*t2, hi.wrapping_add(1) & mask(*t2))}")).as_str());
+}
+}
+}
+_ => {
+}
+}
+if how2.constant {
+more.push_str(self.u.places.list("invariant.load", String.new()).as_str());
+}
+let written: bool = (how2.written or how2.constant) or data2;
+if written {
+more.push_str(self.u.places.list("noundef", String.new()).as_str());
+}
+let to2: String = written ? r2.clone() : self.fresh();
+self.put(String.format(f"{to2} = load {how2.volatile ? "volatile " : ""}{shown2}, {a13}, align {how2.align.max(1)}{more}").as_str());
+if not written {
+self.put(String.format(f"{r2} = freeze {shown2} {to2}").as_str());
+}
+}
+Op.store(v2, a14, how3) => {
+let (a15, v3): (String, String) = (self.address(a14), self.typed(*v2));
+self.put(String.format(f"store {how3.volatile ? "volatile " : ""}{v3}, {a15}, align {how3.align.max(1)}").as_str());
+}
+Op.copy(to: to3, from, bytes: bytes2, align, overlap) => {
+let with = fn [&of, &self, align] (p5: LirValue) -> String {
+return String.format(f"{ty(of(p5))} align {align} {self.value(p5)}");
+};
+let args2: [String; 4] = [with(*to3), with(*from), self.typed(*bytes2), String.from("i1 false")];
+self.intrinsic(Option.none, (*overlap) ? "memmove" : "memcpy", [of(*to3), of(*from), Type.i64].span(), "void", args2.span());
+}
+Op.fill(to: to4, byte, bytes: bytes3, align: align2) => {
+let args3: [String; 4] = [String.format(f"{ty(of(*to4))} align {align2} {self.value(*to4)}"), self.typed(*byte), self.typed(*bytes3), String.from("i1 false")];
+self.intrinsic(Option.none, "memset", [of(*to4), Type.i64].span(), "void", args3.span());
+}
+Op.atomic_load(t3, a16, o4) => {
+let a17: String = self.address(a16);
+self.put(String.format(f"{r2} = load atomic {shown2}, {a17} {function_order(*o4)}, align {t3.size()}").as_str());
+}
+Op.atomic_store(v4, a18, o5) => {
+let (a19, text4): (String, String) = (self.address(a18), self.typed(*v4));
+self.put(String.format(f"store atomic {text4}, {a19} {function_order(*o5)}, align {of(*v4).size()}").as_str());
+}
+Op.atomic_update(u, a20, v5, o6) => {
+let what7: static str = match u {
+Update.swap => "xchg",
+Update.add => "add",
+Update.sub => "sub",
+Update.and_ => "and",
+Update.or_ => "or",
+Update.xor => "xor",
+Update.min_signed => "min",
+Update.min_unsigned => "umin",
+Update.max_signed => "max",
+Update.max_unsigned => "umax",
+};
+let (a21, t4): (String, Type) = (self.address(a20), of(*v5));
+if t4.is_ptr() and ((*u) != Update.swap) {
+let (n3, old, v6): (String, String, String) = (self.fresh(), self.fresh(), self.typed(*v5));
+self.put(String.format(f"{n3} = ptrtoint {v6} to i64").as_str());
+self.put(String.format(f"{old} = atomicrmw {what7} {a21}, i64 {n3} {function_order(*o6)}, align 8").as_str());
+self.put(String.format(f"{r2} = inttoptr i64 {old} to {shown2}").as_str());
+} else {
+let v7: String = self.typed(*v5);
+self.put(String.format(f"{r2} = atomicrmw {what7} {a21}, {v7} {function_order(*o6)}, align {t4.size()}").as_str());
+}
+}
+Op.atomic_exchange(a22, old2, new, yes, no) => {
+let (pair2, a23): (String, String) = (self.fresh(), self.address(a22));
+let (old3, new2): (String, String) = (self.typed(*old2), self.typed(*new));
+self.put(String.format(f"{pair2} = cmpxchg {a23}, {old3}, {new2} {function_order(*yes)} {function_order(*no)}, align {(t orelse trap("it gives what was there")).size()}").as_str());
+self.put(String.format(f"{r2} = extractvalue {{ {shown2}, i1 }} {pair2}, 0").as_str());
+}
+Op.fence(Order.relaxed, _) => {
+
+}
+Op.fence(o7, signal) => {
+self.put(String.format(f"fence {(*signal) ? "syncscope(\"singlethread\") " : ""}{function_order(*o7)}").as_str());
+}
+Op.pause => {
+match self.u.arch {
+Arch.x86_64 => {
+self.put_call("call void asm sideeffect \"pause\", \"~{memory}\"()");
+}
+Arch.aarch64 => {
+self.put_call("call void asm sideeffect \"yield\", \"~{memory}\"()");
+}
+}
+}
+Op.call(c3, args4) => {
+var value: (String, &Signature);
+match c3 {
+Callee.known(g) => {
+let g2 = &self.u.m.functions[g.index()];
+value = (String.format(f"@{codegen_llvm_name(g2.name.as_str())}"), &g2.signature);
+}
+Callee.pointer(p6, s) => {
+value = (self.value(*p6), &*(*s));
+}
+}
+let (to5, s2) = value;
+let args5: Vec[String] = args4.iter().zip(s2.params.iter()).map(fn [s2, &self] (p0: (&LirValue, &Param)) -> String {
+let (a24, p7) = p0;
+return String.format(f"{ty(p7.ty)}{s2.c ? facts(&codegen_llvm_of_c(p7), false) : String.new()} {self.value(*a24)}");
+}).collect[Vec[String]]();
+let gives2: String = codegen_llvm_results(s2);
+let extend: String = s2.results.first().filter(fn [s2] (unused0: & &Param) -> bool {
+return s2.c and (s2.results.len() == 1);
+}).map(fn (p8: &Param) -> String {
+return facts(&codegen_llvm_of_c(p8), true);
+}) orelse String.new();
+let call2: String = String.format(f"call{extend} {gives2}{variadic(s2)} {to5}({args5.join(", ")})");
+match results2 {
+list2 if list2.len() == 0 and s2.results.is_empty() => {
+self.put_call(call2.as_str());
+}
+list3 if list3.len() == 1 => {
+self.put_call(String.format(f"{r2} = {call2}").as_str());
+}
+more2 => {
+let all2: String = self.fresh();
+self.put_call(String.format(f"{all2} = {call2}").as_str());
+for (i, v8) in more2.iter().enumerate() {
+self.put(String.format(f"%v{v8.n0} = extractvalue {gives2} {all2}, {i}").as_str());
+}
+}
+}
+}
+Op.splat(a25, n4) => {
+let (one, lane): (String, String) = (self.fresh(), self.typed(*a25));
+self.put(String.format(f"{one} = insertelement {shown2} poison, {lane}, i32 0").as_str());
+self.put(String.format(f"{r2} = shufflevector {shown2} {one}, {shown2} poison, <{n4} x i32> zeroinitializer").as_str());
+}
+Op.lane(a26, i2) => {
+let a27: String = self.typed(*a26);
+self.put(String.format(f"{r2} = extractelement {a27}, i32 {i2}").as_str());
+}
+Op.with_lane(a28, i3, b8) => {
+let (a29, b9): (String, String) = (self.typed(*a28), self.typed(*b8));
+self.put(String.format(f"{r2} = insertelement {a29}, {b9}, i32 {i3}").as_str());
+}
+Op.shuffle(a30, b10, picks) => {
+let (a31, b11): (String, String) = (self.typed(*a30), self.typed(*b10));
+let picks2: Vec[String] = picks.iter().map(fn (p9: &u8) -> String {
+return String.format(f"i32 {p9}");
+}).collect[Vec[String]]();
+self.put(String.format(f"{r2} = shufflevector {a31}, {b11}, <{picks2.len()} x i32> <{picks2.join(", ")}>").as_str());
+}
+Op.asm_(a32) => {
+(self.asm_(&**a32, results2).get() catch e => return Result.err(e));
+}
+}
+return Result.ok(());
+}
+
+pub fn wide_product(&mut self, results2: Span[LirValue], a: LirValue, b: LirValue) effects [alloc, trap] {
+let (x, y): (String, String) = (self.value(a), self.value(b));
+self.put(String.format(f"%v{results2[0].n0} = mul i128 {x}, {y}").as_str());
+let size2 = fn (w: &mut Self, v: LirValue) -> String {
+let (r, v2): (String, String) = (w.fresh(), w.typed(v));
+w.intrinsic(Option.some(r.as_str()), "abs", TABLE_CODEGEN_LLVM_4.span(), "i128", [v2, String.from("i1 false")].span());
+return String.format(f"i128 {r}");
+};
+let (p, q, pair): (String, String, String) = (size2(self, a), size2(self, b), self.fresh());
+self.intrinsic(Option.some(pair.as_str()), "umul.with.overflow", TABLE_CODEGEN_LLVM_5.span(), "{ i128, i1 }", [p, q].span());
+var parts2 = [self.fresh(), self.fresh(), self.fresh(), self.fresh(), self.fresh(), self.fresh()].into_iter();
+let product = parts2.next() orelse trap("an array has as many as its type says");
+let large = parts2.next() orelse trap("an array has as many as its type says");
+let signs = parts2.next() orelse trap("an array has as many as its type says");
+let negative = parts2.next() orelse trap("an array has as many as its type says");
+let most2 = parts2.next() orelse trap("an array has as many as its type says");
+let above = parts2.next() orelse trap("an array has as many as its type says");
+self.put(String.format(f"{product} = extractvalue {{ i128, i1 }} {pair}, 0").as_str());
+self.put(String.format(f"{large} = extractvalue {{ i128, i1 }} {pair}, 1").as_str());
+self.put(String.format(f"{signs} = xor i128 {x}, {y}").as_str());
+self.put(String.format(f"{negative} = icmp slt i128 {signs}, 0").as_str());
+self.put(String.format(f"{most2} = select i1 {negative}, i128 {1_u128 << 127}, i128 {(1_u128 << 127) - 1}").as_str());
+self.put(String.format(f"{above} = icmp ugt i128 {product}, {most2}").as_str());
+self.put(String.format(f"%v{results2[1].n0}.b = or i1 {large}, {above}").as_str());
+self.put(String.format(f"%v{results2[1].n0} = zext i1 %v{results2[1].n0}.b to i8").as_str());
+self.truth[results2[1].index()] = true;
+}
+
+pub fn truth(&mut self, r: LirValue, text2: str, of: Type) effects [alloc, trap] {
+self.put(String.format(f"%v{r.n0}.b = {text2}").as_str());
+match (of, self.f.ty(r)) {
+(Type.vector(_, n), t) if t is Type.vector(_, _) => {
+self.put(String.format(f"%v{r.n0} = sext <{n} x i1> %v{r.n0}.b to {ty(t)}").as_str());
+}
+_ => {
+self.put(String.format(f"%v{r.n0} = zext i1 %v{r.n0}.b to i8").as_str());
+self.truth[r.index()] = true;
+}
+}
+}
+
+pub fn unary(&mut self, r: str, o: Unary, a: LirValue) effects [alloc, trap] {
+let (t, arg): (Type, String) = (self.f.ty(a), self.typed(a));
+let shown2: String = ty(t);
+var what: static str;
+match o {
+Unary.neg => {
+self.put(String.format(f"{r} = sub {shown2} {function_all(t, 0)}, {self.value(a)}").as_str());
+return;
+}
+Unary.not_ => {
+self.put(String.format(f"{r} = xor {arg}, {function_all(t, mask(t.lane()))}").as_str());
+return;
+}
+Unary.float_neg => {
+self.put(String.format(f"{r} = fneg {arg}").as_str());
+return;
+}
+Unary.swap_bytes if (t == Type.i8) => {
+self.put(String.format(f"{r} = add {arg}, 0").as_str());
+return;
+}
+Unary.leading_zeros | Unary.trailing_zeros => {
+let what2 = (o == Unary.leading_zeros) ? "ctlz" : "cttz";
+self.intrinsic(Option.some(r), what2, [t].span(), shown2.as_str(), [arg, String.from("i1 false")].span());
+return;
+}
+Unary.count_ones => {
+what = "ctpop";
+}
+Unary.swap_bytes => {
+what = "bswap";
+}
+Unary.reverse_bits => {
+what = "bitreverse";
+}
+Unary.float_abs => {
+what = "fabs";
+}
+Unary.sqrt => {
+what = "sqrt";
+}
+Unary.floor => {
+what = "floor";
+}
+Unary.ceil => {
+what = "ceil";
+}
+Unary.truncate => {
+what = "trunc";
+}
+Unary.nearest => {
+what = "roundeven";
+}
+}
+self.intrinsic(Option.some(r), what, [t].span(), shown2.as_str(), [arg].span());
+}
+
+pub fn binary(&mut self, r: str, o: Binary, a: LirValue, b: LirValue) effects [alloc, trap] {
+let (t, x, y): (Type, String, String) = (self.f.ty(a), self.typed(a), self.value(b));
+var what: static str;
+match o {
+Binary.add => {
+what = "add";
+}
+Binary.sub => {
+what = "sub";
+}
+Binary.mul => {
+what = "mul";
+}
+Binary.div_signed => {
+what = "sdiv";
+}
+Binary.div_unsigned => {
+what = "udiv";
+}
+Binary.rem_signed => {
+what = "srem";
+}
+Binary.rem_unsigned => {
+what = "urem";
+}
+Binary.and_ => {
+what = "and";
+}
+Binary.or_ => {
+what = "or";
+}
+Binary.xor => {
+what = "xor";
+}
+Binary.float_add => {
+what = "fadd";
+}
+Binary.float_sub => {
+what = "fsub";
+}
+Binary.float_mul => {
+what = "fmul";
+}
+Binary.float_div => {
+what = "fdiv";
+}
+Binary.float_rem => {
+what = "frem";
+}
+Binary.shl | Binary.shr_signed | Binary.shr_unsigned => {
+let what2: static str = match o {
+Binary.shl => "shl",
+Binary.shr_signed => "ashr",
+_ => "lshr",
+};
+let (n, by): (String, String) = (self.fresh(), self.typed(b));
+self.put(String.format(f"{n} = and {by}, {function_all(t, u128.from(t.lane().bits()) - 1)}").as_str());
+self.put(String.format(f"{r} = {what2} {x}, {n}").as_str());
+return;
+}
+Binary.min_signed | Binary.min_unsigned | Binary.max_signed | Binary.max_unsigned | Binary.copy_sign => {
+let what3: static str = match o {
+Binary.min_signed => "smin",
+Binary.min_unsigned => "umin",
+Binary.max_signed => "smax",
+Binary.max_unsigned => "umax",
+_ => "copysign",
+};
+let y2: String = self.typed(b);
+self.intrinsic(Option.some(r), what3, [t].span(), ty(t).as_str(), [x, y2].span());
+return;
+}
+}
+self.put(String.format(f"{r} = {what} {x}, {y}").as_str());
+}
+
+pub fn asm_(&mut self, a: &Asm, results2: Span[LirValue]) effects [alloc, trap] -> CodegenLlvmAnswer[()] {
+let f = self.f;
+let types: Vec[Option[Type]] = a.operands.iter().map(fn [f] (o: &AsmOperand) -> Option[Type] {
+return support.or_other(o.output, o.input.map(fn [f] (v: LirValue) -> Type {
+return f.ty(v);
+}));
+}).collect[Vec[Option[Type]]]();
+let m = self.u.m;
+var got: Result[Plan, String];
+match plan(self.u.arch, a, types.span(), &fn [m] (s: &Symbol) -> String {
+return String.from(m.name_of(s));
+}) {
+Result.ok(x) => {
+got = Result.ok(x);
+}
+Result.err(e) => {
+got = Result.err(String.format(f"this assembly cannot be used: {e.what}"));
+}
+}
+let plan2: Plan = (got.get() catch e2 => return Result.err(e2));
+self.u.named.extend(a.symbols().map(fn [m] (s2: &Symbol) -> String {
+return String.from(m.name_of(s2));
+}));
+let register = fn [&plan2, &types] (i: usize) -> String {
+return (plan2.constraint(i, types[i]) orelse trap("a value has a register"));
+};
+let (gives_, inputs_, args_): (Vec[(String, String)], Vec[String], Vec[String]) = (Vec[(String, String)].new(), Vec[String].new(), Vec[String].new());
+var gives: Vec[(String, String)] = gives_;
+var inputs: Vec[String] = inputs_;
+var args: Vec[String] = args_;
+for (i2, o2) in a.operands.iter().enumerate() {
+match o2.output {
+Option.some(t) => {
+gives.push((String.format(f"={(o2.late or o2.input.is_some()) ? "" : "&"}{register(i2)}"), ty(t)));
+}
+_ => {
+}
+}
+}
+var tied: usize = 0;
+for (i3, o3) in a.operands.iter().enumerate() {
+match o3.input {
+Option.some(v2) => {
+inputs.push(o3.output.is_some() ? String.format(f"{tied}") : register(i3));
+args.push(self.typed(v2));
+}
+_ => {
+}
+}
+tied += (o3.output.is_some() ? 1 : 0);
+}
+var constraints: Vec[String] = gives.iter().map(fn (g: &(String, String)) -> String {
+return g.0.clone();
+}).chain(inputs.into_iter()).collect[Vec[String]]();
+constraints.extend((0_usize..a.operands.len()).filter(fn [a] (i4: &usize) -> bool {
+return a.operands[*i4].input.is_none() and a.operands[*i4].output.is_none();
+}).filter_map(fn [&plan2] (i5: usize) -> Option[String] {
+return Option.some(String.format(f"~{(plan2.constraint(i5, Option.none) orelse return Option.none)}"));
+}));
+let o4 = &a.options;
+if not o4.no_memory {
+constraints.push(String.from("~{memory}"));
+}
+if not o4.keeps_flags {
+let value: Vec[String] = match self.u.arch {
+Arch.x86_64 => support.listed(["~{dirflag}", "~{fpsr}", "~{flags}"].iter().copied().map(fn (x2: str) -> String {
+return String.from(x2);
+})).to_vec(),
+Arch.aarch64 => Vec[String].from([String.from("~{cc}")]),
+};
+constraints.extend(value);
+}
+var result: String;
+match gives.span() {
+list2 if list2.len() == 0 => {
+result = String.from("void");
+}
+list3 if list3.len() == 1 => {
+let one = &list3[0];
+result = one.1.clone();
+}
+more => {
+let shown2: String = more.iter().map(fn (g2: &(String, String)) -> String {
+return g2.1.clone();
+}).collect[Vec[String]]().join(", ");
+result = String.format(f"{{ {shown2} }}");
+}
+}
+let text2: String = bytes(plan2.text.replace('$', "$$").as_bytes());
+let how: String = String.format(f"{o4.pure ? "" : "sideeffect "}{(self.u.arch == Arch.x86_64) ? "inteldialect " : ""}");
+let call2: String = String.format(f"call {result} asm {how}\"{text2}\", \"{constraints.join(",")}\"({args.join(", ")})");
+match results2 {
+list4 if list4.len() == 0 => {
+self.put_call(call2.as_str());
+}
+list5 if list5.len() == 1 => {
+let r = &list5[0];
+self.put_call(String.format(f"%v{r.n0} = {call2}").as_str());
+}
+more2 => {
+let all2: String = self.fresh();
+self.put_call(String.format(f"{all2} = {call2}").as_str());
+for (i6, v3) in more2.iter().enumerate() {
+self.put(String.format(f"%v{v3.n0} = extractvalue {result} {all2}, {i6}").as_str());
+}
+}
+}
+return Result.ok(());
+}
+
+pub fn end(&mut self, end2: &End, to: &fn(usize) effects [alloc, trap] -> String) effects [alloc, trap] {
+match end2 {
+End.jump(_) => {
+self.put(String.format(f"br {to(0)}").as_str());
+}
+End.branch(c, _, _, likely) => {
+let c2: String = self.condition(*c);
+let weights: String = self.u.places.weights(*likely);
+self.put(String.format(f"br i1 {c2}, {to(0)}, {to(1)}{weights}").as_str());
+}
+End.switch(v, cases2, _) => {
+let t: Type = self.f.ty(*v);
+let list2: Vec[String] = cases2.iter().enumerate().map(fn [t, to] (p0: (usize, &(u128, LirTarget))) -> String {
+let (k2, c3) = p0;
+return String.format(f"{ty(t)} {function_number(t, c3.0)}, {to(k2)}");
+}).collect[Vec[String]]();
+let v2: String = self.typed(*v);
+self.put(String.format(f"switch {v2}, {to(cases2.len())} [ {list2.join(" ")} ]").as_str());
+}
+End.return_(v3) => {
+match v3.span() {
+list3 if list3.len() == 0 => {
+self.put("ret void");
+}
+list4 if list4.len() == 1 => {
+let v4 = &list4[0];
+let v5: String = self.typed(*v4);
+self.put(String.format(f"ret {v5}").as_str());
+}
+more => {
+let gives: String = codegen_llvm_results(&self.f.signature);
+var all2: String = String.from("poison");
+for (i, v6) in more.iter().enumerate() {
+let (n, v7): (String, String) = (self.fresh(), self.typed(*v6));
+self.put(String.format(f"{n} = insertvalue {gives} {all2}, {v7}, {i}").as_str());
+all2 = n;
+}
+self.put(String.format(f"ret {gives} {all2}").as_str());
+}
+}
+}
+End.trap_ => {
+self.intrinsic(Option.none, "trap", [].span(), "void", [].span());
+self.put("unreachable");
+}
+End.unreachable => {
+self.put("unreachable");
+}
+}
+}
+
+}
+
+impl PlacesPlaces {
+pub fn new(m: &Module, name2: str) effects [alloc, trap] -> PlacesPlaces {
+var p: PlacesPlaces = PlacesPlaces(nodes: Vec[String].new(), files: Vec[usize].new(), unit: 0, scope: Option.none, scopes: HashMap[u32, usize].new(), seen: HashMap[Loc, usize].new(), likely: Option.none, ranges: HashMap[String, usize].new());
+let file = fn (p2: &mut PlacesPlaces, path: str) -> usize {
+return p2.node(String.format(f"!DIFile(filename: {places_quoted(path)}, directory: \".\")"));
+};
+p.files = m.files.iter().map(fn [&file, &mut p] (f: &String) -> usize {
+return file(&mut *p, f.as_str());
+}).collect[Vec[usize]]();
+if not p.files.is_empty() {
+let own: usize = file(&mut p, name2);
+p.unit = p.node(String.format(f"distinct !DICompileUnit(language: DW_LANG_C99, file: !{own}, producer: \"opc {"0.1.0"}\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)"));
+}
+return p;
+}
+
+pub fn node(&mut self, text2: String) effects [alloc, trap] -> usize {
+self.nodes.push(text2);
+return self.nodes.len() - 1;
+}
+
+pub fn enter(&mut self, f: &Function) effects [alloc, trap] -> String {
+self.scopes.clear();
+self.seen.clear();
+self.scope = Option.none;
+var file: u32;
+var line: u32;
+match f.place {
+Option.some((file2, line2)) => {
+file = file2;
+line = line2;
+}
+_ => {
+return String.new();
+}
+}
+let shown2 = f.shown.is_empty() ? (&f.name) : (&f.shown);
+let kind2: usize = self.node(String.from("!DISubroutineType(types: !{null})"));
+let n: usize = self.node(String.format(f"distinct !DISubprogram(name: {places_quoted(shown2.as_str())}, linkageName: {places_quoted(f.name.as_str())}, scope: !{self.files[usize.from(file)]}, file: !{self.files[usize.from(file)]}, line: {line}, type: !{kind2}, scopeLine: {line}, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !{self.unit})"));
+self.scope = Option.some((n, file));
+return String.format(f" !dbg !{n}");
+}
+
+pub fn at(&mut self, at2: Loc, call2: bool) effects [alloc, trap] -> String {
+var function2: usize;
+var file: u32;
+match self.scope {
+Option.some((function3, file2)) => {
+function2 = function3;
+file = file2;
+}
+_ => {
+return String.new();
+}
+}
+let at3: Loc = (at2.line == 0) ? Loc.default() : at2;
+if (at3.line == 0) and (not call2) {
+return String.new();
+}
+match self.seen.get(&at3) {
+Option.some(n) => {
+return String.format(f", !dbg !{n}");
+}
+_ => {
+}
+}
+var scope: usize;
+if (at3.line == 0) or (at3.file == file) {
+scope = function2;
+} else {
+match self.scopes.get(&at3.file) {
+Option.some(s) => {
+scope = *s;
+}
+_ => {
+let s2: usize = self.node(String.format(f"!DILexicalBlockFile(scope: !{function2}, file: !{self.files[usize.from(at3.file)]}, discriminator: 0)"));
+let _ = self.scopes.insert(at3.file, s2);
+scope = s2;
+}
+}
+}
+let n2: usize = self.node(String.format(f"!DILocation(line: {at3.line}, column: {at3.column.min(65535)}, scope: !{scope})"));
+let _ = self.seen.insert(at3, n2);
+return String.format(f", !dbg !{n2}");
+}
+
+pub fn weights(&mut self, likely: Option[bool]) effects [alloc, trap] -> String {
+let l: bool = likely orelse {
+return String.new();
+};
+var value: (usize, usize);
+match self.likely {
+Option.some(x) => {
+value = x;
+}
+Option.none => {
+let x2: (usize, usize) = (self.node(String.from("!{!\"branch_weights\", i32 2000, i32 1}")), self.node(String.from("!{!\"branch_weights\", i32 1, i32 2000}")));
+self.likely = Option.some(x2);
+value = x2;
+}
+}
+let (yes, no) = value;
+return String.format(f", !prof !{l ? yes : no}");
+}
+
+pub fn list(&mut self, kind2: str, items: String) effects [alloc, trap] -> String {
+var n: usize;
+match self.ranges.get(&items) {
+Option.some(n2) => {
+n = *n2;
+}
+Option.none => {
+let n3: usize = self.node(String.format(f"!{{{items}}}"));
+let _ = self.ranges.insert(items, n3);
+n = n3;
+}
+}
+return String.format(f", !{kind2} !{n}");
+}
+
+pub fn finish(self) effects [alloc, trap] -> String {
+var out: String = String.new();
+let n: usize = self.nodes.len();
+if not self.files.is_empty() {
+out.push_str(String.format(f"!llvm.dbg.cu = !{{!{self.unit}}}\n").as_str());
+}
+out.push_str(String.format(f"!llvm.module.flags = !{{!{n}, !{n + 1}}}\n").as_str());
+for (i, x) in self.nodes.iter().enumerate() {
+out.push_str(String.format(f"!{i} = {x}\n").as_str());
+}
+out.push_str(String.format(f"!{n} = !{{i32 2, !\"Debug Info Version\", i32 3}}\n!{n + 1} = !{{i32 7, !\"Dwarf Version\", i32 4}}\n").as_str());
+return out;
+}
+
+}
+

@@ -1,0 +1,9 @@
+@test
+fn hidden_test() effects [alloc, trap] {
+    var p: Person = Person(name: alloc.string.String.from("Anna"), nick: Option.none);
+    assert(called(&p) == "Anna");
+    let old: alloc.string.String = rename(&mut p, alloc.string.String.from("Eva"));
+    assert(old.as_str() == "Anna" and p.name.as_str() == "Eva" and called(&p) == "Eva");
+    p.nick = Option.some(alloc.string.String.from("Ev"));
+    assert(called(&p) == "Ev" and called(&p) == "Ev");
+}

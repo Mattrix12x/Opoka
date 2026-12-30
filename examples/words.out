@@ -1,0 +1,12 @@
+  3 the
+  3 cat
+  3 a
+  2 and
+  1 dog
+  1 bird
+  1 saw
+  1 day
+--
+--- standard error
+error: there are no words
+--- status 1

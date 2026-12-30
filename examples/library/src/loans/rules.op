@@ -1,0 +1,26 @@
+//! The rules of the house.
+
+/// How many books a reader may have.
+pub const LIMIT: usize = 2;
+
+const DAYS: u32 = 14;
+
+const CENTS: u32 = 5;
+
+const MOST: u32 = 100;
+
+/// How many days after its time a book is.
+internal fn days_late(lent: u32, today: u32) -> u32 {
+    return today.saturating_sub(lent).saturating_sub(DAYS);
+}
+
+/// The fine for one book.
+internal fn fine(days: u32) -> u32 {
+    let sum: u32 = days * CENTS;
+    return sum > MOST ? MOST : sum;
+}
+
+@test
+fn fines_have_a_limit() {
+    assert(fine(3) == 15 and fine(1000) == 100 and days_late(0, 14) == 0 and days_late(1, 20) == 5);
+}

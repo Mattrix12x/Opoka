@@ -1,0 +1,833 @@
+//! Values in formats such as JSON. A value describes itself to an `Encoder`, and a `Decoder` describes what it reads to the
+//! type. So a type is written once for all formats, mostly by `@derive(Encode, Decode)`, and a format once for all types.
+//!
+//! A struct is a map from the names of its fields to their values. A variant of an enum is its name; if it holds something,
+//! it is a map with the name as its only key.
+
+use alloc.arc.Arc;
+use alloc.btree.BTreeMap;
+use alloc.btree.BTreeSet;
+use alloc.deque.VecDeque;
+use alloc.map.HashMap;
+use alloc.map.HashSet;
+use alloc.rc.Rc;
+use core.fmt.Formatter;
+
+/// Where values go. In a map, keys and values take turns; a key is a text or a number.
+pub trait Encoder {
+    /// No value, as `Option.none` is.
+    fn null(&mut self) effects [alloc, trap];
+    fn bool(&mut self, value: bool) effects [alloc, trap];
+    fn integer(&mut self, value: i128) effects [alloc, trap];
+    fn float(&mut self, value: f64) effects [alloc, trap];
+
+    /// A number that needs fewer digits than an `f64`.
+    fn float32(&mut self, value: f32) effects [alloc, trap] {
+        self.float(f64.from(value));
+    }
+
+    fn text(&mut self, value: str) effects [alloc, trap];
+
+    /// Bytes, for which a format may have something shorter than a list of numbers.
+    fn bytes(&mut self, value: Span[u8]) effects [alloc, trap] {
+        self.begin_list(value.len());
+        for b in value {
+            self.integer(i128.from(*b));
+        }
+        self.end_list();
+    }
+
+    /// After this come `count` values, and then `end_list`.
+    fn begin_list(&mut self, count: usize) effects [alloc, trap];
+    fn end_list(&mut self) effects [alloc, trap];
+
+    /// After this come `count` pairs of a key and a value, and then `end_map`.
+    fn begin_map(&mut self, count: usize) effects [alloc, trap];
+    fn end_map(&mut self) effects [alloc, trap];
+}
+
+/// What can be written in every format.
+pub trait Encode {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap];
+}
+
+/// What comes next in an input.
+@derive(Copy, Clone, PartialEq, Eq)
+pub enum Kind {
+    null,
+    bool,
+    number,
+    text,
+    bytes,
+    list,
+    map,
+}
+
+impl Format for Kind {
+    fn format(&self, out: &mut Formatter) {
+        let name: str = match self {
+            Kind.null => "nothing",
+            Kind.bool => "a truth value",
+            Kind.number => "a number",
+            Kind.text => "a text",
+            Kind.bytes => "bytes",
+            Kind.list => "a list",
+            Kind.map => "a map",
+        };
+        out.write_str(name);
+    }
+}
+
+/// Why an input is not what a type needs, and where that is.
+@derive(Clone, PartialEq, Eq)
+pub struct DecodeError {
+    pub message: String,
+    /// The way there, such as `users[3].name`. Empty for the whole input.
+    pub path: String,
+    /// The place in the input, from 1. Both are 0 in a format that has no lines.
+    pub line: usize,
+    pub column: usize,
+}
+
+impl DecodeError {
+    pub fn new(message: String) effects [] -> DecodeError {
+        return DecodeError(message: message, path: String.new(), line: 0, column: 0);
+    }
+
+    /// The same error for whoever has asked for a field.
+    pub fn in_field(self, name: str) effects [alloc, trap] -> DecodeError {
+        var e: DecodeError = self;
+        let dot: str = e.path.is_empty() or e.path.starts_with('[') ? "" : ".";
+        e.path = String.format(f"{name}{dot}{e.path}");
+        return e;
+    }
+
+    /// The same error for whoever has asked for an element of a list.
+    pub fn at_place(self, i: usize) effects [alloc, trap] -> DecodeError {
+        var e: DecodeError = self;
+        let dot: str = e.path.is_empty() or e.path.starts_with('[') ? "" : ".";
+        e.path = String.format(f"[{i}]{dot}{e.path}");
+        return e;
+    }
+}
+
+impl Format for DecodeError {
+    fn format(&self, out: &mut Formatter) {
+        if self.line > 0 {
+            out.write(f"line {self.line}, column {self.column}: ");
+        }
+        if not self.path.is_empty() {
+            out.write(f"{self.path}: ");
+        }
+        out.write_str(self.message.as_str());
+    }
+}
+
+/// A number as an input has it.
+@derive(Copy, Clone, PartialEq)
+pub enum Number {
+    integer(i128),
+    float(f64),
+}
+
+/// Where values come from. Each function takes the next value, and fails if it is something else.
+pub trait Decoder {
+    /// What the next value is. It stays there.
+    fn peek(&mut self) fails DecodeError effects [alloc, trap] -> Kind;
+    fn null(&mut self) fails DecodeError effects [alloc, trap];
+    fn bool(&mut self) fails DecodeError effects [alloc, trap] -> bool;
+    fn number(&mut self) fails DecodeError effects [alloc, trap] -> Number;
+
+    fn integer(&mut self) fails DecodeError effects [alloc, trap] -> i128 {
+        match try self.number() {
+            Number.integer(n) => {
+                return n;
+            }
+            Number.float(_) => {
+                fail self.error("a whole number is needed here");
+            }
+        }
+    }
+
+    fn float(&mut self) fails DecodeError effects [alloc, trap] -> f64 {
+        match try self.number() {
+            Number.integer(n) => {
+                return f64.round_from(n);
+            }
+            Number.float(x) => {
+                return x;
+            }
+        }
+    }
+
+    fn text(&mut self) fails DecodeError effects [alloc, trap] -> String;
+
+    fn bytes(&mut self) fails DecodeError effects [alloc, trap] -> Vec[u8] {
+        var out: Vec[u8] = Vec.new();
+        try self.begin_list();
+        while try self.more() {
+            out.push(
+                u8.try_from(try self.integer()) orelse fail self.error(
+                    "a byte is a number from 0 to 255",
+                ),
+            );
+        }
+        return out;
+    }
+
+    /// Goes into a list. After it, `more` says before each element whether there is one, and leaves the list after the
+    /// last one.
+    fn begin_list(&mut self) fails DecodeError effects [alloc, trap];
+
+    /// The same for a map, whose keys and values are taken in turns.
+    fn begin_map(&mut self) fails DecodeError effects [alloc, trap];
+    fn more(&mut self) fails DecodeError effects [alloc, trap] -> bool;
+
+    /// Takes the next value, whatever it is, and forgets it.
+    fn skip(&mut self) fails DecodeError effects [alloc, trap] {
+        match try self.peek() {
+            Kind.null => try self.null(),
+            Kind.bool => {
+                let _ = try self.bool();
+            }
+            Kind.number => {
+                let _ = try self.number();
+            }
+            Kind.text => {
+                let _ = try self.text();
+            }
+            Kind.bytes => {
+                let _ = try self.bytes();
+            }
+            Kind.list => {
+                try self.begin_list();
+                while try self.more() {
+                    try self.skip();
+                }
+            }
+            Kind.map => {
+                try self.begin_map();
+                while try self.more() {
+                    let _ = try self.text();
+                    try self.skip();
+                }
+            }
+        }
+    }
+
+    /// An error at the place that has been reached.
+    fn error(&self, message: str) effects [alloc, trap] -> DecodeError;
+}
+
+/// What can be read from every format.
+pub trait Decode {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> static Self;
+
+    /// The value of a field that the input does not have, if there is one.
+    fn absent() effects [] -> static Option[Self] {
+        return Option.none;
+    }
+}
+
+/// The value of a field. Derived implementations use this and what follows.
+pub fn field[T: Decode, ref D: Decoder](
+    from: &mut D,
+    name: static str,
+) fails DecodeError effects [alloc, trap] -> T {
+    return T.decode(from) catch e {
+        fail e.in_field(name);
+    };
+}
+
+/// The value that has been found for a field, or the one for a field that is not there.
+pub fn found[T: Decode, ref D: Decoder](
+    value: Option[T],
+    from: &D,
+    name: static str,
+) fails DecodeError effects [alloc, trap] -> T {
+    if value.is_none() {
+        let other: Option[T] = T.absent();
+        return other orelse fail from.error(
+            String.format(f"the field `{name}` is missing").as_str(),
+        );
+    }
+    return value orelse trap("there is one");
+}
+
+/// The next element of a list whose length the type says.
+pub fn element[T: Decode, ref D: Decoder](
+    from: &mut D,
+    i: usize,
+) fails DecodeError effects [alloc, trap] -> T {
+    if not try from.more() {
+        fail from.error(
+            String.format(f"the list ends after {i} elements, and there have to be more").as_str(),
+        );
+    }
+    return T.decode(from) catch e {
+        fail e.at_place(i);
+    };
+}
+
+/// Leaves a list or a map that has to end here.
+pub fn end[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] {
+    if try from.more() {
+        fail from.error("there is more than belongs here");
+    }
+}
+
+/// The name of a variant, and whether something for it follows.
+pub fn variant[ref D: Decoder](
+    from: &mut D,
+) fails DecodeError effects [alloc, trap] -> (String, bool) {
+    if try from.peek() == Kind.text {
+        return (try from.text(), false);
+    }
+    try from.begin_map();
+    if not try from.more() {
+        fail from.error("a map with the name of a variant as its key is needed here");
+    }
+    return (try from.text(), true);
+}
+
+/// The error for a variant that there is not, or not with or without a value.
+pub fn no_variant[ref D: Decoder](
+    from: &D,
+    name: str,
+    known: static str,
+) effects [alloc, trap] -> DecodeError {
+    return from.error(String.format(f"`{name}` does not fit; these do: {known}").as_str());
+}
+
+/// A list of what a view has.
+fn list[ref T: Encode, ref E: Encoder](values: Span[T], to: &mut E) effects [alloc, trap] {
+    to.begin_list(values.len());
+    for x in values {
+        x.encode(to);
+    }
+    to.end_list();
+}
+
+impl Encode for bool {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.bool(*self);
+    }
+}
+
+impl Decode for bool {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> bool {
+        return try from.bool();
+    }
+}
+
+impl Encode for f64 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.float(*self);
+    }
+}
+
+impl Decode for f64 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> f64 {
+        return try from.float();
+    }
+}
+
+impl Encode for f32 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.float32(*self);
+    }
+}
+
+impl Decode for f32 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> f32 {
+        return f32.round_from(try from.float());
+    }
+}
+
+impl Encode for char {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        var text: String = String.new();
+        text.push(*self);
+        to.text(text.as_str());
+    }
+}
+
+impl Decode for char {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> char {
+        let text: String = try from.text();
+        return text.parse() catch _ => fail from.error("a text of one character is needed here");
+    }
+}
+
+impl Encode for str {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.text(*self);
+    }
+}
+
+impl Encode for String {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.text(self.as_str());
+    }
+}
+
+impl Decode for String {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> String {
+        return try from.text();
+    }
+}
+
+impl Encode for () {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.null();
+    }
+}
+
+impl Decode for () {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] {
+        try from.null();
+    }
+}
+
+impl[ref T: Encode] Encode for &T {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        (**self).encode(to);
+    }
+}
+
+impl[ref T: Encode] Encode for Option[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        match self {
+            Option.some(x) => x.encode(to),
+            Option.none => to.null(),
+        }
+    }
+}
+
+impl[T: Decode] Decode for Option[T] {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> Option[T] {
+        if try from.peek() == Kind.null {
+            try from.null();
+            return Option.none;
+        }
+        return Option.some(try T.decode(from));
+    }
+
+    fn absent() effects [] -> Option[Option[T]] {
+        return Option.some(Option.none);
+    }
+}
+
+impl[ref T: Encode] Encode for Span[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        list(*self, to);
+    }
+}
+
+impl[ref T: Encode, const N: usize] Encode for [T; N] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        list(self.span(), to);
+    }
+}
+
+impl[T: Decode, const N: usize] Decode for [T; N] {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> [T; N] {
+        let all: Vec[T] = try Vec[T].decode(from);
+        return all.into_array() orelse fail from.error(
+            String.format(f"a list of {N} elements is needed here").as_str(),
+        );
+    }
+}
+
+impl[ref T: Encode] Encode for Vec[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        list(self.span(), to);
+    }
+}
+
+impl[T: Decode] Decode for Vec[T] {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> Vec[T] {
+        var out: Vec[T] = Vec.new();
+        try from.begin_list();
+        while try from.more() {
+            let x: T = T.decode(from) catch e {
+                fail e.at_place(out.len());
+            };
+            out.push(x);
+        }
+        return out;
+    }
+}
+
+impl[ref T: Encode] Encode for VecDeque[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_list(self.len());
+        for x in self {
+            x.encode(to);
+        }
+        to.end_list();
+    }
+}
+
+impl[T: Decode] Decode for VecDeque[T] {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> VecDeque[T] {
+        return VecDeque.from(try Vec[T].decode(from));
+    }
+}
+
+impl[ref K: Encode, ref V: Encode] Encode for HashMap[K, V] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_map(self.len());
+        for (k, v) in self {
+            k.encode(to);
+            v.encode(to);
+        }
+        to.end_map();
+    }
+}
+
+impl[K: Decode + Hash + Eq, V: Decode] Decode for HashMap[K, V] {
+    fn decode[ref D: Decoder](
+        from: &mut D,
+    ) fails DecodeError effects [alloc, trap] -> HashMap[K, V] {
+        var out: HashMap[K, V] = HashMap.new();
+        try from.begin_map();
+        while try from.more() {
+            let k: K = try K.decode(from);
+            let v: V = V.decode(from) catch e {
+                fail e.at_place(out.len());
+            };
+            out.insert(k, v);
+        }
+        return out;
+    }
+}
+
+impl[ref K: Encode, ref V: Encode] Encode for BTreeMap[K, V] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_map(self.len());
+        for (k, v) in self {
+            k.encode(to);
+            v.encode(to);
+        }
+        to.end_map();
+    }
+}
+
+impl[K: Decode + Ord, V: Decode] Decode for BTreeMap[K, V] {
+    fn decode[ref D: Decoder](
+        from: &mut D,
+    ) fails DecodeError effects [alloc, trap] -> BTreeMap[K, V] {
+        var out: BTreeMap[K, V] = BTreeMap.new();
+        try from.begin_map();
+        while try from.more() {
+            let k: K = try K.decode(from);
+            let v: V = V.decode(from) catch e {
+                fail e.at_place(out.len());
+            };
+            out.insert(k, v);
+        }
+        return out;
+    }
+}
+
+impl[ref T: Encode] Encode for HashSet[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_list(self.len());
+        for x in self {
+            x.encode(to);
+        }
+        to.end_list();
+    }
+}
+
+impl[T: Decode + Hash + Eq] Decode for HashSet[T] {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> HashSet[T] {
+        return HashSet.from(try Vec[T].decode(from));
+    }
+}
+
+impl[ref T: Encode] Encode for BTreeSet[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_list(self.len());
+        for x in self {
+            x.encode(to);
+        }
+        to.end_list();
+    }
+}
+
+impl[T: Decode + Ord] Decode for BTreeSet[T] {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> BTreeSet[T] {
+        return BTreeSet.from(try Vec[T].decode(from));
+    }
+}
+
+impl[ref T: Encode] Encode for Box[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        (**self).encode(to);
+    }
+}
+
+impl[T: Decode] Decode for Box[T] {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> Box[T] {
+        return Box.new(try T.decode(from));
+    }
+}
+
+impl[ref T: Encode] Encode for Rc[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        (**self).encode(to);
+    }
+}
+
+impl[ref T: Encode] Encode for Arc[T] {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        (**self).encode(to);
+    }
+}
+
+impl Encode for u8 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for u8 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> u8 {
+        let x: i128 = try from.integer();
+        return u8.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `u8`").as_str(),
+        );
+    }
+}
+
+impl Encode for u16 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for u16 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> u16 {
+        let x: i128 = try from.integer();
+        return u16.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `u16`").as_str(),
+        );
+    }
+}
+
+impl Encode for u32 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for u32 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> u32 {
+        let x: i128 = try from.integer();
+        return u32.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `u32`").as_str(),
+        );
+    }
+}
+
+impl Encode for u64 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for u64 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> u64 {
+        let x: i128 = try from.integer();
+        return u64.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `u64`").as_str(),
+        );
+    }
+}
+
+impl Encode for usize {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for usize {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> usize {
+        let x: i128 = try from.integer();
+        return usize.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `usize`").as_str(),
+        );
+    }
+}
+
+impl Encode for i8 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for i8 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> i8 {
+        let x: i128 = try from.integer();
+        return i8.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `i8`").as_str(),
+        );
+    }
+}
+
+impl Encode for i16 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for i16 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> i16 {
+        let x: i128 = try from.integer();
+        return i16.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `i16`").as_str(),
+        );
+    }
+}
+
+impl Encode for i32 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for i32 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> i32 {
+        let x: i128 = try from.integer();
+        return i32.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `i32`").as_str(),
+        );
+    }
+}
+
+impl Encode for i64 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for i64 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> i64 {
+        let x: i128 = try from.integer();
+        return i64.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `i64`").as_str(),
+        );
+    }
+}
+
+impl Encode for isize {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(i128.from(*self));
+    }
+}
+
+impl Decode for isize {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> isize {
+        let x: i128 = try from.integer();
+        return isize.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `isize`").as_str(),
+        );
+    }
+}
+
+impl Encode for i128 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.integer(*self);
+    }
+}
+
+impl Decode for i128 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> i128 {
+        return try from.integer();
+    }
+}
+
+impl Encode for u128 {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        match i128.try_from(*self) {
+            Option.some(x) => to.integer(x),
+            Option.none => to.text(String.format(f"{*self}").as_str()),
+        }
+    }
+}
+
+impl Decode for u128 {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> u128 {
+        let x: i128 = try from.integer();
+        return u128.try_from(x) orelse fail from.error(
+            String.format(f"{x} does not fit into `u128`").as_str(),
+        );
+    }
+}
+
+impl[ref T: Encode, ref U: Encode] Encode for (T, U) {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_list(2);
+        self.0.encode(to);
+        self.1.encode(to);
+        to.end_list();
+    }
+}
+
+impl[T: Decode, U: Decode] Decode for (T, U) {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> (T, U) {
+        try from.begin_list();
+        let t: T = try element(from, 0);
+        let u: U = try element(from, 1);
+        try end(from);
+        return (t, u);
+    }
+}
+
+impl[ref T: Encode, ref U: Encode, ref V: Encode] Encode for (T, U, V) {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_list(3);
+        self.0.encode(to);
+        self.1.encode(to);
+        self.2.encode(to);
+        to.end_list();
+    }
+}
+
+impl[T: Decode, U: Decode, V: Decode] Decode for (T, U, V) {
+    fn decode[ref D: Decoder](from: &mut D) fails DecodeError effects [alloc, trap] -> (T, U, V) {
+        try from.begin_list();
+        let t: T = try element(from, 0);
+        let u: U = try element(from, 1);
+        let v: V = try element(from, 2);
+        try end(from);
+        return (t, u, v);
+    }
+}
+
+impl[ref T: Encode, ref U: Encode, ref V: Encode, ref W: Encode] Encode for (T, U, V, W) {
+    fn encode[ref E: Encoder](&self, to: &mut E) effects [alloc, trap] {
+        to.begin_list(4);
+        self.0.encode(to);
+        self.1.encode(to);
+        self.2.encode(to);
+        self.3.encode(to);
+        to.end_list();
+    }
+}
+
+impl[T: Decode, U: Decode, V: Decode, W: Decode] Decode for (T, U, V, W) {
+    fn decode[ref D: Decoder](
+        from: &mut D,
+    ) fails DecodeError effects [alloc, trap] -> (T, U, V, W) {
+        try from.begin_list();
+        let t: T = try element(from, 0);
+        let u: U = try element(from, 1);
+        let v: V = try element(from, 2);
+        let w: W = try element(from, 3);
+        try end(from);
+        return (t, u, v, w);
+    }
+}

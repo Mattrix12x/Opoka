@@ -1,0 +1,178 @@
+//! A library for C. `opc header` makes `canvas.h` of this file, and `main.c` uses both.
+
+use core.c;
+use core.c.CStr;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+
+/// A point in the plane.
+@layout(c)
+@derive(Copy, Clone, Default)
+pub struct Point {
+    /// To the right.
+    pub x: f64,
+    pub y: f64,
+}
+
+/// How a shape is drawn.
+@layout(c)
+@derive(Copy, Clone)
+pub enum Style {
+    /// Only its border.
+    line,
+    @discriminant(5)
+    filled,
+}
+
+@layout(tag(u8))
+@derive(Copy, Clone, PartialEq)
+pub enum Level {
+    low,
+    @discriminant(200)
+    high,
+}
+
+@layout(bits(u32))
+@derive(Copy, Clone)
+pub struct Flags {
+    pub on: bool,
+    pub level: i7,
+    _: u8,
+    pub count: u16,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+pub enum Shape {
+    empty,
+    circle(center: Point, radius: f64),
+    many(Ptr[Point], usize),
+}
+
+@layout(packed)
+@derive(Copy, Clone)
+pub struct Record {
+    pub kind: u8,
+    pub length: u32,
+    pub default: [[u16; 3]; 2],
+}
+
+@align(32)
+@layout(c)
+@derive(Copy, Clone)
+pub struct Wide {
+    pub level: Level,
+    pub big: u128,
+    pub shape: Shape,
+}
+
+@layout(c)
+pub struct StyleName {
+    pub style: Style,
+    pub name: Ptr[c.Char],
+}
+
+unsafe("nothing changes the names") impl Sync for StyleName {
+}
+
+/// The version of this library.
+@export("canvas_version")
+pub static VERSION: c.Int = 3;
+
+/// How many there are now.
+@export("canvas_count")
+pub static var COUNT: c.Int = 0;
+
+@export("canvas_styles")
+pub static STYLES: [StyleName; 2] = [
+    StyleName(style: Style.line, name: c"line".ptr().cast[c.Char]()),
+    StyleName(style: Style.filled, name: c"filled".ptr().cast[c.Char]()),
+];
+
+/// Is called for each shape. The last argument is what `each_shape` was given.
+pub type Visitor = extern "c" fn(Ptr[Shape], PtrMut[c.Void]) effects [io] -> c.Int;
+
+/// Only this module knows what is in it.
+pub struct Canvas {
+    shapes: Vec[Shape],
+}
+
+@export("canvas_new")
+pub extern "c" fn new_canvas() effects [alloc, trap] -> PtrMut[Canvas] {
+    let b: Box[Canvas] = Box.new(Canvas(shapes: Vec.new()));
+    unsafe("one thread makes all canvases") {
+        COUNT += 1;
+    }
+    return b.into_raw();
+}
+
+/// Adds a shape.
+///
+/// It returns how many there are.
+@export("canvas_add")
+pub unsafe extern "c" fn add(
+    canvas: PtrMut[Canvas],
+    shape: Shape,
+    style: Style,
+    flags: Flags,
+) effects [alloc, trap] -> c.Long
+    safety "`canvas` comes from `canvas_new` and has not been freed"
+{
+    unsafe("the caller promises it") {
+        canvas.to_mut().shapes.push(shape);
+        return i64.truncate(canvas.to_mut().shapes.len());
+    }
+}
+
+@export("each_shape")
+pub unsafe extern "c" fn each(
+    canvas: Ptr[Canvas],
+    visit: Visitor,
+    or_else: Option[Visitor],
+    data: PtrMut[c.Void],
+) effects [io]
+    safety "`canvas` comes from `canvas_new`, and `visit` can be called with `data`"
+{
+    unsafe("the caller promises it") {
+        for s in canvas.to_ref().shapes.span() {
+            let _ = visit(Ptr.from(s), data);
+        }
+    }
+}
+
+/// The last canvas is gone after this.
+@export("canvas_free")
+pub unsafe extern "c" fn free(canvas: PtrMut[Canvas]) effects []
+    safety "`canvas` comes from `canvas_new` and is not used any more"
+{
+    unsafe("the caller promises it") {
+        let _ = Box.from_raw(canvas);
+        COUNT = COUNT.wrapping_sub(1);
+    }
+}
+
+/// Fields that lie close together, a type that is aligned to 32 bytes, and a pointer to an array.
+@export("record_sum")
+pub unsafe extern "c" fn sum(
+    record: Record,
+    wide: Ptr[Wide],
+    names: Ptr[Ptr[u8]],
+    out: PtrMut[[f32; 4]],
+) effects [] -> u64
+    safety "all pointers lead to values that nobody else changes, and `names` to a string of C"
+{
+    let (length, last) = (record.length, record.default[1][2]);
+    unsafe("the caller promises it") {
+        let w: Wide = wide.read();
+        out.write([1.0, 2.0, 3.0, f32.round_from(CStr.from_ptr(names.read()).len())]);
+        let level: u64 = w.level == Level.high ? 200 : 0;
+        return u64.from(length).wrapping_add(u64.from(last)).wrapping_add(
+            u64.truncate(w.big),
+        ).wrapping_add(level);
+    }
+}
+
+@export("fatal")
+pub extern "c" fn fatal(register: c.Int) -> never {
+    trap("fatal");
+}

@@ -1,0 +1,352 @@
+//! Values with several owners, queues, cells and spans of time: `Rc`, `Arc`, `Cell`, `VecDeque` and `Duration`. What
+//! several threads do with them is in `tests/hosted`.
+
+use alloc.arc;
+use alloc.arc.Arc;
+use alloc.boxed.Box;
+use alloc.deque.VecDeque;
+use alloc.rc.Rc;
+use alloc.rc.Weak;
+use alloc.string.String;
+use alloc.vec.Vec;
+use core.cell.Cell;
+use core.cell.Ref;
+use core.cell.RefCell;
+use core.cell.RefMut;
+use core.time.Duration;
+
+/// Counts how many of its kind are alive.
+ref struct Counted {
+    alive: &Cell[i32],
+    number: u32,
+}
+
+impl Counted {
+    fn new(alive: &Cell[i32], number: u32) -> Counted in alive {
+        alive.set(alive.get() + 1);
+        return Counted(alive: alive, number: number);
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) effects [] {
+        self.alive.set(self.alive.get().wrapping_sub(1));
+    }
+}
+
+@test
+fn the_last_owner_destroys_the_value() effects [alloc, trap] {
+    let alive: Cell[i32] = Cell.new(0);
+    let a: Rc[Counted] = Rc.new(Counted.new(&alive, 7));
+    let b: Rc[Counted] = a.clone();
+    assert(a.number == 7 and (*b).number == 7);
+    assert(Rc.strong_count(&a) == 2 and Rc.ptr_eq(&a, &b));
+    let _ = a;
+    assert(alive.get() == 1 and Rc.strong_count(&b) == 1 and b.number == 7);
+    let _ = b;
+    assert(alive.get() == 0);
+    let c: Arc[Counted] = Arc.new(Counted.new(&alive, 8));
+    let d: Arc[Counted] = c.clone();
+    assert(Arc.strong_count(&d) == 2 and Arc.ptr_eq(&c, &d) and d.number == 8);
+    let _ = d;
+    assert(alive.get() == 1 and Arc.strong_count(&c) == 1);
+    let _ = c;
+    assert(alive.get() == 0);
+}
+
+@test
+fn an_only_owner_can_change_or_take_the_value() effects [alloc, trap] {
+    var a: Rc[String] = Rc.new(String.from("one"));
+    (Rc.get_mut(&mut a) orelse trap("it has one owner")).push_str(" two");
+    let b: Rc[String] = a.clone();
+    assert(Rc.get_mut(&mut a).is_none());
+    assert(Rc.into_inner(a).is_none());
+    let text: String = Rc.into_inner(b) orelse trap("it is the last one");
+    assert(text.as_str() == "one two");
+    var c: Arc[String] = Arc.new(String.from("three"));
+    (Arc.get_mut(&mut c) orelse trap("it has one owner")).push_str(" four");
+    let d: Arc[String] = c.clone();
+    assert(Arc.get_mut(&mut c).is_none());
+    assert(Arc.into_inner(c).is_none());
+    assert((Arc.into_inner(d) orelse trap("it is the last one")).as_str() == "three four");
+}
+
+/// The nodes of a tree that know those above them, with cells for what changes.
+struct Node {
+    sum: Cell[u32],
+    above: Option[Rc[Node]],
+}
+
+fn add(to: &Rc[Node], n: u32) {
+    to.sum.set(to.sum.get() + n);
+    match &to.above {
+        Option.some(above) => {
+            add(above, n);
+        }
+        Option.none => {
+        }
+    }
+}
+
+@test
+fn a_shared_value_changes_through_cells() effects [alloc, trap] {
+    let root: Rc[Node] = Rc.new(Node(sum: Cell.new(0), above: Option.none));
+    let left: Rc[Node] = Rc.new(Node(sum: Cell.new(0), above: Option.some(root.clone())));
+    let right: Rc[Node] = Rc.new(Node(sum: Cell.new(0), above: Option.some(root.clone())));
+    let leaf: Rc[Node] = Rc.new(Node(sum: Cell.new(0), above: Option.some(left.clone())));
+    add(&leaf, 5);
+    add(&right, 7);
+    assert(root.sum.get() == 12 and left.sum.get() == 5 and right.sum.get() == 7);
+    assert(Rc.strong_count(&root) == 3);
+}
+
+@test
+fn a_queue_from_both_ends() effects [alloc, trap] {
+    var q: VecDeque[u32] = VecDeque.new();
+    assert(q.is_empty() and q.pop_front() == Option.none and q.pop_back() == Option.none);
+    q.push_back(2);
+    q.push_back(3);
+    q.push_front(1);
+    assert(q.len() == 3 and q[0] == 1 and q[2] == 3 and q.get(3) == Option.none);
+    assert(q.front() == Option.some(&1) and q.back() == Option.some(&3));
+    q[1] = 20;
+    assert(q.pop_front() == Option.some(1) and q.pop_front() == Option.some(20));
+    var sum: u32 = 0;
+    q.push_back(4);
+    for n in q {
+        sum = sum * 10 + n;
+    }
+    assert(sum == 34);
+}
+
+fn random(state: &mut u64) -> usize {
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    return usize.truncate(*state >> 33);
+}
+
+fn same(q: &VecDeque[Box[Counted]], v: &Vec[u32]) {
+    assert(q.len() == v.len());
+    for i in 0..v.len() {
+        assert(q[i].number == v[i]);
+    }
+    let (first, second) = q.spans();
+    var i: usize = 0;
+    for part in [first, second].span() {
+        for x in *part {
+            assert(x.number == v[i]);
+            i += 1;
+        }
+    }
+    assert(i == v.len());
+}
+
+/// A queue does what a list does that moves its elements.
+@test
+fn a_queue_is_like_a_list() effects [alloc, trap] {
+    let alive: Cell[i32] = Cell.new(0);
+    var seed: u64 = 5;
+    for round in 0..6_u32 {
+        var q: VecDeque[Box[Counted]] = VecDeque.with_capacity(4);
+        var v: Vec[u32] = Vec.new();
+        for step in 0..150_u32 {
+            let new: Box[Counted] = Box.new(Counted.new(&alive, step));
+            let what: usize = random(&mut seed) % 12;
+            match what {
+                0 | 1 | 2 => {
+                    q.push_back(new);
+                    v.push(step);
+                }
+                3 | 4 => {
+                    q.push_front(new);
+                    v.insert(0, step);
+                }
+                5 | 6 => {
+                    let at: usize = random(&mut seed) % (v.len() + 1);
+                    q.insert(at, new);
+                    v.insert(at, step);
+                }
+                7 | 8 => {
+                    let at: usize = random(&mut seed) % (v.len() + 1);
+                    let old: Option[Box[Counted]] = q.remove(at);
+                    assert(old.is_some() == (at < v.len()));
+                    if at < v.len() {
+                        assert((old orelse trap("it is there")).number == v.remove(at));
+                    }
+                }
+                9 => {
+                    let old: Option[Box[Counted]] = q.pop_front();
+                    assert(old.is_none() == v.is_empty());
+                    if not v.is_empty() {
+                        assert((old orelse trap("it is there")).number == v.remove(0));
+                    }
+                }
+                10 => {
+                    let old: Option[Box[Counted]] = q.pop_back();
+                    match v.pop() {
+                        Option.some(n) => {
+                            assert((old orelse trap("it is there")).number == n);
+                        }
+                        Option.none => {
+                            assert(old.is_none());
+                        }
+                    }
+                }
+                _ => {
+                    if step % 40 == 7 {
+                        q.clear();
+                        v.clear();
+                    }
+                }
+            }
+            same(&q, &v);
+        }
+        assert(alive.get() == i32.saturate(v.len()));
+        if round % 2 == 0 {
+            // Some are taken out, and the others go with the iterator.
+            var taken: usize = 0;
+            for x in q {
+                assert(x.number == v[taken]);
+                taken += 1;
+                if taken == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    assert(alive.get() == 0);
+}
+
+@test
+fn copies_of_a_queue_are_equal() effects [alloc, trap] {
+    var q: VecDeque[String] = VecDeque.new();
+    for word in ["b", "c"].span() {
+        q.push_back(String.from(*word));
+    }
+    q.push_front(String.from("a"));
+    var copy: VecDeque[String] = q.clone();
+    assert(copy == q and String.format(f"{copy}").as_str() == String.format(f"{q}").as_str());
+    copy[0].push('x');
+    assert(copy != q and q[0].as_str() == "a");
+}
+
+@test
+fn the_elements_of_a_list_can_be_taken() effects [alloc, trap] {
+    let alive: Cell[i32] = Cell.new(0);
+    var all: Vec[Counted] = Vec.new();
+    for i in 0..5_u32 {
+        all.push(Counted.new(&alive, i));
+    }
+    var kept: Vec[Counted] = Vec.new();
+    for x in all {
+        if x.number == 1 {
+            kept.push(x);
+        } else if x.number == 3 {
+            break;
+        }
+    }
+    assert(alive.get() == 1 and kept[0].number == 1);
+}
+
+@test
+fn spans_of_time() effects [alloc, trap] {
+    let d: Duration = Duration.from_millis(1500);
+    assert(
+        d.as_secs() == 1 and d.as_millis() == 1500 and d.as_micros() == 1_500_000 and d.as_secs_f64() == 1.5,
+    );
+    assert(Duration.from_secs(2) > d and Duration.from_micros(1_500_000) == d);
+    assert(d.saturating_sub(Duration.from_secs(2)).is_zero() and d.times(2).as_secs() == 3);
+    assert(d.saturating_add(Duration.from_nanos(5)).as_nanos() == 1_500_000_005);
+    assert(String.format(f"{d}").len() > 0);
+}
+
+/// A tree in which the children know their parent. Links in both directions that own would never end.
+struct Place {
+    name: String,
+    parent: RefCell[Weak[Place]],
+    children: RefCell[Vec[Rc[Place]]],
+}
+
+impl Place {
+    fn new(name: str) effects [alloc, trap] -> Rc[Place] {
+        return Rc.new(
+            Place(
+                name: String.from(name),
+                parent: RefCell.new(Weak.new()),
+                children: RefCell.new(Vec.new()),
+            ),
+        );
+    }
+
+    fn add(this: &Rc[Place], child: Rc[Place]) effects [alloc, trap] {
+        *child.parent.borrow_mut() = Rc.downgrade(this);
+        this.children.borrow_mut().push(child);
+    }
+
+    fn path(&self) effects [alloc, trap] -> String {
+        match self.parent.borrow().upgrade() {
+            Option.some(parent) => {
+                return String.format(f"{parent.path()}/{self.name}");
+            }
+            Option.none => {
+                return self.name.clone();
+            }
+        }
+    }
+}
+
+@test
+fn a_child_knows_its_parent() effects [alloc, trap] {
+    let root: Rc[Place] = Place.new("root");
+    let leaf: Rc[Place] = Place.new("leaf");
+    Place.add(&root, Place.new("branch"));
+    let branch: Rc[Place] = root.children.borrow()[0].clone();
+    Place.add(&branch, leaf.clone());
+    assert(leaf.path().as_str() == "root/branch/leaf");
+    assert(Rc.strong_count(&root) == 1 and Rc.weak_count(&root) == 1);
+    let known: Weak[Place] = Rc.downgrade(&root);
+    let _ = root;
+    assert(known.upgrade().is_none() and known.strong_count() == 0);
+    assert(leaf.path().as_str() == "branch/leaf");
+}
+
+@test
+fn a_weak_link_does_not_keep_the_value() effects [alloc, trap] {
+    let alive: Cell[i32] = Cell.new(0);
+    var a: Arc[Counted] = Arc.new(Counted.new(&alive, 7));
+    let w: arc.Weak[Counted] = Arc.downgrade(&a);
+    assert(Arc.get_mut(&mut a).is_none() and Arc.weak_count(&a) == 1);
+    let b: Arc[Counted] = w.upgrade() orelse trap("it is there");
+    assert(b.number == 7 and w.strong_count() == 2 and w.ptr_eq(&Arc.downgrade(&b)));
+    let _ = (a, b);
+    assert(alive.get() == 0 and w.clone().upgrade().is_none());
+    var c: Arc[Counted] = Arc.new(Counted.new(&alive, 8));
+    let v: arc.Weak[Counted] = Arc.downgrade(&c);
+    let _ = v;
+    assert(Arc.get_mut(&mut c).is_some());
+    let u: arc.Weak[Counted] = Arc.downgrade(&c);
+    let taken: Counted = Arc.into_inner(c) orelse trap("it is the only owner");
+    assert(alive.get() == 1 and taken.number == 8 and u.upgrade().is_none());
+    var x: Rc[Vec[u32]] = Rc.new(Vec.from([1, 2]));
+    let y: Rc[Vec[u32]] = x.clone();
+    Rc.make_mut(&mut x).push(3);
+    assert(*x == Vec.from([1, 2, 3]) and *y == Vec.from([1, 2]) and x != y and x > y);
+}
+
+@test
+fn a_cell_counts_who_borrows() effects [alloc, trap] {
+    let c: RefCell[Vec[u32]] = RefCell.new(Vec.from([1]));
+    let one: Ref[Vec[u32]] = c.borrow();
+    let two: Ref[Vec[u32]] = one.clone();
+    assert(
+        c.try_borrow().is_some() and c.try_borrow_mut().is_none() and one.len() + two.len() == 2,
+    );
+    let _ = one;
+    assert(c.try_borrow_mut().is_none());
+    let _ = two;
+    var all: RefMut[Vec[u32]] = c.borrow_mut();
+    all.push(2);
+    assert(c.try_borrow().is_none() and String.format(f"{c}").as_str() == "<borrowed>");
+    let _ = all;
+    assert(c.replace(Vec.new()).len() == 2 and c.borrow().is_empty());
+    assert(c.into_inner().is_empty());
+}

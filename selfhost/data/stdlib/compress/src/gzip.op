@@ -1,0 +1,90 @@
+//! gzip (RFC 1952): DEFLATE with a head and a sum, as files with the ending `.gz` have it.
+
+use compress.deflate;
+pub use compress.deflate.Error;
+use core.checksum.crc32;
+
+/// Compresses data. The level is from 0 (not at all) over 1 (fast) and 6 (what most tools take) to 9 (small).
+pub fn compress(data: Span[u8], level: u32) effects [alloc, trap] -> Vec[u8] {
+    // The method, no flags, no time, no hint about the effort, and no system
+    var out: Vec[u8] = Vec.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]);
+    out.append(&mut deflate.compress(data, level));
+    out.extend_from_span(crc32(data).to_le_bytes().span());
+    out.extend_from_span(u32.truncate(data.len()).to_le_bytes().span());
+    return out;
+}
+
+/// Decompresses data. Several files one after the other become one.
+pub fn decompress(data: Span[u8]) fails Error effects [alloc, trap] -> Vec[u8] {
+    return try decompress_at_most(data, usize.MAX);
+}
+
+/// The same, and fails if the result has more than `most` bytes: a few bytes can become very many.
+pub fn decompress_at_most(
+    data: Span[u8],
+    most: usize,
+) fails Error effects [alloc, trap] -> Vec[u8] {
+    var out: Vec[u8] = Vec.new();
+    var rest: Span[u8] = data;
+    loop {
+        let start: usize = try head(rest);
+        let (part, used) = try deflate.decompress_at_most(
+            rest[start..rest.len()],
+            most - out.len(),
+        );
+        let end: Span[u8] = rest[start + used..rest.len()];
+        if end.len() < 8 {
+            fail Error.incomplete;
+        }
+        if number(end) != crc32(part.span()) or number(end[4..8]) != u32.truncate(part.len()) {
+            fail Error.wrong_sum;
+        }
+        rest = end[8..end.len()];
+        if out.is_empty() {
+            out = part;
+        } else {
+            out.extend_from_span(part.span());
+        }
+        if rest.is_empty() {
+            return out;
+        }
+    }
+}
+
+/// The number in four bytes, the lowest first.
+fn number(b: Span[u8]) -> u32 {
+    return u32.from_le_bytes([b[0], b[1], b[2], b[3]]);
+}
+
+/// How long the head is, with a name and a remark if there are some.
+fn head(data: Span[u8]) fails Error -> usize {
+    if data.len() < 10 {
+        fail Error.incomplete;
+    }
+    let flags: u8 = data[3];
+    if data[0] != 0x1f or data[1] != 0x8b or data[2] != 8 or (flags & 0xe0) != 0 {
+        fail Error.damaged;
+    }
+    var at: usize = 10;
+    if (flags & 4) != 0 {
+        if data.len() < 12 {
+            fail Error.incomplete;
+        }
+        at = 12 + usize.from(data[10]) + (usize.from(data[11]) << 8);
+    }
+    for flag in [8_u8, 16] {
+        if (flags & flag) != 0 {
+            while at < data.len() and data[at] != 0 {
+                at += 1;
+            }
+            at += 1;
+        }
+    }
+    if (flags & 2) != 0 {
+        at += 2;
+    }
+    if at > data.len() {
+        fail Error.incomplete;
+    }
+    return at;
+}

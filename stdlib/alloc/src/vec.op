@@ -1,0 +1,844 @@
+//! `Vec`: values next to each other on the heap, as many as are pushed.
+
+use alloc.global.Global;
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.cmp.Ordering;
+use core.fmt.Formatter;
+use core.hash.Hasher;
+use core.iter.FromIterator;
+use core.mem.forget;
+use core.mem.size_of;
+use core.ops.Index;
+use core.ops.IndexMut;
+use core.ops.IndexRange;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.range.Range;
+use core.span.ArrayItems;
+use core.span.Items;
+use core.span.merge_sort;
+
+/// Gives back the memory of a vector, whose elements are gone.
+fn free[ref T, ref A: Allocator](memory: PtrMut[T], capacity: usize, source: &A) effects [] {
+    if capacity == 0 or size_of[T]() == 0 {
+        return;
+    }
+    let layout: Layout = Layout(
+        size: capacity.wrapping_mul(size_of[T]()),
+        align: Layout.of[T]().align,
+    );
+    unsafe("the memory came from this allocator with this layout") {
+        source.deallocate(memory.cast[u8](), layout);
+    }
+}
+
+/// A sequence that grows.
+pub struct Vec[ref T, ref A: Allocator = Global] {
+    ptr: PtrMut[T],
+    capacity: usize,
+    length: usize,
+    source: A,
+}
+
+impl[ref T] Vec[T] {
+    /// An empty vector, which has no memory yet.
+    pub fn new() effects [] -> Vec[T] {
+        return Vec.new_in(Global());
+    }
+
+    /// An empty vector with space for `count` elements.
+    pub fn with_capacity(count: usize) effects [alloc, trap] -> Vec[T] {
+        var v: Vec[T] = Vec.new();
+        v.reserve(count);
+        return v;
+    }
+
+    /// The elements of an array, a view, another vector or an iterator. Those of a view are cloned.
+    pub fn from[ref E: Elements[T]](values: E) effects [alloc, trap, E] -> Vec[T] in values {
+        var v: Vec[T] = Vec.new();
+        v.extend(values);
+        return v;
+    }
+}
+
+impl[ref T: Clone] Vec[T] {
+    /// `count` times the same value.
+    pub fn filled(count: usize, value: T) effects [alloc, trap] -> Vec[T] in value {
+        var v: Vec[T] = Vec.new();
+        v.resize(count, value);
+        return v;
+    }
+}
+
+impl[ref T, ref A: Allocator] Vec[T, A] {
+    pub fn new_in(source: A) effects [] -> Vec[T, A] in source {
+        return Vec(
+            ptr: PtrMut.from_address(Layout.of[T]().align),
+            capacity: 0,
+            length: 0,
+            source: source,
+        );
+    }
+
+    pub fn len(&self) effects [] -> usize {
+        return self.length;
+    }
+
+    /// The elements as an array, or `none` if there are not exactly `N`. They are destroyed then.
+    pub fn into_array[const N: usize](self) effects [] -> Option[[T; N]] in self {
+        if self.length != N {
+            return Option.none;
+        }
+        var v: Vec[T, A] = self;
+        v.length = 0;
+        unsafe("so many elements are there, and the vector does not count them any more") {
+            return Option.some(v.ptr.cast[[T; N]]().read());
+        }
+    }
+
+    pub fn is_empty(&self) effects [] -> bool {
+        return self.length == 0;
+    }
+
+    pub fn capacity(&self) effects [] -> usize {
+        return self.capacity;
+    }
+
+    /// A view of the elements.
+    pub fn span(&self) effects [] -> Span[T] in self {
+        unsafe("the first `length` elements are initialised, and the view keeps the vector borrowed") {
+            return Span.from_raw(self.ptr.as_ptr(), self.length);
+        }
+    }
+
+    /// An exclusive view of the elements.
+    pub fn span_mut(&mut self) effects [] -> SpanMut[T] in self {
+        unsafe("the first `length` elements are initialised, and the view keeps the vector borrowed") {
+            return SpanMut.from_raw(self.ptr, self.length);
+        }
+    }
+
+    pub fn get(&self, i: usize) effects [] -> Option[&T] in self {
+        return self.span().get(i);
+    }
+
+    pub fn first(&self) effects [] -> Option[&T] in self {
+        return self.span().first();
+    }
+
+    pub fn last(&self) effects [] -> Option[&T] in self {
+        return self.span().last();
+    }
+
+    /// Makes space for `more` elements after those that are there.
+    pub fn reserve(&mut self, more: usize) effects [alloc, trap] {
+        self.try_reserve(more) catch _ => trap("out of memory");
+    }
+
+    pub fn try_reserve(&mut self, more: usize) fails AllocError effects [alloc] {
+        let needed: usize = self.length.checked_add(more) orelse fail AllocError();
+        if needed <= self.capacity {
+            return;
+        }
+        let doubled: usize = self.capacity.saturating_mul(2);
+        var capacity: usize = needed.max(doubled).max(4);
+        if size_of[T]() == 0 {
+            capacity = usize.MAX;
+        }
+        let layout: Layout = Layout.array[T](
+            size_of[T]() == 0 ? 0 : capacity,
+        ) orelse fail AllocError();
+        if self.capacity == 0 {
+            self.ptr = (try self.source.allocate(layout)).cast[T]();
+        } else {
+            let before: Layout = Layout(
+                size: self.capacity.wrapping_mul(size_of[T]()),
+                align: layout.align,
+            );
+            unsafe("the memory came from this allocator with this layout, and what it gives now takes its place") {
+                self.ptr = (try self.source.reallocate(
+                    self.ptr.cast[u8](),
+                    before,
+                    layout.size,
+                )).cast[T]();
+            }
+        }
+        self.capacity = capacity;
+    }
+
+    /// Gives the memory back without destroying what is in it.
+    fn release(&mut self) effects [] {
+        free(self.ptr, self.capacity, &self.source);
+    }
+
+    /// Adds an element at the end.
+    pub fn push(&mut self in value, value: T) effects [alloc, trap] {
+        if self.length == self.capacity {
+            self.grow();
+        }
+        unsafe("there is space after the last element") {
+            self.ptr.add(self.length).write(value);
+        }
+        self.length = self.length.wrapping_add(1);
+    }
+
+    /// Makes space for one more element. This is apart from `push`, so that `push` is small.
+    @inline(never)
+    @cold
+    fn grow(&mut self) effects [alloc, trap] {
+        self.reserve(1);
+    }
+
+    /// Adds an element at the end, or fails and destroys it if there is no memory.
+    pub fn try_push(&mut self in value, value: T) fails AllocError effects [alloc] {
+        try self.try_reserve(1);
+        unsafe("there is space after the last element") {
+            self.ptr.add(self.length).write(value);
+        }
+        self.length = self.length.wrapping_add(1);
+    }
+
+    /// Takes the last element.
+    @discardable
+    pub fn pop(&mut self) effects [] -> Option[T] in *self {
+        if self.length == 0 {
+            return Option.none;
+        }
+        self.length = self.length.wrapping_sub(1);
+        unsafe("the element was initialised, and is no longer counted") {
+            return Option.some(self.ptr.add(self.length).read());
+        }
+    }
+
+    /// Puts an element before position `i`.
+    pub fn insert(&mut self in value, i: usize, value: T) effects [alloc, trap] {
+        assert(i <= self.length);
+        self.reserve(1);
+        unsafe("there is space for one more, and the elements from `i` on move up by one") {
+            let place: PtrMut[T] = self.ptr.add(i);
+            place.add(1).copy_from(place.as_ptr(), self.length - i);
+            place.write(value);
+        }
+        self.length += 1;
+    }
+
+    /// Takes the element at `i`; those after it move down.
+    @discardable
+    pub fn remove(&mut self, i: usize) -> T in *self {
+        assert(i < self.length);
+        unsafe("the element moves out, and those after it close the gap") {
+            let place: PtrMut[T] = self.ptr.add(i);
+            let value: T = place.read();
+            place.copy_from(place.add(1).as_ptr(), self.length - i - 1);
+            self.length -= 1;
+            return value;
+        }
+    }
+
+    /// Takes the element at `i` and puts the last one in its place.
+    @discardable
+    pub fn swap_remove(&mut self, i: usize) -> T in *self {
+        assert(i < self.length);
+        let last: usize = self.length - 1;
+        unsafe("the element moves out, and the last one moves into its place") {
+            let place: PtrMut[T] = self.ptr.add(i);
+            let value: T = place.read();
+            place.copy_from(self.ptr.add(last).as_ptr(), 1);
+            self.length = last;
+            return value;
+        }
+    }
+
+    /// Destroys the elements from `count` on, in their order.
+    pub fn truncate(&mut self, count: usize) effects [] {
+        let end: usize = self.length;
+        if count >= end {
+            return;
+        }
+        self.length = count;
+        for i in count..end {
+            unsafe("the element is initialised, and is no longer counted") {
+                self.ptr.add(i).destroy();
+            }
+        }
+    }
+
+    pub fn clear(&mut self) effects [] {
+        self.truncate(0);
+    }
+
+    /// Adds the elements of an array, a view, another vector or an iterator. Those of a view are cloned.
+    pub fn extend[ref E: Elements[T]](&mut self in values, values: E) effects [alloc, trap, E] {
+        var rest: E.Rest = values.elements();
+        self.reserve(rest.at_least());
+        loop {
+            let space: usize = self.capacity.wrapping_sub(self.length);
+            unsafe("the space is behind the last element") {
+                let added: usize = E.fill(&mut rest, self.ptr.add(self.length), space);
+                self.length = self.length.wrapping_add(added);
+                if added < space {
+                    break;
+                }
+            }
+            self.push(E.next_of(&mut rest) orelse break);
+        }
+    }
+
+    /// Takes the elements out of another vector and adds them to this one.
+    pub fn append(&mut self in *other, other: &mut Vec[T, A]) effects [alloc, trap] {
+        let count: usize = other.length;
+        self.reserve(count);
+        unsafe("there is space, and the elements belong to this vector from now on") {
+            self.ptr.add(self.length).copy_from(other.ptr.as_ptr(), count);
+        }
+        other.length = 0;
+        self.length += count;
+    }
+
+    /// Keeps only the elements for which `keep` is true, in their order.
+    pub fn retain[F: FnMut(&T) effects [trap, F] -> bool](&mut self, keep: F) effects [trap, F] {
+        var f: F = keep;
+        let end: usize = self.length;
+        self.length = 0;
+        for i in 0..end {
+            unsafe("`i` is not less than the number of elements that stay, so none is overwritten") {
+                let p: PtrMut[T] = self.ptr.add(i);
+                if f(p.to_ref()) {
+                    self.ptr.add(self.length).copy_from(p.as_ptr(), 1);
+                    self.length += 1;
+                } else {
+                    p.destroy();
+                }
+            }
+        }
+    }
+
+    /// Takes out the elements from `r.start` up to `r.end`; those after them move down.
+    pub fn drain(&mut self, r: Range[usize]) effects [alloc, trap] -> IntoIter[T] in *self {
+        let end: usize = r.inclusive ? r.end + 1 : r.end;
+        assert(r.start <= end and end <= self.length);
+        let count: usize = end - r.start;
+        var out: Vec[T] = Vec.with_capacity(count);
+        unsafe("the elements move out, and those after them close the gap") {
+            let place: PtrMut[T] = self.ptr.add(r.start);
+            out.ptr.copy_from(place.as_ptr(), count);
+            out.length = count;
+            place.copy_from(self.ptr.add(end).as_ptr(), self.length - end);
+        }
+        self.length -= count;
+        return out.into_iter();
+    }
+
+    /// Takes out the elements from `at` on.
+    pub fn split_off(&mut self, at: usize) effects [alloc, trap] -> Vec[T] in *self {
+        assert(at <= self.length);
+        let count: usize = self.length - at;
+        var out: Vec[T] = Vec.with_capacity(count);
+        unsafe("the elements move out, and are no longer counted here") {
+            out.ptr.copy_from(self.ptr.add(at).as_ptr(), count);
+        }
+        out.length = count;
+        self.length = at;
+        return out;
+    }
+
+    /// Sorts by the order that `order` gives. Equal elements stay in their order. If the order contradicts itself, it may trap.
+    pub fn sort_by[F: FnMut(&T, &T) effects [trap, F] -> Ordering](
+        &mut self,
+        order: F,
+    ) effects [alloc, trap, F] {
+        var f: F = order;
+        let half: usize = self.length - self.length / 2;
+        var buffer: Vec[T] = Vec.new();
+        // Fewer elements than this are sorted where they are.
+        if self.length > 16 {
+            buffer.reserve(half);
+        }
+        unsafe("the buffer has space for half of the elements, which it never owns") {
+            merge_sort(self.ptr, self.length, buffer.ptr, &mut f);
+        }
+    }
+
+    /// Sorts by what `key` gives for each element. Elements with equal keys stay in their order.
+    pub fn sort_by_key[ref K: Ord, F: FnMut(&T) effects [trap, F] -> K](
+        &mut self,
+        key: F,
+    ) effects [alloc, trap, F] {
+        var f: F = key;
+        self.sort_by(fn [&mut f] (a: &T, b: &T) -> Ordering {
+            return f(a).cmp(&f(b));
+        });
+    }
+
+    /// Of elements with equal keys that stand next to each other, only the first stays.
+    pub fn dedup_by_key[ref K: PartialEq, F: FnMut(&T) effects [trap, F] -> K](
+        &mut self,
+        key: F,
+    ) effects [trap, F] {
+        var f: F = key;
+        let end: usize = self.length;
+        self.length = end.min(1);
+        for i in 1..end {
+            unsafe("`i` is not less than the number of elements that stay, so none is overwritten") {
+                let p: PtrMut[T] = self.ptr.add(i);
+                if f(self.ptr.add(self.length - 1).to_ref()) == f(p.to_ref()) {
+                    p.destroy();
+                } else {
+                    self.ptr.add(self.length).copy_from(p.as_ptr(), 1);
+                    self.length += 1;
+                }
+            }
+        }
+    }
+}
+
+impl[ref T: Ord, ref A: Allocator] Vec[T, A] {
+    /// Sorts the elements. Equal ones stay in their order.
+    pub fn sort(&mut self) effects [alloc, trap] {
+        self.sort_by(fn (a: &T, b: &T) -> Ordering {
+            return a.cmp(b);
+        });
+    }
+}
+
+impl[ref T: PartialEq, ref A: Allocator] Vec[T, A] {
+    /// Of equal elements that stand next to each other, only the first stays.
+    pub fn dedup(&mut self) {
+        let end: usize = self.length;
+        self.length = end.min(1);
+        for i in 1..end {
+            unsafe("`i` is not less than the number of elements that stay, so none is overwritten") {
+                let p: PtrMut[T] = self.ptr.add(i);
+                if *self.ptr.add(self.length - 1).to_ref() == *p.to_ref() {
+                    p.destroy();
+                } else {
+                    self.ptr.add(self.length).copy_from(p.as_ptr(), 1);
+                    self.length += 1;
+                }
+            }
+        }
+    }
+}
+
+impl[ref T: Clone, ref A: Allocator] Vec[T, A] {
+    /// Makes the length `count`: elements after it are destroyed, and clones of `value` are added.
+    pub fn resize(&mut self in value, count: usize, value: T) effects [alloc, trap] {
+        if count <= self.length {
+            self.truncate(count);
+            return;
+        }
+        self.reserve(count - self.length);
+        while self.length + 1 < count {
+            self.push(value.clone());
+        }
+        self.push(value);
+    }
+}
+
+/// What a vector with elements of type `T` can be made of or get more elements from.
+pub trait Elements[ref T] {
+    /// What gives the elements, one after the other.
+    type ref Rest: Iterator;
+
+    fn elements(self) effects [] -> Self.Rest in self;
+    fn next_of(rest: &mut Self.Rest) effects [alloc, trap, Self] -> Option[T] in *rest;
+
+    /// Puts the next elements where `to` points to, at most `space`, and says how many. Fewer than `space` means that
+    /// nothing is left.
+    unsafe fn fill(
+        rest: &mut Self.Rest,
+        to: PtrMut[T],
+        space: usize,
+    ) effects [alloc, trap, Self] -> usize
+        safety "there is space for `space` elements behind `to`, which hold no values"
+    {
+        var count: usize = 0;
+        while count < space {
+            let next: T = Self.next_of(rest) orelse break;
+            unsafe("`count` is below `space`") {
+                to.add(count).write(next);
+            }
+            count = count.wrapping_add(1);
+        }
+        return count;
+    }
+}
+
+impl[ref I: Iterator, ref T, I.Item = T] Elements[T] for I {
+    type Rest = I;
+
+    fn elements(self) effects [] -> I in self {
+        return self;
+    }
+
+    fn next_of(rest: &mut I) effects [trap, I] -> Option[T] in *rest {
+        return rest.next();
+    }
+}
+
+/// Puts clones of the next elements where `to` points to, at most `space`, and says how many.
+unsafe fn clone_to[ref T: Clone](
+    rest: &mut Items[T],
+    to: PtrMut[T],
+    space: usize,
+) effects [alloc, trap] -> usize
+    safety "there is space for `space` elements behind `to`, which hold no values"
+{
+    let values: Span[T] = rest.take_span(space);
+    let from: Ptr[T] = values.ptr();
+    for i in 0..values.len() {
+        unsafe("`i` is below the length of the view, which is at most `space`") {
+            to.add(i).write(from.add(i).to_ref().clone());
+        }
+    }
+    return values.len();
+}
+
+impl[ref T: Clone] Elements[T] for Span[T] {
+    type Rest = Items[T];
+
+    fn elements(self) effects [] -> Items[T] in self {
+        return self.iter();
+    }
+
+    fn next_of(rest: &mut Items[T]) effects [alloc, trap] -> Option[T] in *rest {
+        return Option.some((rest.next() orelse return Option.none).clone());
+    }
+
+    unsafe fn fill(rest: &mut Items[T], to: PtrMut[T], space: usize) effects [alloc, trap] -> usize
+        safety "there is space for `space` elements behind `to`, which hold no values"
+    {
+        unsafe("the caller keeps the same promise") {
+            return clone_to(rest, to, space);
+        }
+    }
+}
+
+impl[ref T: Clone, ref A: Allocator] Elements[T] for &Vec[T, A] {
+    type Rest = Items[T];
+
+    fn elements(self) effects [] -> Items[T] in self {
+        return self.span().iter();
+    }
+
+    fn next_of(rest: &mut Items[T]) effects [alloc, trap] -> Option[T] in *rest {
+        return Option.some((rest.next() orelse return Option.none).clone());
+    }
+
+    unsafe fn fill(rest: &mut Items[T], to: PtrMut[T], space: usize) effects [alloc, trap] -> usize
+        safety "there is space for `space` elements behind `to`, which hold no values"
+    {
+        unsafe("the caller keeps the same promise") {
+            return clone_to(rest, to, space);
+        }
+    }
+}
+
+impl[ref T: Clone, const N: usize] Elements[T] for &[T; N] {
+    type Rest = Items[T];
+
+    fn elements(self) effects [] -> Items[T] in self {
+        return self.span().iter();
+    }
+
+    fn next_of(rest: &mut Items[T]) effects [alloc, trap] -> Option[T] in *rest {
+        return Option.some((rest.next() orelse return Option.none).clone());
+    }
+
+    unsafe fn fill(rest: &mut Items[T], to: PtrMut[T], space: usize) effects [alloc, trap] -> usize
+        safety "there is space for `space` elements behind `to`, which hold no values"
+    {
+        unsafe("the caller keeps the same promise") {
+            return clone_to(rest, to, space);
+        }
+    }
+}
+
+impl[ref T, ref A: Allocator] Elements[T] for Vec[T, A] {
+    type Rest = IntoIter[T, A];
+
+    fn elements(self) effects [] -> IntoIter[T, A] in self {
+        return self.into_iter();
+    }
+
+    fn next_of(rest: &mut IntoIter[T, A]) -> Option[T] in *rest {
+        return rest.next();
+    }
+}
+
+impl[ref T, const N: usize] Elements[T] for [T; N] {
+    type Rest = ArrayItems[T, N];
+
+    fn elements(self) effects [] -> ArrayItems[T, N] in self {
+        return self.into_iter();
+    }
+
+    fn next_of(rest: &mut ArrayItems[T, N]) -> Option[T] in *rest {
+        return rest.next();
+    }
+}
+
+impl[ref T] FromIterator[T] for Vec[T] {
+    fn from_iter[ref I: Iterator, I.Item = T](
+        source: I,
+    ) effects [alloc, trap, I] -> Vec[T] in source {
+        var out: Vec[T] = Vec.with_capacity(source.at_least());
+        var rest: I = source;
+        for x in &mut rest {
+            out.push(x);
+        }
+        return out;
+    }
+}
+
+impl[ref T: Clone] Span[T] {
+    /// A vector with clones of the elements.
+    pub fn to_vec(self) effects [alloc, trap] -> Vec[T] in self {
+        var out: Vec[T] = Vec.with_capacity(self.len());
+        for x in self {
+            out.push(x.clone());
+        }
+        return out;
+    }
+}
+
+impl[ref T, ref A: Allocator] Drop for Vec[T, A] {
+    fn drop(&mut self) effects [] {
+        self.truncate(0);
+        self.release();
+    }
+}
+
+impl[ref T, ref A: Allocator] IntoIterator for &Vec[T, A] {
+    type Iter = Items[T];
+
+    fn into_iter(self) effects [] -> Items[T] in self {
+        return self.span().iter();
+    }
+}
+
+impl[ref T, ref A: Allocator] IntoIterator for Vec[T, A] {
+    type Iter = IntoIter[T, A];
+
+    /// The elements themselves, one after the other. `span` gives borrows of them instead.
+    fn into_iter(self) effects [] -> IntoIter[T, A] in self {
+        unsafe("the iterator owns the elements and the memory from now on") {
+            let source: A = Ptr.from(&self.source).read();
+            let rest: IntoIter[T, A] = IntoIter(
+                ptr: self.ptr,
+                capacity: self.capacity,
+                next: 0,
+                end: self.length,
+                source: source,
+            );
+            forget(self);
+            return rest;
+        }
+    }
+}
+
+/// The elements of a vector that a loop takes apart, from the first to the last.
+pub struct IntoIter[ref T, ref A: Allocator = Global] {
+    /// The memory of the vector. The elements from `next` to `end` are still there.
+    ptr: PtrMut[T],
+    capacity: usize,
+    next: usize,
+    end: usize,
+    source: A,
+}
+
+impl[ref T, ref A: Allocator] Iterator for IntoIter[T, A] {
+    type Item = T;
+
+    fn next(&mut self) effects [] -> Option[T] in *self {
+        let i: usize = self.next;
+        if i == self.end {
+            return Option.none;
+        }
+        self.next = i.wrapping_add(1);
+        unsafe("the element is still there, and is never looked at again") {
+            return Option.some(self.ptr.add(i).read());
+        }
+    }
+
+    fn at_least(&self) effects [] -> usize {
+        return self.end.wrapping_sub(self.next);
+    }
+}
+
+impl[ref T: Clone, ref A: Allocator + Clone] Clone for IntoIter[T, A] {
+    /// Another iterator over clones of what is left.
+    fn clone(&self) effects [alloc, trap] -> IntoIter[T, A] in *self {
+        let count: usize = self.end - self.next;
+        var out: Vec[T, A] = Vec.new_in(self.source.clone());
+        out.reserve(count);
+        for i in 0..count {
+            unsafe("the elements from `next` to `end` are still there") {
+                out.push(self.ptr.add(self.next + i).to_ref().clone());
+            }
+        }
+        return out.into_iter();
+    }
+}
+
+impl[ref T, ref A: Allocator] DoubleEndedIterator for IntoIter[T, A] {
+    fn next_back(&mut self) effects [] -> Option[T] in *self {
+        if self.next == self.end {
+            return Option.none;
+        }
+        self.end = self.end.wrapping_sub(1);
+        unsafe("the element is still there, and is never looked at again") {
+            return Option.some(self.ptr.add(self.end).read());
+        }
+    }
+}
+
+impl[ref T, ref A: Allocator] core.iter.ExactSizeIterator for IntoIter[T, A] {
+}
+
+impl[ref T, ref A: Allocator] Drop for IntoIter[T, A] {
+    /// Destroys the elements that nobody has taken.
+    fn drop(&mut self) effects [] {
+        while self.next != self.end {
+            let i: usize = self.next;
+            self.next = i.wrapping_add(1);
+            unsafe("the element is still there, and is never looked at again") {
+                self.ptr.add(i).destroy();
+            }
+        }
+        free(self.ptr, self.capacity, &self.source);
+    }
+}
+
+unsafe("the iterator owns its elements, so sending it sends them") impl[
+    ref T: Send,
+    ref A: Allocator + Send,
+] Send for IntoIter[T, A] {
+}
+
+unsafe("a vector owns its elements, so sending it sends them") impl[
+    ref T: Send,
+    ref A: Allocator + Send,
+] Send for Vec[T, A] {
+}
+
+unsafe("a shared vector only gives out shared borrows of its elements") impl[
+    ref T: Sync,
+    ref A: Allocator + Sync,
+] Sync for Vec[T, A] {
+}
+
+impl[ref T, ref A: Allocator] Index for Vec[T, A] {
+    type Item = T;
+
+    fn at(&self, i: usize) -> &T in self {
+        return &self.span()[i];
+    }
+}
+
+impl[ref T, ref A: Allocator] IndexMut for Vec[T, A] {
+    fn at_mut(&mut self, i: usize) -> &mut T in self {
+        let count: usize = self.length;
+        assert(i < count);
+        unsafe("the element is initialised, and the vector stays borrowed exclusively") {
+            return self.ptr.add(i).to_mut();
+        }
+    }
+}
+
+impl[ref T, ref A: Allocator] IndexRange for Vec[T, A] {
+    type View = Span[T];
+
+    fn range(&self, r: Range[usize]) -> Span[T] in self {
+        return self.span()[r];
+    }
+}
+
+impl[T: Copy, ref A: Allocator] Vec[T, A] {
+    /// Adds copies of all elements of a view, all at once.
+    pub fn extend_from_span(&mut self, values: Span[T]) effects [alloc, trap] {
+        self.reserve(values.len());
+        unsafe("there is space for them behind the last element") {
+            self.ptr.add(self.length).copy_from(values.ptr(), values.len());
+        }
+        self.length = self.length.wrapping_add(values.len());
+    }
+
+    /// Adds `count` elements, each a copy of the one `distance` places before it. With a distance of 1, that is the last
+    /// element again and again.
+    pub fn repeat_from(&mut self, distance: usize, count: usize) effects [alloc, trap] {
+        assert(distance > 0 and distance <= self.length);
+        self.reserve(count);
+        unsafe("the elements are there, there is space for the new ones, and each step copies only what is there") {
+            let to: PtrMut[T] = self.ptr.add(self.length);
+            let from: PtrMut[T] = to.sub(distance);
+            var done: usize = 0;
+            while done < count {
+                // What has been copied can be copied too, so each step is twice as long as the one before.
+                let n: usize = distance.wrapping_add(done).min(count.wrapping_sub(done));
+                to.add(done).copy_from(from.as_ptr(), n);
+                done = done.wrapping_add(n);
+            }
+        }
+        self.length = self.length.wrapping_add(count);
+    }
+}
+
+impl[ref T] Default for Vec[T] {
+    fn default() effects [] -> Vec[T] {
+        return Vec.new();
+    }
+}
+
+impl[ref T: Clone] Clone for Vec[T] {
+    fn clone(&self) effects [alloc, trap] -> Vec[T] in *self {
+        var out: Vec[T] = Vec.with_capacity(self.length);
+        for x in self.span() {
+            out.push(x.clone());
+        }
+        return out;
+    }
+}
+
+impl[ref T: PartialEq, ref A: Allocator] PartialEq for Vec[T, A] {
+    fn eq(&self, other: &Vec[T, A]) -> bool {
+        return self.span() == other.span();
+    }
+}
+
+impl[ref T: Eq, ref A: Allocator] Eq for Vec[T, A] {
+}
+
+impl[ref T: PartialOrd, ref A: Allocator] PartialOrd for Vec[T, A] {
+    fn partial_cmp(&self, other: &Vec[T, A]) -> Option[core.cmp.Ordering] {
+        return self.span().partial_cmp(&other.span());
+    }
+}
+
+impl[ref T: Ord, ref A: Allocator] Ord for Vec[T, A] {
+    fn cmp(&self, other: &Vec[T, A]) -> core.cmp.Ordering {
+        return self.span().cmp(&other.span());
+    }
+}
+
+impl[ref T: Hash, ref A: Allocator] Hash for Vec[T, A] {
+    fn hash[H: Hasher](&self, state: &mut H) {
+        self.span().hash(state);
+    }
+}
+
+impl[ref T: Format, ref A: Allocator] Format for Vec[T, A] {
+    fn format(&self, out: &mut Formatter) {
+        self.span().format(out);
+    }
+}
+
+impl[ref T] core.iter.Extend[T] for Vec[T] {
+    fn with_one(self, value: T) effects [alloc, trap] -> Vec[T] in [self, value] {
+        var out: Vec[T] = self;
+        out.push(value);
+        return out;
+    }
+}

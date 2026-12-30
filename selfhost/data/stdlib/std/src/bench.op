@@ -1,0 +1,82 @@
+//! Measures how long code takes. `opc bench` runs the functions marked `@bench`, optimised, and says what it has found:
+//!
+//!     @bench
+//!     fn sorting() effects [alloc, block, io, trap] {
+//!         let given: Vec[u32] = numbers(1000);
+//!         bench.measure("sort 1000 numbers", fn [&given] () effects [alloc, trap] -> Vec[u32] {
+//!             var v: Vec[u32] = given.clone();
+//!             v.span_mut().sort();
+//!             return v;
+//!         });
+//!     }
+//!
+//! Only the closure is measured. What it gives counts as used, so that the compiler does not leave the work out. What
+//! goes into the work has to come from outside of the closure for the same reason: the compiler can calculate with
+//! constants before the program runs.
+
+use core.hint.keep;
+use core.num.Parse;
+use std.env;
+use std.fs.File;
+use std.io;
+use std.io.Error;
+use std.time.Instant;
+
+/// Runs `work` many times and writes down how long it takes. Without `opc bench` it runs once, which shows at least
+/// that it works.
+pub fn measure[T, F: FnMut() effects [E] -> T, effect E](
+    name: str,
+    work: F,
+) effects [alloc, block, io, trap, E] {
+    var f: F = work;
+    let to: String = env.var("OPC_BENCH") orelse {
+        let _ = f();
+        return;
+    };
+    let samples: u64 = setting("OPC_BENCH_SAMPLES", 20);
+    let each: u64 = setting("OPC_BENCH_MICROS", 5000) * 1000;
+    // So many times that a sample takes long enough for the clock.
+    var count: u64 = 1;
+    loop {
+        let took: u64 = time(&mut f, count);
+        if took >= each or count >= 100_000_000 {
+            break;
+        }
+        // Not more than ten times as many, because the first runs are slower.
+        let wanted: u64 = count * each / took.max(1);
+        count = (wanted + wanted / 10).clamp(count + 1, count * 10);
+    }
+    var line: String = String.format(f"{name}\t{count}\t");
+    for _ in 0..samples {
+        let took: u64 = time(&mut f, count);
+        line.write(f"{took} ");
+    }
+    line.push('\n');
+    write(to.as_str(), line.as_str()) catch e {
+        io.eprintln(f"cannot write {to}: {e}");
+        trap("nobody gets what was measured");
+    };
+}
+
+fn write(path: str, line: str) fails Error effects [alloc, io, trap] {
+    var file: File = try File.append(path);
+    try file.write_all(line.as_bytes());
+}
+
+/// How many nanoseconds it takes to do something so many times.
+fn time[T, F: FnMut() effects [E] -> T, effect E](
+    f: &mut F,
+    count: u64,
+) effects [io, trap, E] -> u64 {
+    let start: Instant = Instant.now();
+    for _ in 0..count {
+        let result: T = f();
+        keep(&result);
+    }
+    return start.elapsed().as_nanos();
+}
+
+fn setting(name: str, usual: u64) effects [alloc, io, trap] -> u64 {
+    let text: String = env.var(name) orelse return usual;
+    return u64.parse(text.as_str()) catch _ => usual;
+}

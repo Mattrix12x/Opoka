@@ -1,0 +1,10 @@
+//# together
+/// Does work for each of these, and gives the results in the same order. This compiler uses one thread.
+pub fn together[T, R, F1: Fn(usize, T) effects [alloc, trap] -> R](all: Vec[T], work: F1) effects [alloc, trap] -> Vec[R] {
+    var out: Vec[R] = Vec[R].with_capacity(all.len());
+    for (i, x) in all.into_iter().enumerate() {
+        out.push(work(i, x));
+    }
+    return out;
+}
+

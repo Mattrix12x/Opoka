@@ -1,0 +1,296 @@
+//! Closures: what they capture and how, callables behind borrows, and trait objects with methods
+//! that change them.
+
+use alloc.boxed.Box;
+use alloc.string.String;
+use alloc.vec.Vec;
+
+struct Counter {
+    value: i32,
+}
+
+trait Machine {
+    fn step(&mut self, by: i32) -> i32;
+    fn finish(&self) -> i32 {
+        return -1;
+    }
+}
+
+impl Machine for Counter {
+    fn step(&mut self, by: i32) -> i32 {
+        self.value += by;
+        return self.value;
+    }
+
+    fn finish(&self) -> i32 {
+        return self.value * 100;
+    }
+}
+
+struct Idle {
+}
+
+impl Machine for Idle {
+    fn step(&mut self, by: i32) -> i32 {
+        return by;
+    }
+}
+
+fn drive(m: &mut dyn Machine) -> i32 {
+    let first: i32 = m.step(3);
+    return first * 10 + m.step(4) + m.finish();
+}
+
+@test
+fn objects_that_change() effects [alloc, trap] {
+    var c: Counter = Counter(value: 1);
+    assert(drive(&mut c) == 40 + 8 + 800);
+    assert(c.value == 8);
+    var i: Idle = Idle();
+    assert(drive(&mut i) == 33);
+    var all: Vec[Box[dyn Machine]] = Vec.new();
+    all.push(Box.new(Counter(value: 5)));
+    all.push(Box.new(Idle()));
+    var sum: i32 = 0;
+    for m in all.span_mut() {
+        sum += m.step(1);
+    }
+    assert(sum == 7 and all[0].finish() == 600 and all[1].finish() == -1);
+}
+
+fn call_twice(f: &mut fn(i32) -> i32) -> i32 {
+    return f(1) + f(2);
+}
+
+fn thrice[F: FnMut(i32) -> i32](f: &mut F) -> i32 {
+    return f(1) + f(2) + f(3);
+}
+
+@test
+fn captured_by_borrow_and_by_value() {
+    var total: i32 = 0;
+    let scale: i32 = 10;
+    let r: i32 = thrice(&mut fn [&mut total, scale] (x: i32) -> i32 {
+        *total += x;
+        return *total * scale;
+    });
+    assert(total == 6 and r == 10 + 30 + 60);
+    let words: [static str; 3] = ["a", "bb", "ccc"];
+    let longest: usize = apply_all(3, &fn [&words] (i: usize) -> usize {
+        return words[i].len();
+    });
+    assert(longest == 6);
+}
+
+fn apply_all(n: usize, f: &fn(usize) -> usize) -> usize {
+    var sum: usize = 0;
+    for i in 0..n {
+        sum += f(i);
+    }
+    return sum;
+}
+
+fn compose[F: Fn(i32) -> i32, G: Fn(i32) -> i32](f: F, g: G) -> i32 {
+    let both: i32 = f(g(7));
+    return both + f(0);
+}
+
+@test
+fn nested_closures() {
+    let a: i32 = 3;
+    let result: i32 = compose(
+        fn [a] (x: i32) -> i32 {
+            let inner: i32 = compose(
+                fn [a] (y: i32) -> i32 {
+                    return y + a;
+                },
+                fn (y: i32) -> i32 {
+                    return y;
+                },
+            );
+            return x * inner;
+        },
+        fn [a] (x: i32) -> i32 {
+            return x - a;
+        },
+    );
+    assert(result == 4 * 13);
+}
+
+struct Handler {
+    name: String,
+    action: fn(i32, i32) -> i32,
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn multiply(a: i32, b: i32) -> i32 {
+    return a * b;
+}
+
+@test
+fn functions_in_data() effects [alloc, trap] {
+    var handlers: Vec[Handler] = Vec.new();
+    handlers.push(Handler(name: String.from("add"), action: add));
+    handlers.push(Handler(name: String.from("mul"), action: multiply));
+    var sum: i32 = 0;
+    for h in handlers.span() {
+        if h.name.as_str() != "" {
+            sum = h.action(sum + 2, 5);
+        }
+    }
+    assert(sum == 45);
+    let table: [fn(i32, i32) -> i32; 2] = [multiply, add];
+    assert(table[0](3, 4) == 12 and table[1](3, 4) == 7);
+}
+
+fn owned(text: String) -> usize {
+    let count: usize = once(fn [text] () -> usize {
+        return text.len();
+    });
+    return count;
+}
+
+fn once[F: FnOnce() -> usize](f: F) -> usize {
+    return f();
+}
+
+@test
+fn moved_into_a_closure() effects [alloc, trap] {
+    assert(owned(String.from("twelve chars")) == 12);
+}
+
+fn each[F: FnMut(u32)](values: Span[u32], f: &mut F) {
+    for v in values {
+        f(*v);
+    }
+}
+
+/// A type parameter for a callable takes closures that borrow, without saying so (TYP-30).
+@test
+fn closures_that_borrow() {
+    let values: [u32; 3] = [4, 1, 7];
+    var sum: u32 = 0;
+    var most: u32 = 0;
+    each(values.span(), &mut fn [&mut sum, &mut most] (v: u32) {
+        *sum += v;
+        *most = v > *most ? v : *most;
+    });
+    assert(sum == 12 and most == 7);
+}
+
+struct Wait {
+    left: u32,
+}
+
+/// What a captured borrow leads to is lent, and not the borrow (SYN-37), also again and again in a loop.
+fn attempts[F: FnMut(u32) fails Wait -> u32](times: u32, action: &mut F) fails Wait -> u32 {
+    var i: u32 = 0;
+    loop {
+        let done: Result[u32, Wait] = Result.catching(fn [&mut action, i] () fails Wait -> u32 {
+            return try action(i);
+        });
+        i += 1;
+        match done {
+            Result.ok(v) => {
+                return v;
+            }
+            Result.err(e) if i == times => {
+                fail e;
+            }
+            _ => {
+            }
+        }
+    }
+}
+
+fn run_twice[F: FnMut()](f: &mut F) {
+    f();
+    f();
+}
+
+fn count_in(total: &mut u32, step: &u32) {
+    run_twice(&mut fn [&mut total, &step] () {
+        *total += *step;
+    });
+}
+
+@test
+fn borrows_that_are_captured() {
+    var calls: u32 = 0;
+    let got: u32 = attempts(5, &mut fn [&mut calls] (i: u32) fails Wait -> u32 {
+        *calls += 1;
+        if i < 2 {
+            fail Wait(left: 2 - i);
+        }
+        return i * 10;
+    }) catch _ => 0;
+    assert(got == 20 and calls == 3);
+    let left: u32 = attempts(2, &mut fn (i: u32) fails Wait -> u32 {
+        fail Wait(left: 9 - i);
+    }) catch e => e.left;
+    assert(left == 8);
+    count_in(&mut calls, &5);
+    assert(calls == 13);
+}
+
+trait Action {
+    fn act(&self) -> u32;
+}
+
+struct Call[F] {
+    f: F,
+}
+
+impl[F: Fn() -> u32] Action for Call[F] {
+    fn act(&self) -> u32 {
+        return self.f();
+    }
+}
+
+/// `static F` stands for the callables that borrow nothing, which can be kept.
+fn later[F: Fn() -> u32](all: &mut Vec[Box[dyn Action]], f: static F) effects [alloc, trap] {
+    all.push(Box.new(Call(f: f)));
+}
+
+@test
+fn callables_that_are_kept() effects [alloc, trap] {
+    var all: Vec[Box[dyn Action]] = Vec.new();
+    for i in 0_u32..3 {
+        later(&mut all, fn [i] () -> u32 {
+            return i * i;
+        });
+    }
+    later(&mut all, fn () -> u32 {
+        return 100;
+    });
+    var sum: u32 = 0;
+    for a in all.span() {
+        sum += a.act();
+    }
+    assert(sum == 105);
+}
+
+fn set(place: &mut u32, value: u32) fails Wait {
+    if value > 9 {
+        fail Wait(left: value);
+    }
+    *place = value;
+}
+
+/// The handler of a call without a result can simply end (ERR-6).
+@test
+fn failures_that_do_not_matter() {
+    var x: u32 = 1;
+    set(&mut x, 5) catch _ {
+    };
+    assert(x == 5);
+    set(&mut x, 50) catch _ {
+    };
+    set(&mut x, 60) catch e {
+        x += e.left;
+    };
+    assert(x == 65);
+}

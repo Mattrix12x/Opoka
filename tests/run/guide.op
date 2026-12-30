@@ -1,0 +1,223 @@
+//! Everything that `docs/GUIDE.md` says about numbers and about the library.
+
+use alloc.deque.VecDeque;
+use alloc.rc.Rc;
+use core.cell.Cell;
+
+@test
+fn from_one_number_to_another() {
+    let small: u32 = 300;
+    let big: u64 = 5000000000;
+    let size: usize = 7;
+    let below: i64 = -4;
+    assert(u64.from(small) == 300 and i64.from(small) == 300 and usize.from(small) == 300);
+    assert(f64.from(small) == 300.0 and u64.from(size) == 7);
+    assert(u32.truncate(big) == 705032704 and u8.truncate(small) == 44);
+    assert(u32.try_from(big) == Option.none and u32.try_from(size) == Option.some(7));
+    assert(u32.saturate(big) == 4294967295 and u32.saturate(below) == 0);
+    assert(
+        f64.round_from(big) == 5000000000.0 and f64.round_from(size) == 7.0 and f64.round_from(
+            below,
+        ) == -4.0,
+    );
+    assert(i64.saturate(-2.75) == -2 and u8.saturate(1000.0) == 255);
+    assert(u32.from('a') == 97 and char.try_from(97_u32) == Option.some('a'));
+    assert(f64.round_from(big + 1) / f64.round_from(2_u32) == 2500000000.5);
+    assert(size.checked_sub(8).is_none() and size.wrapping_sub(8) == usize.MAX);
+    assert(size.checked_add(1) == Option.some(8) and size.checked_mul(2) == Option.some(14));
+    assert(size.checked_div(0) == Option.none and below.checked_neg() == Option.some(4));
+}
+
+@test
+fn methods_of_numbers() {
+    let below: i64 = -4;
+    let bits: u32 = 40;
+    assert(below.abs() == 4 and below.min(3) == -4 and bits.max(41) == 41 and bits.pow(2) == 1600);
+    assert(bits.count_ones() == 2 and bits.leading_zeros() == 26 and bits.trailing_zeros() == 3);
+    assert(bits.rotate_left(30) == 10 and u32.MAX == 4294967295 and i64.MIN < below);
+    let f: f64 = 2.25;
+    let none: f64 = 0.0 / 0.0;
+    assert(f.sqrt() == 1.5 and f.floor() == 2.0 and f.ceil() == 3.0 and f.round() == 2.0);
+    assert(none.is_nan() and not f.is_nan() and f.max(3.0) == 3.0);
+    let read: u64 = "120".parse() catch _ => 0;
+    let signed: i64 = "-7".parse() catch _ => 0;
+    let failed: u64 = "12x".parse() catch _ => 1;
+    assert(read == 120 and signed == -7 and failed == 1);
+}
+
+@test
+fn iterators() {
+    let v: [u32; 5] = [3, 8, 1, 9, 4];
+    let large: u32 = v.span().iter().map(fn (x: &u32) -> u32 {
+        return *x * 2;
+    }).filter(fn (x: &u32) -> bool {
+        return *x > 7;
+    }).take(2).fold(0, fn (sum: u32, x: u32) -> u32 {
+        return sum + x;
+    });
+    assert(large == 16 + 18);
+    var limit: u32 = 9;
+    let all: bool = v.span().iter().all(fn [&limit] (x: &u32) -> bool {
+        return *x <= *limit;
+    });
+    limit = 10;
+    let any: bool = v.span().iter().any(fn [&limit] (x: &u32) -> bool {
+        return *x == *limit;
+    });
+    assert(all and not any and v.span().iter().count() == 5);
+}
+
+@test
+fn options() {
+    var x: Option[u32] = Option.some(3);
+    let empty: Option[u32] = Option.none;
+    assert(x.is_some() and empty.is_none() and (empty orelse 5) == 5);
+    match x.as_mut() {
+        Option.some(n) => {
+            *n += 1;
+        }
+        Option.none => {
+        }
+    }
+    assert(x.as_ref() == Option.some(&4) and x.as_ref().copied() == Option.some(4));
+    assert(
+        x.map(fn (n: u32) -> u32 {
+            return n * 2;
+        }) == Option.some(8),
+    );
+    assert(x.take() == Option.some(4) and x == Option.none and empty.unwrap_or(6) == 6);
+}
+
+@test
+fn vectors_and_views() effects [alloc, trap] {
+    var v: Vec[i32] = Vec.with_capacity(4);
+    assert(v.is_empty() and v.first() == Option.none);
+    for n in 0..5 {
+        v.push(i32.truncate(n * n));
+    }
+    assert(v.len() == 5 and v[2] == 4 and v[1..3].len() == 2);
+    assert(
+        v.get(9) == Option.none and v.first() == Option.some(&0) and v.last() == Option.some(&16),
+    );
+    v.insert(1, 50);
+    assert(
+        v.remove(1) == 50 and v.swap_remove(0) == 0 and v[0] == 16 and v.pop() == Option.some(9),
+    );
+    v.truncate(2);
+    let more: [i32; 3] = [7, -7, 3];
+    v.extend(more.span());
+    let expected: [i32; 5] = [16, 1, 7, -7, 3];
+    assert(v.span() == expected.span());
+    let s: Span[i32] = v.span();
+    assert(not s.is_empty() and s.len() == 5 and s.get(1) == Option.some(&1));
+    assert(
+        s.first() == Option.some(&16) and s.last() == Option.some(&3) and s.contains(
+            &7,
+        ) and s.starts_with(expected.span()[0..2]),
+    );
+    let (left, right) = s.split_at(2);
+    assert(left.len() == 2 and right[0] == 7);
+    var sum: i32 = 0;
+    for (i, x) in s.iter().enumerate() {
+        sum += i32.truncate(i) * *x;
+    }
+    assert(sum == 1 + 14 - 21 + 12);
+    let m: SpanMut[i32] = v.span_mut();
+    m.sort();
+    m.swap(0, 1);
+    m[2] = 100;
+    assert(m.len() == 5 and m.as_span()[0] == 1 and m.as_span()[1] == -7 and m.as_span()[2] == 100);
+    let (front, back) = v.span_mut().split_at_mut(2);
+    let first: SpanMut[i32] = front;
+    let rest: SpanMut[i32] = back;
+    first[0] = rest[0];
+    rest.fill(2);
+    first.copy_from(expected.span()[3..5]);
+    assert(v[0] == -7 and v[1] == 3 and v[4] == 2);
+    v.clear();
+    assert(v.is_empty());
+}
+
+@test
+fn texts() effects [alloc, trap] {
+    let t: str = " a-b-c ";
+    assert(t.len() == 7 and not t.is_empty() and t.trim() == "a-b-c" and t[1..3] == "a-");
+    assert(
+        t.find("b") == Option.some(3) and t.contains("-c") and t.starts_with(" a") and t.ends_with(
+            "c ",
+        ),
+    );
+    assert(t.as_bytes()[1] == b'a' and t.as_bytes().len() == 7);
+    var count: usize = 0;
+    for part in t.trim().split('-') {
+        count += part.len();
+    }
+    for c in t.chars() {
+        if c.is_whitespace() or c.is_ascii_alphabetic() {
+            count += 10;
+        }
+    }
+    for b in t.bytes() {
+        count += b == b'-' ? 100 : 0;
+    }
+    assert(count == 3 + 50 + 200);
+    assert(
+        '7'.to_digit(10) == Option.some(7) and '7'.is_ascii_digit() and 'x'.to_digit(
+            10,
+        ) == Option.none,
+    );
+    var s: String = String.new();
+    assert(s.is_empty());
+    s.push(char.from(b'x'));
+    s.push_str("yz");
+    s.write(f"{1 == 2} {count + 1}");
+    assert(s.as_str() == "xyzfalse 254" and s.len() == 12 and s.pop() == Option.some('4'));
+    s.clear();
+    assert(
+        s.len() == 0 and String.from("ab").as_str() == "ab" and String.format(
+            f"{count}",
+        ).as_str() == "253",
+    );
+}
+
+struct Pair {
+    a: String,
+    b: u32,
+}
+
+@test
+fn boxes_and_places() effects [alloc, trap] {
+    var p: Box[Pair] = Box.new(Pair(a: String.from("old"), b: 1));
+    p.b += 1;
+    let old: String = core.mem.replace(&mut p.a, String.from("new"));
+    assert(old.as_str() == "old" and p.a.as_str() == "new" and p.b == 2);
+    var n: Box[u32] = Box.new(5);
+    *n += 1;
+    var other: u32 = 9;
+    core.mem.swap(&mut *n, &mut other);
+    assert(*n == 9 and other == 6);
+    assert(n.into_inner() == 9 and p.into_inner().b == 2 and other.rotate_right(1) == 3);
+}
+
+@test
+fn queues_and_shared_values() effects [alloc, trap] {
+    var d: VecDeque[u32] = VecDeque.new();
+    d.push_back(2);
+    d.push_front(1);
+    d.push_back(3);
+    assert(d.len() == 3 and d[1] == 2 and d.get(5).is_none());
+    assert(d.front() == Option.some(&1) and d.back() == Option.some(&3));
+    assert(d.pop_front() == Option.some(1) and d.pop_back() == Option.some(3));
+    let count: Rc[Cell[u32]] = Rc.new(Cell.new(5));
+    let other: Rc[Cell[u32]] = count.clone();
+    other.set(other.get() + 1);
+    assert(count.get() == 6 and (*count).get() == 6);
+    var sum: u32 = 0;
+    var v: Vec[u32] = Vec.new();
+    v.push(4);
+    v.push(5);
+    for x in v {
+        sum += x;
+    }
+    assert(sum == 9);
+}

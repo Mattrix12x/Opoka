@@ -1,0 +1,4 @@
+// expect: hint: a parameter of any type with a trait is generic
+fn draw(shape: impl Shape) {
+    shape.draw();
+}

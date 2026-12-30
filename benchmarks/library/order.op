@@ -1,0 +1,35 @@
+//! Sorts a million records by two of their fields, and three million numbers, with the library.
+
+use std.io;
+
+@derive(Copy, Clone)
+struct Record {
+    id: u32,
+    score: u32,
+    weight: f64,
+}
+
+fn main() effects [alloc, io, trap] {
+    var x: u32 = 2463534242;
+    var records: Vec[Record] = Vec.new();
+    var numbers: Vec[u64] = Vec.new();
+    for i in 0_u32..3000000 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        numbers.push(u64.from(x) * 0x1_0000_0001);
+        if i % 3 == 0 {
+            records.push(Record(id: i, score: x % 1000, weight: f64.from(i)));
+        }
+    }
+    records.sort_by(fn (a: &Record, b: &Record) -> core.cmp.Ordering {
+        return b.score.cmp(&a.score).then(a.id.cmp(&b.id));
+    });
+    numbers.sort();
+    var sum: u64 = 0;
+    for i in 0_usize..1000 {
+        let r: Record = records[i * 1000];
+        sum = sum.wrapping_mul(31).wrapping_add(u64.from(r.id ^ r.score)).wrapping_add(numbers[i * 3000]);
+    }
+    io.println(f"{sum}");
+}

@@ -1,0 +1,209 @@
+//! Numbers modulo 2^255 - 19, on which X25519 and Ed25519 are built. No step depends on their value.
+
+/// A number in five parts of 51 bits, which may be a little longer.
+@derive(Copy, Clone)
+internal struct Field {
+    internal parts: [u64; 5],
+}
+
+const MASK: u64 = 0x7_ffff_ffff_ffff;
+
+@inline(always)
+fn wide(a: u64, b: u64) effects [] -> u128 {
+    return u128.from(a).wrapping_mul(u128.from(b));
+}
+
+impl Field {
+    internal const ZERO: Field = Field(parts: [0; 5]);
+    internal const ONE: Field = Field(parts: [1, 0, 0, 0, 0]);
+
+    internal fn from_bytes(b: Span[u8]) -> Field {
+        var x: [u64; 4] = [0; 4];
+        for i in 0..32_usize {
+            x[i / 8] |= u64.from(b[i]) << u64.from(i % 8 * 8);
+        }
+        return Field(
+            parts: [
+                x[0] & MASK,
+                ((x[0] >> 51) | (x[1] << 13)) & MASK,
+                ((x[1] >> 38) | (x[2] << 26)) & MASK,
+                ((x[2] >> 25) | (x[3] << 39)) & MASK,
+                (x[3] >> 12) & MASK,
+            ],
+        );
+    }
+
+    internal fn to_bytes(self) -> [u8; 32] {
+        // Twice round, so that each part has 51 bits. Then the number is below 2^255, and 19 more shows whether it is
+        // below the modulus.
+        var h: [u64; 5] = self.reduced().reduced().parts;
+        var q: u64 = h[0].wrapping_add(19) >> 51;
+        for i in 1..5_usize {
+            q = h[i].wrapping_add(q) >> 51;
+        }
+        h[0] = h[0].wrapping_add(q.wrapping_mul(19));
+        for i in 0..4_usize {
+            h[i + 1] = h[i + 1].wrapping_add(h[i] >> 51);
+            h[i] &= MASK;
+        }
+        h[4] &= MASK;
+        let x: [u64; 4] = [
+            h[0] | (h[1] << 51),
+            (h[1] >> 13) | (h[2] << 38),
+            (h[2] >> 26) | (h[3] << 25),
+            (h[3] >> 39) | (h[4] << 12),
+        ];
+        var out: [u8; 32] = [0; 32];
+        for i in 0..32_usize {
+            out[i] = u8.truncate(x[i / 8] >> u64.from(i % 8 * 8));
+        }
+        return out;
+    }
+
+    /// Carries what is above 51 bits to the next part.
+    fn reduced(self) -> Field {
+        var h: [u64; 5] = self.parts;
+        for i in 0..4_usize {
+            h[i + 1] = h[i + 1].wrapping_add(h[i] >> 51);
+            h[i] &= MASK;
+        }
+        h[0] = h[0].wrapping_add((h[4] >> 51).wrapping_mul(19));
+        h[4] &= MASK;
+        return Field(parts: h);
+    }
+
+    internal fn plus(self, b: Field) -> Field {
+        var h: [u64; 5] = self.parts;
+        for i in 0..5_usize {
+            h[i] = h[i].wrapping_add(b.parts[i]);
+        }
+        return Field(parts: h).reduced();
+    }
+
+    internal fn minus(self, b: Field) -> Field {
+        // Four times the modulus first, so that no part goes below 0
+        var h: [u64; 5] = self.parts;
+        for i in 0..5_usize {
+            h[i] = h[i].wrapping_add(
+                i == 0 ? 0x1f_ffff_ffff_ffb4 : 0x1f_ffff_ffff_fffc,
+            ).wrapping_sub(b.parts[i]);
+        }
+        return Field(parts: h).reduced();
+    }
+
+    internal fn negated(self) -> Field {
+        return Field.ZERO.minus(self);
+    }
+
+    internal fn times(self, other: Field) -> Field {
+        let (a, b): (&[u64; 5], &[u64; 5]) = (&self.parts, &other.parts);
+        let (a0, a1, a2, a3, a4) = (a[0], a[1], a[2], a[3], a[4]);
+        let (b0, b1, b2, b3, b4) = (b[0], b[1], b[2], b[3], b[4]);
+        let (c1, c2, c3, c4) = (
+            b1.wrapping_mul(19),
+            b2.wrapping_mul(19),
+            b3.wrapping_mul(19),
+            b4.wrapping_mul(19),
+        );
+        let r0: u128 = wide(a0, b0).wrapping_add(wide(a1, c4)).wrapping_add(
+            wide(a2, c3),
+        ).wrapping_add(wide(a3, c2)).wrapping_add(wide(a4, c1));
+        let r1: u128 = wide(a0, b1).wrapping_add(wide(a1, b0)).wrapping_add(
+            wide(a2, c4),
+        ).wrapping_add(wide(a3, c3)).wrapping_add(wide(a4, c2));
+        let r2: u128 = wide(a0, b2).wrapping_add(wide(a1, b1)).wrapping_add(
+            wide(a2, b0),
+        ).wrapping_add(wide(a3, c4)).wrapping_add(wide(a4, c3));
+        let r3: u128 = wide(a0, b3).wrapping_add(wide(a1, b2)).wrapping_add(
+            wide(a2, b1),
+        ).wrapping_add(wide(a3, b0)).wrapping_add(wide(a4, c4));
+        let r4: u128 = wide(a0, b4).wrapping_add(wide(a1, b3)).wrapping_add(
+            wide(a2, b2),
+        ).wrapping_add(wide(a3, b1)).wrapping_add(wide(a4, b0));
+        let s1: u128 = r1.wrapping_add(r0 >> 51);
+        let s2: u128 = r2.wrapping_add(s1 >> 51);
+        let s3: u128 = r3.wrapping_add(s2 >> 51);
+        let s4: u128 = r4.wrapping_add(s3 >> 51);
+        let low: u64 = (u64.truncate(r0) & MASK).wrapping_add(
+            u64.truncate(s4 >> 51).wrapping_mul(19),
+        );
+        return Field(
+            parts: [
+                low & MASK,
+                (u64.truncate(s1) & MASK).wrapping_add(low >> 51),
+                u64.truncate(s2) & MASK,
+                u64.truncate(s3) & MASK,
+                u64.truncate(s4) & MASK,
+            ],
+        );
+    }
+
+    internal fn squared(self) -> Field {
+        return self.times(self);
+    }
+
+    /// The number to the power of 2^n.
+    fn squared_often(self, n: u32) -> Field {
+        var x: Field = self;
+        for _ in 0..n {
+            x = x.squared();
+        }
+        return x;
+    }
+
+    /// The powers x^(2^250 - 1) and x^11, from which the others are made.
+    fn powers(self) -> (Field, Field) {
+        let x2: Field = self.squared();
+        let x9: Field = x2.squared_often(2).times(self);
+        let x11: Field = x9.times(x2);
+        let a5: Field = x11.squared().times(x9);
+        let a10: Field = a5.squared_often(5).times(a5);
+        let a20: Field = a10.squared_often(10).times(a10);
+        let a40: Field = a20.squared_often(20).times(a20);
+        let a50: Field = a40.squared_often(10).times(a10);
+        let a100: Field = a50.squared_often(50).times(a50);
+        let a200: Field = a100.squared_often(100).times(a100);
+        return (a200.squared_often(50).times(a50), x11);
+    }
+
+    /// 1 / x, or 0 for 0.
+    internal fn inverse(self) -> Field {
+        let (a, x11) = self.powers();
+        return a.squared_often(5).times(x11);
+    }
+
+    /// x^((p - 5) / 8), which leads to a root.
+    internal fn root_power(self) -> Field {
+        let (a, _) = self.powers();
+        return a.squared_often(2).times(self);
+    }
+
+    /// Exchanges two numbers if `yes` is 1, and does the same work if it is 0.
+    internal fn swap(a: &mut Field, b: &mut Field, yes: u64) {
+        let mask: u64 = yes.wrapping_neg();
+        for i in 0..5_usize {
+            let x: u64 = (a.parts[i] ^ b.parts[i]) & mask;
+            a.parts[i] ^= x;
+            b.parts[i] ^= x;
+        }
+    }
+
+    /// This number, or `other` if `yes` is 1.
+    internal fn or_other(self, other: Field, yes: u64) -> Field {
+        var a: Field = self;
+        let mask: u64 = yes.wrapping_neg();
+        for i in 0..5_usize {
+            a.parts[i] ^= (a.parts[i] ^ other.parts[i]) & mask;
+        }
+        return a;
+    }
+
+    internal fn is(self, other: Field) -> bool {
+        return crypto.digest.equal(self.to_bytes().span(), other.to_bytes().span());
+    }
+
+    /// 1 if the number is odd.
+    internal fn is_odd(self) -> u64 {
+        return u64.from(self.to_bytes()[0] & 1);
+    }
+}

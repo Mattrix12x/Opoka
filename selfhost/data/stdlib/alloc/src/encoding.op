@@ -1,0 +1,152 @@
+//! Bytes as text: hexadecimal digits, Base64, and a listing for people.
+//!
+//!     hex(b"\x0a\xff") == "0aff"        from_hex("0AFF") gives the bytes back
+//!     base64(b"hello") == "aGVsbG8="    from_base64("aGVsbG8=") gives the bytes back
+
+use core.num.ParseError;
+
+const DIGITS: static Span[u8] = b"0123456789abcdef";
+
+const PLAIN: static Span[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+const URL: static Span[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Two digits for each byte.
+pub fn hex(bytes: Span[u8]) effects [alloc, trap] -> String {
+    var all: String = String.with_capacity(bytes.len() * 2);
+    for b in bytes {
+        all.push(char.from(DIGITS[usize.from(*b >> 4)]));
+        all.push(char.from(DIGITS[usize.from(*b & 15)]));
+    }
+    return all;
+}
+
+/// The bytes that `hex` was given. Large letters are digits too.
+pub fn from_hex(text: str) fails ParseError effects [alloc, trap] -> Vec[u8] {
+    let t: Span[u8] = text.as_bytes();
+    var all: Vec[u8] = Vec.with_capacity(t.len() / 2);
+    for i in (0..t.len()).step_by(2) {
+        let high: u8 = digit(t[i]) orelse fail ParseError.bad_digit(position: i);
+        let second: u8 = *(t.get(i + 1) orelse fail ParseError.bad_digit(position: i));
+        let low: u8 = digit(second) orelse fail ParseError.bad_digit(position: i + 1);
+        all.push((high << 4) | low);
+    }
+    return all;
+}
+
+fn digit(c: u8) effects [] -> Option[u8] {
+    return match char.from(c).to_digit(16) {
+        Option.some(d) => Option.some(u8.truncate(d)),
+        Option.none => Option.none,
+    };
+}
+
+/// Base64 with `+` and `/`, and with `=` at the end.
+pub fn base64(bytes: Span[u8]) effects [alloc, trap] -> String {
+    return encode(bytes, PLAIN, true);
+}
+
+/// Base64 for addresses and names of files: with `-` and `_`, and without `=`.
+pub fn base64_url(bytes: Span[u8]) effects [alloc, trap] -> String {
+    return encode(bytes, URL, false);
+}
+
+fn encode(bytes: Span[u8], letters: Span[u8], filled: bool) effects [alloc, trap] -> String {
+    var all: String = String.with_capacity(bytes.len() / 3 * 4 + 4);
+    for part in bytes.chunks(3) {
+        var three: u32 = 0;
+        for i in 0..3_usize {
+            three = (three << 8) | u32.from(part.get(i).copied() orelse 0);
+        }
+        for i in 0..4_u32 {
+            if usize.from(i) <= part.len() {
+                all.push(char.from(letters[usize.from((three >> (18 - 6 * i)) & 63)]));
+            } else if filled {
+                all.push('=');
+            }
+        }
+    }
+    return all;
+}
+
+/// The bytes that `base64` or `base64_url` was given. The `=` at the end may be missing. Anything else that these
+/// functions do not write is an error: spaces, line breaks, or bits after the last byte.
+pub fn from_base64(text: str) fails ParseError effects [alloc, trap] -> Vec[u8] {
+    let t: Span[u8] = text.as_bytes();
+    var end: usize = t.len();
+    while end > 0 and t.len() - end < 2 and (t.len() & 3) == 0 and t[end - 1] == b'=' {
+        end -= 1;
+    }
+    var all: Vec[u8] = Vec.with_capacity(end / 4 * 3 + 2);
+    var bits: u32 = 0;
+    var count: u32 = 0;
+    for i in 0..end {
+        let c: u8 = t[i];
+        let v: u8 = value(c) orelse fail ParseError.bad_digit(position: i);
+        bits = (bits << 6) | u32.from(v);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            all.push(u8.truncate(bits >> count));
+            bits = bits & ((1 << count) - 1);
+        }
+    }
+    if count == 6 or bits != 0 {
+        fail ParseError.bad_digit(position: end - 1);
+    }
+    return all;
+}
+
+fn value(c: u8) effects [] -> Option[u8] {
+    if c.is_ascii_uppercase() {
+        return Option.some(c.wrapping_sub(65));
+    }
+    if c.is_ascii_lowercase() {
+        return Option.some(c.wrapping_sub(71));
+    }
+    if c.is_ascii_digit() {
+        return Option.some(c.wrapping_add(4));
+    }
+    match c {
+        0x2b | 0x2d => {
+            return Option.some(62);
+        }
+        0x2f | 0x5f => {
+            return Option.some(63);
+        }
+        _ => {
+            return Option.none;
+        }
+    }
+}
+
+/// A listing of bytes for people, 16 in a line, with their positions and with those that are ASCII as text:
+///
+///     00000000  68 65 6c 6c 6f 0a                                 |hello.|
+pub fn dump(bytes: Span[u8]) effects [alloc, trap] -> String {
+    var all: String = String.new();
+    var at: usize = 0;
+    for line in bytes.chunks(16) {
+        all.write(f"{at:08x} ");
+        for i in 0..16_usize {
+            if i == 8 {
+                all.push(' ');
+            }
+            match line.get(i) {
+                Option.some(b) => {
+                    all.write(f" {*b:02x}");
+                }
+                Option.none => {
+                    all.push_str("   ");
+                }
+            }
+        }
+        all.push_str("  |");
+        for b in line {
+            all.push(*b >= 0x20 and *b < 0x7f ? char.from(*b) : '.');
+        }
+        all.push_str("|\n");
+        at += 16;
+    }
+    return all;
+}
