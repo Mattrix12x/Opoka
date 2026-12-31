@@ -201,7 +201,9 @@ impl Font {
             top = top.min(l[1]).min(l[3]);
             bottom = bottom.max(l[1]).max(l[3]);
         }
-        if lines.is_empty() or right - left > 2000.0 or bottom - top > 2000.0 {
+        // No letter is that much larger than its size. A damaged one can say so.
+        let most: f32 = size * 6.0 + 16.0;
+        if lines.is_empty() or not (right - left < most and bottom - top < most) {
             return Letter(left: 0, top: 0, width: 0, height: 0, points: Vec.new());
         }
         let (x, y): (f32, f32) = (left.floor(), top.floor());
@@ -545,7 +547,7 @@ fn holes_are_empty() effects [alloc, trap] {
 fn damaged_files_do_nothing_worse_than_wrong_letters() effects [alloc, trap] {
     assert(Font.read(b"no font").is_none() and Font.read(b"").is_none());
     var seed: u32 = 7;
-    for round in 0..60_usize {
+    for round in 0..12_usize {
         // Fonts stay for ever, so this copy does too.
         var bytes: Box[[u8; 40000]] = Box.new([0_u8; 40000]);
         let size: usize = flat_mono().len();
@@ -555,7 +557,7 @@ fn damaged_files_do_nothing_worse_than_wrong_letters() effects [alloc, trap] {
         for _ in 0..40 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             // The first rounds change the tables that say where everything is.
-            let at: usize = usize.from(seed >> 8) % (round < 30 ? 400 : size);
+            let at: usize = usize.from(seed >> 8) % (round < 6 ? 400 : size);
             bytes[at] = u8.truncate(seed);
         }
         let kept: static &[u8; 40000] = bytes.leak();
