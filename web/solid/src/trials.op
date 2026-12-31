@@ -1,0 +1,226 @@
+//! What happens in the world, against what happens in reality.
+
+use solid.Body;
+use solid.Ground;
+use solid.Id;
+use solid.World;
+use solid.space.Turn;
+use solid.space.Vec3;
+use solid.space.at;
+use solid.touch.Shape;
+
+const STEP: f32 = 1.0 / 60.0;
+
+fn with_floor() effects [alloc, trap] -> World {
+    var w: World = World.new();
+    w.add(Body.fixed(Shape.block(at(50.0, 0.5, 50.0)), at(0.0, -0.5, 0.0)));
+    return w;
+}
+
+fn run(w: &mut World, seconds: f32) effects [alloc, trap] {
+    for _ in 0..u32.saturate(seconds * 60.0 + 0.5) {
+        w.step(STEP);
+    }
+}
+
+@test
+fn what_falls_falls_as_fast_as_it_should() effects [alloc, trap] {
+    var w: World = with_floor();
+    var b: Body = Body.new(Shape.ball(0.5), at(0.0, 30.5, 0.0), 1000.0);
+    b.drag = 0.0;
+    b.bounce = 0.8;
+    let ball: Id = w.add(b);
+    run(&mut w, 1.0);
+    // Half of 9.81 metres in the first second.
+    assert((w.get(ball).place.y - 25.6).abs() < 0.1 and (w.get(ball).speed.y + 9.81).abs() < 0.01);
+    // It comes back up to 0.8 times 0.8 of the height.
+    var highest: f32 = 0.0;
+    var has_hit: bool = false;
+    for _ in 0..300 {
+        w.step(STEP);
+        if not w.hits.is_empty() and not has_hit {
+            has_hit = true;
+            assert((w.hits[0].speed - 24.3).abs() < 0.4 and w.hits[0].b == ball);
+        }
+        if has_hit {
+            highest = highest.max(w.get(ball).place.y - 0.5);
+        }
+    }
+    assert(has_hit and (highest - 19.2).abs() < 0.6);
+}
+
+@test
+fn a_tower_stands() effects [alloc, trap] {
+    var w: World = with_floor();
+    var tower: Vec[Id] = Vec.new();
+    for i in 0..10_u32 {
+        tower.push(
+            w.add(
+                Body.new(
+                    Shape.block(at(0.5, 0.5, 0.5)),
+                    at(0.0, 0.5 + f32.round_from(i), 0.0),
+                    600.0,
+                ),
+            ),
+        );
+    }
+    run(&mut w, 10.0);
+    // Each one is a few millimetres in the one below it.
+    for (i, id) in tower.iter().enumerate() {
+        let b: &Body = w.get(*id);
+        assert(
+            b.place.minus(
+                at(0.0, 0.5 + f32.round_from(i), 0.0),
+            ).length() < 0.08 and b.speed.length() < 0.01,
+        );
+    }
+    // Something heavy and fast ends that.
+    var shot: Body = Body.new(Shape.ball(0.6), at(-10.0, 3.0, 0.1), 3000.0);
+    shot.speed = at(25.0, 2.0, 0.0);
+    w.add(shot);
+    run(&mut w, 4.0);
+    assert(w.get(tower[9]).place.y < 3.0);
+    for id in &w.all() {
+        assert(w.get(*id).place.y > -1.0 and w.get(*id).speed.length() < 30.0);
+    }
+}
+
+/// A slope of 30 degrees holds what grips more than 0.577.
+@test
+fn grip_holds_on_a_slope() effects [alloc, trap] {
+    for (grip, stays) in [(0.65_f32, true), (0.5, false)] {
+        var w: World = World.new();
+        let tilt: Turn = Turn.around(at(0.0, 0.0, 1.0), f32.PI / 6.0);
+        var slope: Body = Body.fixed(Shape.block(at(50.0, 0.5, 5.0)), Vec3.ZERO);
+        slope.turn = tilt;
+        slope.grip = grip;
+        w.add(slope);
+        var b: Body = Body.new(Shape.block(at(0.5, 0.25, 0.5)), tilt.of(at(0.0, 0.75, 0.0)), 600.0);
+        b.turn = tilt;
+        b.grip = grip;
+        b.drag = 0.0;
+        let id: Id = w.add(b);
+        run(&mut w, 2.0);
+        let way: f32 = w.get(id).place.minus(tilt.of(at(0.0, 0.75, 0.0))).length();
+        // What slides gains 9.81 * (sin 30° - 0.5 * cos 30°) = 0.657 metres in a second, each second.
+        assert(stays ? way < 0.05 : (way - 1.314).abs() < 0.1);
+    }
+}
+
+@test
+fn nothing_gets_faster_by_itself() effects [alloc, trap] {
+    // Without gravity, two balls that meet keep what they have together of mass times speed.
+    var w: World = World.new();
+    w.gravity = Vec3.ZERO;
+    var a: Body = Body.new(Shape.ball(0.5), at(-3.0, 0.0, 0.0), 1000.0);
+    var b: Body = Body.new(Shape.ball(1.0), at(3.0, 0.3, 0.0), 1000.0);
+    for x in [&mut a, &mut b] {
+        x.drag = 0.0;
+        x.bounce = 1.0;
+        x.grip = 0.0;
+    }
+    a.speed = at(4.0, 0.0, 0.0);
+    let (i, j): (Id, Id) = (w.add(a), w.add(b));
+    let (before, energy): (Vec3, f32) = (a.speed.times(1.0 / a.lightness), 8.0 / a.lightness);
+    run(&mut w, 3.0);
+    let (p, q): (&Body, &Body) = (w.get(i), w.get(j));
+    let after: Vec3 = p.speed.times(1.0 / p.lightness).plus(q.speed.times(1.0 / q.lightness));
+    let left: f32 = p.speed.dot(p.speed) / 2.0 / p.lightness + q.speed.dot(
+        q.speed,
+    ) / 2.0 / q.lightness;
+    assert(
+        p.speed.x < 0.0 and after.minus(
+            before,
+        ).length() < 0.01 * before.length() and (left / energy - 1.0).abs() < 0.02,
+    );
+}
+
+struct Hills {
+}
+
+impl Ground for Hills {
+    fn height(&self, x: f32, z: f32) -> f32 {
+        return (x * 0.3).sin() * 2.0 + (z * 0.2).cos() * 1.5;
+    }
+}
+
+@test
+fn hills_carry_what_lies_on_them() effects [alloc, trap] {
+    var w: World = World.new();
+    w.set_ground(Box.new(Hills()), 0.9);
+    for i in 0..20_u32 {
+        let (x, z): (f32, f32) = (f32.round_from(i % 5) * 3.0, f32.round_from(i / 5) * 3.0);
+        let shape: Shape = i % 2 == 0 ? Shape.ball(0.4) : Shape.block(at(0.4, 0.3, 0.6));
+        w.add(Body.new(shape, at(x, 6.0, z), 700.0));
+    }
+    run(&mut w, 12.0);
+    let hills: Hills = Hills();
+    for id in &w.all() {
+        let b: &Body = w.get(*id);
+        assert(b.place.y - hills.height(b.place.x, b.place.z) > 0.15);
+        assert(b.place.y < 5.0);
+    }
+    // Looking down from above finds the ground or what lies on it.
+    let (_, far): (Option[Id], f32) = w.look(
+        at(40.0, 20.0, 40.0),
+        at(0.0, -1.0, 0.0),
+        50.0,
+    ) orelse trap("there is ground everywhere");
+    assert((20.0 - far - hills.height(40.0, 40.0)).abs() < 0.01);
+}
+
+@test
+fn looking_finds_the_nearest_one() effects [alloc, trap] {
+    var w: World = World.new();
+    let far: Id = w.add(Body.fixed(Shape.block(at(1.0, 1.0, 1.0)), at(0.0, 0.0, -10.0)));
+    let near: Id = w.add(Body.fixed(Shape.ball(1.0), at(0.0, 0.5, -5.0)));
+    let (a, d): (Option[Id], f32) = w.look(Vec3.ZERO, at(0.0, 0.0, -1.0), 100.0) orelse trap(
+        "something is there",
+    );
+    assert(a == Option.some(near) and (d - 4.134).abs() < 0.001);
+    w.remove(near);
+    let (b, e): (Option[Id], f32) = w.look(Vec3.ZERO, at(0.0, 0.0, -1.0), 100.0) orelse trap(
+        "something is there",
+    );
+    assert(b == Option.some(far) and (e - 9.0).abs() < 0.001 and w.find(near).is_none());
+    // Its number is used again, and still nobody takes the new one for it.
+    let next: Id = w.add(Body.fixed(Shape.ball(1.0), at(0.0, 9.0, 0.0)));
+    assert(
+        next != near and w.find(near).is_none() and w.look(
+            Vec3.ZERO,
+            at(1.0, 0.0, 0.0),
+            100.0,
+        ).is_none(),
+    );
+}
+
+/// A heap of forty things, as one number. It is the same on every system, optimised or not.
+@test
+fn the_same_happens_everywhere() effects [alloc, trap] {
+    var w: World = with_floor();
+    var seed: u32 = 1;
+    for i in 0..40_u32 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let (x, z): (f32, f32) = (
+            f32.round_from(seed >> 24) / 128.0 - 1.0,
+            f32.round_from((seed >> 16) & 255) / 128.0 - 1.0,
+        );
+        var b: Body = Body.new(
+            i % 3 == 0 ? Shape.ball(0.35) : Shape.block(at(0.3, 0.4, 0.5)),
+            at(x, 1.0 + f32.round_from(i) * 0.7, z),
+            800.0,
+        );
+        b.spin = at(z * 3.0, 0.0, x * 3.0);
+        w.add(b);
+    }
+    run(&mut w, 6.0);
+    var sum: u32 = 0;
+    for id in &w.all() {
+        let b: &Body = w.get(*id);
+        assert(b.place.y > -0.51 and b.place.length() < 45.0);
+        for n in [b.place.x, b.place.y, b.place.z, b.turn.w] {
+            sum = sum.rotate_left(5) ^ n.to_bits();
+        }
+    }
+    assert(sum == 1_039_454_162);
+}

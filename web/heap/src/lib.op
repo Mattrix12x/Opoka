@@ -1,0 +1,253 @@
+//! Blocks and balls that fall on each other: what the packages `solid`, `flat` and `page` do together. A click throws a ball, the right button turns
+//! the camera, and `r` builds the wall again.
+//!
+//!     python3 web/make.py --opc compiler/target/release/opc web/heap heap.html
+
+use core.build;
+use flat.Sheet;
+use page.Program;
+use page.input;
+use page.input.Key;
+use page.picture;
+use page.picture.Blend;
+use page.picture.Kind;
+use page.picture.Mesh;
+use page.picture.Shader;
+use page.picture.Target;
+use page.picture.Texture;
+use page.sound.Sound;
+use solid.Body;
+use solid.Id;
+use solid.World;
+use solid.space.Matrix;
+use solid.space.Turn;
+use solid.space.Vec3;
+use solid.space.at;
+use solid.touch.Shape;
+
+const VERTEX: static Span[u8] = build.embed("shaders/thing.vert");
+
+const FRAGMENT: static Span[u8] = build.embed("shaders/thing.frag");
+
+const SHADOW: static Span[u8] = build.embed("shaders/shadow.frag");
+
+const COLOURS: [Vec3; 5] = [
+    Vec3(x: 0.85, y: 0.25, z: 0.12),
+    Vec3(x: 0.95, y: 0.62, z: 0.15),
+    Vec3(x: 0.10, y: 0.45, z: 0.55),
+    Vec3(x: 0.80, y: 0.76, z: 0.68),
+    Vec3(x: 0.35, y: 0.55, z: 0.25),
+];
+
+struct Heap {
+    world: World,
+    sheet: Sheet,
+    thing: Shader,
+    shadow: Shader,
+    block: Mesh,
+    ball: Mesh,
+    corners: [u32; 2],
+    far: Texture,
+    sun: Target,
+    knock: Sound,
+    turn: f32,
+    tilt: f32,
+}
+
+/// The six sides of a block from -1 to 1, or with `round` more often cut and moved onto a ball.
+fn sides(cuts: u32, round: bool) effects [alloc, trap] -> Vec[f32] {
+    var out: Vec[f32] = Vec.new();
+    let step: f32 = 2.0 / f32.round_from(cuts);
+    for axis in 0..3_u32 {
+        for side in [-1.0_f32, 1.0] {
+            for i in 0..cuts {
+                for j in 0..cuts {
+                    for (a, b) in [(0_u32, 0_u32), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)] {
+                        let (u, v): (f32, f32) = (
+                            (f32.round_from(i + a) * step - 1.0) * side,
+                            f32.round_from(j + b) * step - 1.0,
+                        );
+                        let p: Vec3 = axis == 0 ? at(side, u, v) : (axis == 1 ? at(v, side, u) : at(
+                            u,
+                            v,
+                            side,
+                        ));
+                        let n: Vec3 = axis == 0 ? at(side, 0.0, 0.0) : (axis == 1 ? at(
+                            0.0,
+                            side,
+                            0.0,
+                        ) : at(0.0, 0.0, side));
+                        out.extend((round ? p.unit() : p).array());
+                        out.extend((round ? p.unit() : n).array());
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+/// A short knock on wood.
+fn knock() effects [alloc, trap] -> Vec[f32] {
+    var out: Vec[f32] = Vec.new();
+    for i in 0..6000_u32 {
+        let t: f32 = f32.round_from(i) / 48000.0;
+        out.push(
+            ((t * 1500.0).sin() * (-t * 60.0).exp() + (t * 3900.0).sin() * (-t * 120.0).exp() * 0.5) * 0.7,
+        );
+    }
+    return out;
+}
+
+impl Heap {
+    fn build(&mut self) effects [alloc, trap] {
+        self.world = World.new();
+        var floor: Body = Body.fixed(Shape.block(at(40.0, 0.5, 40.0)), at(0.0, -0.5, 0.0));
+        floor.tag = 3;
+        self.world.add(floor);
+        for row in 0..9_u32 {
+            for i in 0..8_u32 {
+                let x: f32 = (f32.round_from(i) - 3.5) * 1.02 + (row % 2 == 0 ? 0.25 : -0.25);
+                var b: Body = Body.new(
+                    Shape.block(at(0.5, 0.25, 0.3)),
+                    at(x, 0.25 + 0.5 * f32.round_from(row), 0.0),
+                    600.0,
+                );
+                b.tag = (row * 3 + i * 7) % 5;
+                self.world.add(b);
+            }
+        }
+    }
+
+    fn eye(&self) effects [] -> Vec3 {
+        let (s, c): (f32, f32) = self.turn.sin_cos();
+        let (up, flat): (f32, f32) = self.tilt.sin_cos();
+        return at(s * flat, up, c * flat).times(14.0).plus(at(0.0, 1.5, 0.0));
+    }
+}
+
+/// Adds the numbers of a copy: a matrix whose last row has the colour.
+fn put(to: &mut Vec[f32], b: &Body, size: Vec3) effects [alloc, trap] {
+    let m: Matrix = Matrix.new(b.place, b.turn, size);
+    let c: Vec3 = COLOURS[usize.from(b.tag % 5)];
+    for (i, last) in [c.x, c.y, c.z].iter().enumerate() {
+        to.extend([m.numbers[i * 4], m.numbers[i * 4 + 1], m.numbers[i * 4 + 2], *last]);
+    }
+    to.extend(b.place.array());
+}
+
+impl Program for Heap {
+    fn frame(&mut self, seconds: f64) effects [alloc, io, trap] {
+        let mouse: input.Mouse = input.mouse();
+        if input.is_down(Key.mouse_right) {
+            self.turn -= f32.round_from(mouse.across) * 0.005;
+            self.tilt = (self.tilt + f32.round_from(mouse.down) * 0.005).clamp(0.03, 1.4);
+        }
+        if input.was_pressed(Key.r) {
+            self.build();
+        }
+        let (w, h): (u32, u32) = page.size();
+        let (width, height): (f32, f32) = (f32.round_from(w), f32.round_from(h));
+        let eye: Vec3 = self.eye();
+        let middle: Vec3 = at(0.0, 1.5, 0.0);
+        let angle: f32 = 0.8;
+        if input.was_pressed(Key.mouse_left) {
+            // Through the point that the mouse is on.
+            let front: Vec3 = middle.minus(eye).unit();
+            let right: Vec3 = front.cross(Vec3.UP).unit();
+            let half: f32 = (angle / 2.0).tan();
+            let (x, y): (f32, f32) = (
+                (f32.round_from(mouse.x) * 2.0 - width) / height * half,
+                (1.0 - f32.round_from(mouse.y) * 2.0 / height) * half,
+            );
+            let way: Vec3 = front.plus_times(right, x).plus_times(right.cross(front), y).unit();
+            var b: Body = Body.new(Shape.ball(0.45), eye.plus_times(way, 1.0), 1500.0);
+            b.speed = way.times(22.0);
+            b.bounce = 0.3;
+            b.tag = 1;
+            self.world.add(b);
+        }
+        self.world.advance(f32.round_from(seconds));
+        for hit in &self.world.hits {
+            if hit.speed > 1.0 {
+                self.knock.play(
+                    (hit.speed * 0.05).min(0.6),
+                    (hit.place.x * 0.1).clamp(-1.0, 1.0),
+                    0.8 + (hit.place.x * 7.0).fract().abs() * 0.5,
+                    false,
+                );
+            }
+        }
+
+        var blocks: Vec[f32] = Vec.new();
+        var balls: Vec[f32] = Vec.new();
+        for id in &self.world.all() {
+            let b: &Body = self.world.get(*id);
+            match b.shape {
+                Shape.block(size) => put(&mut blocks, b, size),
+                Shape.ball(r) => put(&mut balls, b, at(r, r, r)),
+                Shape.none => {
+                }
+            }
+        }
+        self.block.fill_copies(blocks.span());
+        self.ball.fill_copies(balls.span());
+
+        let to_sun: Vec3 = at(0.5, 0.75, 0.42).unit();
+        let sun: Matrix = Matrix.flat(56.0, 56.0, 1.0, 90.0).after(
+            &Matrix.look(to_sun.times(45.0), Vec3.ZERO, Vec3.UP),
+        );
+        let view: Matrix = Matrix.camera(angle, width / height, 0.1, 200.0).after(
+            &Matrix.look(eye, middle, Vec3.UP),
+        );
+        let sky: [f32; 3] = [0.20, 0.36, 0.62];
+        self.sun.begin();
+        picture.rules(true, Blend.cover, false);
+        picture.clear(1.0, 1.0, 1.0, 1.0);
+        self.shadow.set("view", sun.numbers.span());
+        self.shadow.set("sun", sun.numbers.span());
+        self.block.draw_copies(self.shadow, 0, self.corners[0], u32.truncate(blocks.len() / 15));
+        self.ball.draw_copies(self.shadow, 0, self.corners[1], u32.truncate(balls.len() / 15));
+
+        picture.SCREEN.begin();
+        picture.clear(0.52, 0.69, 0.86, 1.0);
+        self.thing.set("view", view.numbers.span());
+        self.thing.set("sun", sun.numbers.span());
+        self.thing.set("to_sun", to_sun.array().span());
+        self.thing.set("eye", eye.array().span());
+        self.thing.set("sky", sky.span());
+        self.thing.set_texture("shadow", 0, self.far);
+        self.block.draw_copies(self.thing, 0, self.corners[0], u32.truncate(blocks.len() / 15));
+        self.ball.draw_copies(self.thing, 0, self.corners[1], u32.truncate(balls.len() / 15));
+
+        self.sheet.begin(width, height);
+        self.sheet.block(20.0, 20.0, 330.0, 44.0, 10.0, [0.0, 0.0, 0.0, 0.45]);
+        self.sheet.text(36.0, 31.0, 17.0, [1.0, 1.0, 1.0, 0.95], "click: throw   r: build again");
+        self.sheet.end();
+    }
+}
+
+@export("start")
+extern "c" fn start() effects [alloc, io, trap] {
+    let (block, ball): (Mesh, Mesh) = (Mesh.new("33", "4443"), Mesh.new("33", "4443"));
+    let (flat_sides, round_sides): (Vec[f32], Vec[f32]) = (sides(1, false), sides(8, true));
+    block.fill(flat_sides.span());
+    ball.fill(round_sides.span());
+    let far: Texture = Texture.new(4096, 4096, Kind.distance, false, false);
+    var heap: Heap = Heap(
+        world: World.new(),
+        sheet: Sheet.new(flat.MONO) orelse trap("the font is there"),
+        thing: Shader.new(VERTEX, FRAGMENT),
+        shadow: Shader.new(VERTEX, SHADOW),
+        block: block,
+        ball: ball,
+        corners: [u32.truncate(flat_sides.len() / 6), u32.truncate(round_sides.len() / 6)],
+        far: far,
+        sun: Target.new(far, false),
+        knock: Sound.new(knock().span(), 1, 48000),
+        turn: 0.5,
+        tilt: 0.3,
+    );
+    heap.build();
+    page.run(Box.new(heap));
+}

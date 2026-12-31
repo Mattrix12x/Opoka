@@ -1,0 +1,354 @@
+//! Places, directions, turns and matrices for three dimensions. `y` is up, and `z` comes out of the screen.
+
+/// A place, or a direction with a length.
+@derive(Copy, Clone, PartialEq, Format, Default)
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// Three numbers as a place.
+pub fn at(x: f32, y: f32, z: f32) effects [] -> Vec3 {
+    return Vec3(x: x, y: y, z: z);
+}
+
+impl Vec3 {
+    pub const ZERO: Vec3 = Vec3(x: 0.0, y: 0.0, z: 0.0);
+
+    pub const UP: Vec3 = Vec3(x: 0.0, y: 1.0, z: 0.0);
+
+    pub fn plus(self, b: Vec3) effects [] -> Vec3 {
+        return Vec3(x: self.x + b.x, y: self.y + b.y, z: self.z + b.z);
+    }
+
+    pub fn minus(self, b: Vec3) effects [] -> Vec3 {
+        return Vec3(x: self.x - b.x, y: self.y - b.y, z: self.z - b.z);
+    }
+
+    pub fn times(self, by: f32) effects [] -> Vec3 {
+        return Vec3(x: self.x * by, y: self.y * by, z: self.z * by);
+    }
+
+    /// Each number with its own factor.
+    pub fn scaled(self, b: Vec3) effects [] -> Vec3 {
+        return Vec3(x: self.x * b.x, y: self.y * b.y, z: self.z * b.z);
+    }
+
+    /// `self` and `by` times `b`.
+    pub fn plus_times(self, b: Vec3, by: f32) effects [] -> Vec3 {
+        return Vec3(x: self.x + b.x * by, y: self.y + b.y * by, z: self.z + b.z * by);
+    }
+
+    pub fn back(self) effects [] -> Vec3 {
+        return Vec3(x: -self.x, y: -self.y, z: -self.z);
+    }
+
+    pub fn dot(self, b: Vec3) effects [] -> f32 {
+        return self.x * b.x + self.y * b.y + self.z * b.z;
+    }
+
+    /// What is at right angles to both.
+    pub fn cross(self, b: Vec3) effects [] -> Vec3 {
+        return Vec3(
+            x: self.y * b.z - self.z * b.y,
+            y: self.z * b.x - self.x * b.z,
+            z: self.x * b.y - self.y * b.x,
+        );
+    }
+
+    pub fn length(self) effects [] -> f32 {
+        return self.dot(self).sqrt();
+    }
+
+    /// The same direction with the length 1. What has no direction stays as it is.
+    pub fn unit(self) effects [] -> Vec3 {
+        let l: f32 = self.length();
+        return l > 1.0e-12 ? self.times(1.0 / l) : self;
+    }
+
+    /// Between both: 0 is `self`, and 1 is `b`.
+    pub fn towards(self, b: Vec3, part: f32) effects [] -> Vec3 {
+        return self.plus_times(b.minus(self), part);
+    }
+
+    pub fn array(self) effects [] -> [f32; 3] {
+        return [self.x, self.y, self.z];
+    }
+
+    /// Some direction at right angles to this one, which has the length 1.
+    pub fn aside(self) effects [] -> Vec3 {
+        let other: Vec3 = self.x.abs() < 0.6 ? Vec3(x: 1.0, y: 0.0, z: 0.0) : Vec3(
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        );
+        return self.cross(other).unit();
+    }
+}
+
+/// How something is turned. It is a quaternion.
+@derive(Copy, Clone, PartialEq, Format)
+pub struct Turn {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+impl Turn {
+    /// Not turned.
+    pub const NONE: Turn = Turn(x: 0.0, y: 0.0, z: 0.0, w: 1.0);
+
+    /// Turned around an axis of the length 1. Seen from its tip, more than 0 turns to the left.
+    pub fn around(axis: Vec3, angle: f32) effects [] -> Turn {
+        let (s, c): (f32, f32) = (angle / 2.0).sin_cos();
+        return Turn(x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c);
+    }
+
+    /// First `b`, then this one.
+    pub fn after(self, b: Turn) effects [] -> Turn {
+        return Turn(
+            x: self.w * b.x + self.x * b.w + self.y * b.z - self.z * b.y,
+            y: self.w * b.y - self.x * b.z + self.y * b.w + self.z * b.x,
+            z: self.w * b.z + self.x * b.y - self.y * b.x + self.z * b.w,
+            w: self.w * b.w - self.x * b.x - self.y * b.y - self.z * b.z,
+        );
+    }
+
+    /// The opposite turn.
+    pub fn back(self) effects [] -> Turn {
+        return Turn(x: -self.x, y: -self.y, z: -self.z, w: self.w);
+    }
+
+    pub fn of(self, v: Vec3) effects [] -> Vec3 {
+        let q: Vec3 = Vec3(x: self.x, y: self.y, z: self.z);
+        let t: Vec3 = q.cross(v).times(2.0);
+        return v.plus_times(t, self.w).plus(q.cross(t));
+    }
+
+    /// Where the three axes point.
+    pub fn axes(self) effects [] -> [Vec3; 3] {
+        return [self.of(at(1.0, 0.0, 0.0)), self.of(at(0.0, 1.0, 0.0)), self.of(at(0.0, 0.0, 1.0))];
+    }
+
+    /// Turned on for some seconds, with a spin in radians each second.
+    pub fn spun(self, spin: Vec3, seconds: f32) effects [] -> Turn {
+        let h: f32 = seconds / 2.0;
+        let d: Turn = Turn(x: spin.x * h, y: spin.y * h, z: spin.z * h, w: 0.0).after(self);
+        return Turn(x: self.x + d.x, y: self.y + d.y, z: self.z + d.z, w: self.w + d.w).unit();
+    }
+
+    pub fn unit(self) effects [] -> Turn {
+        let l: f32 = (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt();
+        return l > 1.0e-12 ? Turn(
+            x: self.x / l,
+            y: self.y / l,
+            z: self.z / l,
+            w: self.w / l,
+        ) : Turn.NONE;
+    }
+
+    /// Between both, along the shorter way. For small differences, such as between two pictures.
+    pub fn towards(self, b: Turn, part: f32) effects [] -> Turn {
+        let near: f32 = self.x * b.x + self.y * b.y + self.z * b.z + self.w * b.w < 0.0 ? -part : part;
+        let rest: f32 = 1.0 - part;
+        return Turn(
+            x: self.x * rest + b.x * near,
+            y: self.y * rest + b.y * near,
+            z: self.z * rest + b.z * near,
+            w: self.w * rest + b.w * near,
+        ).unit();
+    }
+}
+
+/// A matrix with 16 numbers, column by column, as shaders want it.
+@derive(Copy, Clone, PartialEq, Format)
+pub struct Matrix {
+    pub numbers: [f32; 16],
+}
+
+impl Matrix {
+    pub const NONE: Matrix = Matrix(
+        numbers: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    );
+
+    /// Something of a size, turned, at a place.
+    pub fn new(place: Vec3, turn: Turn, size: Vec3) effects [] -> Matrix {
+        let a: [Vec3; 3] = turn.axes();
+        let (x, y, z): (Vec3, Vec3, Vec3) = (
+            a[0].times(size.x),
+            a[1].times(size.y),
+            a[2].times(size.z),
+        );
+        return Matrix(
+            numbers: [
+                x.x,
+                x.y,
+                x.z,
+                0.0,
+                y.x,
+                y.y,
+                y.z,
+                0.0,
+                z.x,
+                z.y,
+                z.z,
+                0.0,
+                place.x,
+                place.y,
+                place.z,
+                1.0,
+            ],
+        );
+    }
+
+    /// First `b`, then this one.
+    pub fn after(&self, b: &Matrix) -> Matrix {
+        var out: [f32; 16] = [0.0; 16];
+        for column in 0..4_usize {
+            for row in 0..4_usize {
+                for i in 0..4_usize {
+                    out[column * 4 + row] += self.numbers[i * 4 + row] * b.numbers[column * 4 + i];
+                }
+            }
+        }
+        return Matrix(numbers: out);
+    }
+
+    /// What a camera sees: `angle` is how much from the top to the bottom, in radians, and `shape` the width of the picture by its height.
+    pub fn camera(angle: f32, shape: f32, near: f32, far: f32) effects [] -> Matrix {
+        let f: f32 = 1.0 / (angle / 2.0).tan();
+        return Matrix(
+            numbers: [
+                f / shape,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                f,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                (far + near) / (near - far),
+                -1.0,
+                0.0,
+                0.0,
+                2.0 * far * near / (near - far),
+                0.0,
+            ],
+        );
+    }
+
+    /// What the sun sees, for shadows: everything in a box around the middle, without perspective.
+    pub fn flat(width: f32, height: f32, near: f32, far: f32) effects [] -> Matrix {
+        return Matrix(
+            numbers: [
+                2.0 / width,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                2.0 / height,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                2.0 / (near - far),
+                0.0,
+                0.0,
+                0.0,
+                (far + near) / (near - far),
+                1.0,
+            ],
+        );
+    }
+
+    /// Moves the world so that `eye` is in the middle and looks at `to`.
+    pub fn look(eye: Vec3, to: Vec3, up: Vec3) effects [] -> Matrix {
+        let z: Vec3 = eye.minus(to).unit();
+        let x: Vec3 = up.cross(z).unit();
+        let y: Vec3 = z.cross(x);
+        return Matrix(
+            numbers: [
+                x.x,
+                y.x,
+                z.x,
+                0.0,
+                x.y,
+                y.y,
+                z.y,
+                0.0,
+                x.z,
+                y.z,
+                z.z,
+                0.0,
+                -x.dot(eye),
+                -y.dot(eye),
+                -z.dot(eye),
+                1.0,
+            ],
+        );
+    }
+
+    /// Where a place gets to in the picture, from -1 to 1 in each direction, and how far away it is. Less than 0 is behind the camera.
+    pub fn project(&self, p: Vec3) effects [] -> (Vec3, f32) {
+        let m: &[f32; 16] = &self.numbers;
+        let w: f32 = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+        let v: Vec3 = at(
+            m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
+            m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+            m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14],
+        );
+        return (v.times(1.0 / w), w);
+    }
+}
+
+fn near(a: Vec3, b: Vec3) effects [] -> bool {
+    return a.minus(b).length() < 1.0e-5;
+}
+
+@test
+fn turns_are_turns() {
+    let quarter: Turn = Turn.around(Vec3.UP, f32.PI / 2.0);
+    assert(
+        near(quarter.of(at(1.0, 0.0, 0.0)), at(0.0, 0.0, -1.0)) and near(
+            quarter.of(at(0.0, 0.0, 1.0)),
+            at(1.0, 0.0, 0.0),
+        ),
+    );
+    let tilt: Turn = Turn.around(at(1.0, 0.0, 0.0), 0.7);
+    let v: Vec3 = at(1.0, -2.0, 0.5);
+    assert(
+        near(tilt.after(quarter).of(v), tilt.of(quarter.of(v))) and near(
+            tilt.back().of(tilt.of(v)),
+            v,
+        ),
+    );
+    // A thousand small steps are one large one.
+    var t: Turn = Turn.NONE;
+    for _ in 0..1000 {
+        t = t.spun(at(0.0, 1.0, 0.0), f32.PI / 2000.0);
+    }
+    assert(near(t.of(v).minus(quarter.of(v)).times(0.01), Vec3.ZERO));
+}
+
+@test
+fn a_camera_sees_what_is_in_front_of_it() {
+    let see: Matrix = Matrix.camera(1.0, 1.5, 0.1, 100.0).after(
+        &Matrix.look(at(0.0, 2.0, 10.0), at(0.0, 2.0, 0.0), Vec3.UP),
+    );
+    let (middle, far): (Vec3, f32) = see.project(at(0.0, 2.0, 0.0));
+    assert(
+        middle.x.abs() < 0.001 and middle.y.abs() < 0.001 and middle.z < 1.0 and (far - 10.0).abs() < 0.001,
+    );
+    let (right, _): (Vec3, f32) = see.project(at(1.0, 3.0, 0.0));
+    assert(right.x > 0.0 and right.y > right.x and see.project(at(0.0, 2.0, 20.0)).1 < 0.0);
+    let moved: Matrix = Matrix.new(
+        at(1.0, 2.0, 3.0),
+        Turn.around(Vec3.UP, f32.PI),
+        at(2.0, 2.0, 2.0),
+    );
+    assert(near(moved.project(at(1.0, 0.0, 0.0)).0, at(-1.0, 2.0, 3.0)));
+}

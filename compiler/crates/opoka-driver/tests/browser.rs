@@ -184,8 +184,23 @@ fn the_package_for_pages_works() {
         let said = String::from_utf8([done.stdout, done.stderr].concat()).expect("UTF-8");
         assert!(said.starts_with(want), "{way:?}\n{said}");
     }
-    let (status, said) = opc(&["build", "--shared", "--target", "wasm64-none", "--release", "-o", &out, "../web/waves"]);
-    assert_eq!((status, said.as_str()), (0, ""));
+    for example in ["../web/waves", "../web/heap"] {
+        let (status, said) = opc(&["build", "--shared", "--target", "wasm64-none", "--release", "-o", &out, example]);
+        assert_eq!((status, said.as_str()), (0, ""));
+    }
+}
+
+/// `web/solid` and `web/flat` for the machine of the tests. In `windows.rs`, they have to calculate the same numbers.
+#[test]
+fn letters_and_solid_things_are_as_they_should_be() {
+    if !is_there() {
+        return;
+    }
+    for (package, count) in [("../web/solid", 12), ("../web/flat", 3)] {
+        let done = Command::new(env!("CARGO_BIN_EXE_opc")).env("OPC_CACHE", "off").current_dir(root().join("tests")).args(["test", "--release", package]).output().expect("opc runs");
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.ends_with(&format!("\n{count} passed, 0 failed\n")), "{said}");
+    }
 }
 
 /// The compiler in Opoka runs inside of a module (`opc.live`), with the stack that a browser has: texts are checked and run, and no text ends

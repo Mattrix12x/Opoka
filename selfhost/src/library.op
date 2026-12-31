@@ -63,16 +63,16 @@ pub static ALWAYS: [static str; 25] = ["alloc.boxed", "alloc.global", "alloc.str
 
 pub static ON_CALL: [static str; 2] = ["core.math", "core.whole"];
 
-pub fn on_call() effects [alloc, trap] -> static &HashMap[String, usize] {
-return NAMES.get_or_init(fn () -> HashMap[String, usize] {
-var names2: HashMap[String, usize] = HashMap[String, usize].new();
+pub fn on_call() effects [alloc, trap] -> static &HashMap[String, Vec[usize]] {
+return NAMES.get_or_init(fn () -> HashMap[String, Vec[usize]] {
+var names2: HashMap[String, Vec[usize]] = HashMap[String, Vec[usize]].new();
 for path in ON_CALL {
 let i: usize = (library_place(path) orelse trap("a module of the library"));
 for line in MODULES[i].1.lines() {
 let line2 = line.trim_start();
 match support.or_other(line2.strip_prefix("pub fn "), line2.strip_prefix("pub const ")) {
 Option.some(rest) => {
-let _ = names2.insert(String.from(rest[0..library_word(rest)]), i);
+names2.entry(String.from(rest[0..library_word(rest)])).or_default().push(i);
 }
 _ => {
 }
@@ -83,7 +83,7 @@ return names2;
 });
 }
 
-pub static NAMES: OnceCell[HashMap[String, usize]] = OnceCell[HashMap[String, usize]].new();
+pub static NAMES: OnceCell[HashMap[String, Vec[usize]]] = OnceCell[HashMap[String, Vec[usize]]].new();
 
 pub fn library_word(s: str) effects [alloc, trap] -> usize {
 return s.bytes().take_while(fn (b: &u8) -> bool {
@@ -196,8 +196,10 @@ let called = on_call();
 for (at4, _) in support.match_indices(text2, '.') {
 let rest4 = text2[(at4 + 1)..text2.len()];
 match called.get(rest4[0..library_word(rest4)]) {
-Option.some(i2) => {
-found(Option.some(*i2));
+Option.some(modules) => {
+for x in modules.iter() {
+found(Option.some(*x));
+}
 }
 _ => {
 }

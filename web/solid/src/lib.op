@@ -1,0 +1,753 @@
+//! Solid things that fall, bounce, slide, stack and come to rest: balls and blocks, on uneven ground if there is some. Lengths are in
+//! metres, seconds are seconds, and `y` is up.
+//!
+//!     var world: World = World.new();
+//!     let floor: Id = world.add(Body.fixed(Shape.block(at(10.0, 0.5, 10.0)), at(0.0, -0.5, 0.0)));
+//!     let ball: Id = world.add(Body.new(Shape.ball(0.5), at(0.0, 4.0, 0.0), 1000.0));
+//!     world.step(1.0 / 60.0);
+//!     let where: Vec3 = world.get(ball).place;
+//!
+//! The same calls in the same order give the same numbers, on every system. Steps of the same length make that easy: `advance` makes
+//! them out of the time that a picture has taken.
+//!
+//! The method is the one of "small steps" with soft contacts: each step finds once what touches, and then moves everything four times
+//! by a quarter of the time, with impulses at each point that keep things apart, slow down what slides, and are remembered.
+
+use alloc.map.HashMap;
+use solid.space.Turn;
+use solid.space.Vec3;
+use solid.space.at;
+use solid.touch.Point;
+use solid.touch.Shape;
+use solid.touch.Touch;
+
+/// Something solid. Change what you like between two steps.
+@derive(Copy, Clone)
+pub struct Body {
+    pub shape: Shape,
+    pub place: Vec3,
+    pub turn: Turn,
+    /// Metres in a second.
+    pub speed: Vec3,
+    /// Radians in a second, around the axis that it points along.
+    pub spin: Vec3,
+    /// 1 by the mass. 0 is for what nothing moves.
+    pub lightness: f32,
+    /// The same for turning, around each of its own axes.
+    pub ease: Vec3,
+    /// How much it holds on to others: 0 is ice, and 1 rubber.
+    pub grip: f32,
+    /// How much of its speed is left after it has hit something, from 0 to 1.
+    pub bounce: f32,
+    /// How much the world's gravity counts for it.
+    pub weight: f32,
+    /// What it loses of its speed and its spin in a second, as in air or in honey.
+    pub drag: f32,
+    /// For whoever uses it.
+    pub tag: u32,
+}
+
+impl Body {
+    /// Something that moves. A cubic metre of it has the mass `density`: 1000 for water, and 600 for wood.
+    pub fn new(shape: Shape, place: Vec3, density: f32) effects [] -> Body {
+        var mass: f32 = 1.0;
+        var ease: Vec3 = at(1.0, 1.0, 1.0);
+        match shape {
+            Shape.ball(r) => {
+                mass = density * 4.0 / 3.0 * f32.PI * r * r * r;
+                let e: f32 = 2.5 / (mass * r * r);
+                ease = at(e, e, e);
+            }
+            Shape.block(h) => {
+                mass = density * 8.0 * h.x * h.y * h.z;
+                let (x, y, z): (f32, f32, f32) = (h.x * h.x, h.y * h.y, h.z * h.z);
+                ease = at(3.0 / (mass * (y + z)), 3.0 / (mass * (x + z)), 3.0 / (mass * (x + y)));
+            }
+            Shape.none => {
+            }
+        }
+        return Body(
+            shape: shape,
+            place: place,
+            turn: Turn.NONE,
+            speed: Vec3.ZERO,
+            spin: Vec3.ZERO,
+            lightness: 1.0 / mass,
+            ease: ease,
+            grip: 0.6,
+            bounce: 0.0,
+            weight: 1.0,
+            drag: 0.05,
+            tag: 0,
+        );
+    }
+
+    /// Something that nothing moves. If it has a speed, it moves all the same, as a lift does.
+    pub fn fixed(shape: Shape, place: Vec3) effects [] -> Body {
+        var b: Body = Body.new(shape, place, 1.0);
+        b.lightness = 0.0;
+        b.ease = Vec3.ZERO;
+        return b;
+    }
+
+    /// How fast a place on it moves.
+    pub fn speed_at(&self, p: Vec3) effects [] -> Vec3 {
+        return self.speed.plus(self.spin.cross(p.minus(self.place)));
+    }
+
+    /// What a push of the spin comes to, in the directions of the world.
+    fn eased(&self, v: Vec3) effects [] -> Vec3 {
+        return self.turn.of(self.turn.back().of(v).scaled(self.ease));
+    }
+
+    /// Changes its speed and spin at once, as a hit at a place does. An impulse is a mass times a speed.
+    pub fn hit(&mut self, p: Vec3, impulse: Vec3) effects [] {
+        self.speed = self.speed.plus_times(impulse, self.lightness);
+        self.spin = self.spin.plus(self.eased(p.minus(self.place).cross(impulse)));
+    }
+
+    /// Pushes at a place for some seconds. A force is a mass times what it gains of speed in a second.
+    pub fn push(&mut self, p: Vec3, force: Vec3, seconds: f32) effects [] {
+        self.hit(p, force.times(seconds));
+    }
+}
+
+/// Says which body is meant. One that was removed gets no other body's.
+@derive(Copy, Clone, PartialEq, Eq, Hash, Format)
+pub struct Id {
+    number: u32,
+    round: u32,
+}
+
+/// Ground with hills. It has a height everywhere, and changes slowly from place to place.
+pub trait Ground {
+    fn height(&self, x: f32, z: f32) -> f32;
+}
+
+/// Two bodies that have touched, and how fast they came together.
+@derive(Copy, Clone)
+pub struct Hit {
+    /// `none` is the ground.
+    pub a: Option[Id],
+    pub b: Id,
+    pub place: Vec3,
+    pub speed: f32,
+}
+
+struct Slot {
+    round: u32,
+    body: Option[Body],
+}
+
+/// One point of a touch, and what is remembered of it.
+@derive(Copy, Clone)
+struct Contact {
+    /// In the directions of each body.
+    on_a: Vec3,
+    on_b: Vec3,
+    push: f32,
+    rub: (f32, f32),
+    most: f32,
+    /// How fast they came together before anything was done about it.
+    speed: f32,
+    mass: f32,
+    rub_mass: (f32, f32),
+}
+
+/// All points where two bodies touch.
+struct Pair {
+    a: usize,
+    b: usize,
+    normal: Vec3,
+    along: Vec3,
+    across: Vec3,
+    grip: f32,
+    bounce: f32,
+    is_new: bool,
+    points: [Contact; 4],
+    count: usize,
+}
+
+pub struct World {
+    /// What is there. The first one is the ground.
+    slots: Vec[Slot],
+    free: Vec[usize],
+    pairs: Vec[Pair],
+    pub gravity: Vec3,
+    ground: Option[Box[dyn Ground]],
+    ground_grip: f32,
+    /// What has begun to touch in the last call of `step` or `advance`.
+    pub hits: Vec[Hit],
+    /// Time that was too short for a step.
+    rest: f32,
+}
+
+const SMALL_STEPS: u32 = 4;
+
+/// Things that are so near will touch soon.
+const MARGIN: f32 = 0.04;
+
+/// They may be so far in each other. Without this, they would touch and not touch in turns.
+const SLOP: f32 = 0.004;
+
+impl World {
+    pub fn new() effects [alloc, trap] -> World {
+        var slots: Vec[Slot] = Vec.new();
+        slots.push(Slot(round: 0, body: Option.some(Body.fixed(Shape.none, Vec3.ZERO))));
+        return World(
+            slots: slots,
+            free: Vec.new(),
+            pairs: Vec.new(),
+            gravity: at(0.0, -9.81, 0.0),
+            ground: Option.none,
+            ground_grip: 0.8,
+            hits: Vec.new(),
+            rest: 0.0,
+        );
+    }
+
+    pub fn set_ground(&mut self, ground: Box[dyn Ground], grip: f32) effects [] {
+        self.ground = Option.some(ground);
+        self.ground_grip = grip;
+    }
+
+    @discardable
+    pub fn add(&mut self, body: Body) effects [alloc, trap] -> Id {
+        match self.free.pop() {
+            Option.some(i) => {
+                self.slots[i].body = Option.some(body);
+                return Id(number: u32.truncate(i), round: self.slots[i].round);
+            }
+            Option.none => {
+                self.slots.push(Slot(round: 0, body: Option.some(body)));
+                return Id(number: u32.truncate(self.slots.len() - 1), round: 0);
+            }
+        }
+    }
+
+    pub fn remove(&mut self, id: Id) effects [alloc, trap] {
+        if self.find(id).is_none() {
+            return;
+        }
+        let i: usize = usize.from(id.number);
+        self.slots[i].body = Option.none;
+        self.slots[i].round = self.slots[i].round.wrapping_add(1);
+        self.free.push(i);
+        self.pairs.retain(fn [i] (p: &Pair) -> bool {
+            return p.a != i and p.b != i;
+        });
+    }
+
+    /// `none` if it was removed.
+    pub fn find(&self, id: Id) effects [] -> Option[&Body] in self {
+        let slot: &Slot = self.slots.get(usize.from(id.number)) orelse return Option.none;
+        return slot.round == id.round ? slot.body.as_ref() : Option.none;
+    }
+
+    /// The body, which has to be there.
+    pub fn get(&self, id: Id) -> &Body in self {
+        return self.find(id) orelse trap("this body was removed");
+    }
+
+    pub fn get_mut(&mut self, id: Id) -> &mut Body in self {
+        let slot: &mut Slot = self.slots.get_mut(usize.from(id.number)) orelse trap(
+            "this body was never here",
+        );
+        assert(slot.round == id.round);
+        return slot.body.as_mut() orelse trap("this body was removed");
+    }
+
+    /// Everything that is there, but not the ground.
+    pub fn all(&self) effects [alloc, trap] -> Vec[Id] {
+        var out: Vec[Id] = Vec.new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            if i > 0 and slot.body.is_some() {
+                out.push(Id(number: u32.truncate(i), round: slot.round));
+            }
+        }
+        return out;
+    }
+
+    /// Lets some time go by, in steps of a sixtieth of a second, and says how much of the next step has gone by already. Five steps are
+    /// the most, so that a slow computer is not made slower.
+    @discardable
+    pub fn advance(&mut self, seconds: f32) effects [alloc, trap] -> f32 {
+        let step: f32 = 1.0 / 60.0;
+        self.hits.clear();
+        self.rest = (self.rest + seconds).min(step * 5.0);
+        while self.rest >= step {
+            self.rest -= step;
+            self.go(step);
+        }
+        return self.rest / step;
+    }
+
+    /// Lets one step go by. It should always have the same length, and not more than a thirtieth of a second.
+    pub fn step(&mut self, seconds: f32) effects [alloc, trap] {
+        self.hits.clear();
+        self.go(seconds);
+    }
+
+    fn go(&mut self, seconds: f32) effects [alloc, trap] {
+        self.find_pairs();
+        let h: f32 = seconds / f32.round_from(SMALL_STEPS);
+        // A contact is a spring that is as stiff as the steps allow, and has far too much friction to swing.
+        let stiff: f32 = 2.0 * f32.PI * 30.0_f32.min(0.25 / h);
+        let a1: f32 = 20.0 + h * stiff;
+        let a2: f32 = h * stiff * a1;
+        let soft: Soft = Soft(
+            h: h,
+            rate: stiff / a1,
+            mass: a2 / (1.0 + a2),
+            give: 1.0 / (1.0 + a2),
+        );
+        for slot in &mut self.slots {
+            prepare(slot, seconds);
+        }
+        var bodies: Vec[Body] = Vec.new();
+        for slot in &self.slots {
+            bodies.push(slot.body orelse Body.fixed(Shape.none, Vec3.ZERO));
+        }
+        for p in &mut self.pairs {
+            p.weigh(&bodies);
+        }
+        for _ in 0..SMALL_STEPS {
+            for b in &mut bodies {
+                if b.lightness > 0.0 {
+                    b.speed = b.speed.plus_times(self.gravity, h * b.weight);
+                }
+            }
+            for p in &self.pairs {
+                p.remember(&mut bodies);
+            }
+            for p in &mut self.pairs {
+                p.solve(&mut bodies, &soft, true);
+            }
+            for b in &mut bodies {
+                b.place = b.place.plus_times(b.speed, h);
+                b.turn = b.turn.spun(b.spin, h);
+            }
+            // Once more without the part that moves things out of each other, so that it leaves no speed behind.
+            for p in &mut self.pairs {
+                p.solve(&mut bodies, &soft, false);
+            }
+        }
+        for p in &mut self.pairs {
+            p.bounce_back(&mut bodies);
+        }
+        for (slot, b) in self.slots.iter_mut().zip(&bodies) {
+            if slot.body.is_some() {
+                slot.body = Option.some(*b);
+            }
+        }
+    }
+
+    /// Finds all that touches, and takes over what is known of it from the last step.
+    fn find_pairs(&mut self) effects [alloc, trap] {
+        var known: HashMap[(usize, usize), Pair] = HashMap.new();
+        for p in core.mem.replace(&mut self.pairs, Vec.new()) {
+            known.insert((p.a, p.b), p);
+        }
+        // In the order of their left ends, each one has to be compared only with those that begin before it ends.
+        var ends: Vec[(f32, f32, usize)] = Vec.new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            let b: &Body = slot.body.as_ref() orelse continue;
+            let r: f32 = reach(b) + MARGIN;
+            if r > MARGIN {
+                ends.push((b.place.x - r, b.place.x + r, i));
+            }
+        }
+        ends.sort_by(fn (a: &(f32, f32, usize), b: &(f32, f32, usize)) -> core.cmp.Ordering {
+            return a.0.total_cmp(&b.0).then(a.2.cmp(&b.2));
+        });
+        for (n, first) in ends.iter().enumerate() {
+            for second in ends.span()[n + 1..ends.len()] {
+                if second.0 > first.1 {
+                    break;
+                }
+                let (i, j): (usize, usize) = (first.2.min(second.2), first.2.max(second.2));
+                let (a, b): (Body, Body) = (
+                    self.slots[i].body orelse continue,
+                    self.slots[j].body orelse continue,
+                );
+                if a.lightness + b.lightness == 0.0 or a.place.minus(b.place).length() > reach(
+                    &a,
+                ) + reach(&b) + MARGIN {
+                    continue;
+                }
+                let t: Touch = solid.touch.touch(
+                    a.shape,
+                    a.place,
+                    a.turn,
+                    b.shape,
+                    b.place,
+                    b.turn,
+                    MARGIN,
+                ) orelse continue;
+                self.meet(
+                    i,
+                    j,
+                    &a,
+                    &b,
+                    &t,
+                    (a.grip * b.grip).sqrt(),
+                    a.bounce.max(b.bounce),
+                    known.remove((i, j)),
+                );
+            }
+        }
+        for i in 1..self.slots.len() {
+            let b: Body = self.slots[i].body orelse continue;
+            if b.lightness == 0.0 {
+                continue;
+            }
+            let ground: &Box[dyn Ground] = self.ground.as_ref() orelse break;
+            let t: Touch = touch_ground(&**ground, &b) orelse continue;
+            let earth: Body = Body.fixed(Shape.none, Vec3.ZERO);
+            let grip: f32 = (self.ground_grip * b.grip).sqrt();
+            self.meet(0, i, &earth, &b, &t, grip, b.bounce, known.remove((0, i)));
+        }
+    }
+
+    fn meet(
+        &mut self,
+        i: usize,
+        j: usize,
+        a: &Body,
+        b: &Body,
+        t: &Touch,
+        grip: f32,
+        bounce: f32,
+        before: Option[Pair],
+    ) effects [alloc, trap] {
+        let along: Vec3 = t.normal.aside();
+        var pair: Pair = Pair(
+            a: i,
+            b: j,
+            normal: t.normal,
+            along: along,
+            across: t.normal.cross(along),
+            grip: grip,
+            bounce: bounce,
+            is_new: before.is_none(),
+            points: [Contact(
+                on_a: Vec3.ZERO,
+                on_b: Vec3.ZERO,
+                push: 0.0,
+                rub: (0.0, 0.0),
+                most: 0.0,
+                speed: 0.0,
+                mass: 0.0,
+                rub_mass: (0.0, 0.0),
+            ); 4],
+            count: t.count,
+        );
+        for k in 0..t.count {
+            let p: Point = t.points[k];
+            let c: &mut Contact = &mut pair.points[k];
+            c.on_a = a.turn.back().of(p.on_a.minus(a.place));
+            c.on_b = b.turn.back().of(p.on_b.minus(b.place));
+            c.speed = b.speed_at(p.on_b).minus(a.speed_at(p.on_a)).dot(t.normal);
+            match before.as_ref() {
+                Option.some(old) => {
+                    // The nearest old point gives what it knows.
+                    var nearest: f32 = 0.02;
+                    for o in old.points.span()[0..old.count] {
+                        let d: Vec3 = o.on_b.minus(c.on_b);
+                        if d.dot(d) < nearest and old.normal.dot(t.normal) > 0.9 {
+                            nearest = d.dot(d);
+                            c.push = o.push;
+                            let rub: Vec3 = old.along.times(o.rub.0).plus_times(
+                                old.across,
+                                o.rub.1,
+                            );
+                            c.rub = (rub.dot(pair.along), rub.dot(pair.across));
+                        }
+                    }
+                }
+                Option.none => {
+                }
+            }
+        }
+        if pair.is_new and pair.count > 0 {
+            let mine: Option[Id] = i == 0 ? Option.none : Option.some(
+                Id(number: u32.truncate(i), round: self.slots[i].round),
+            );
+            let fastest: f32 = pair.points.span()[0..pair.count].iter().fold(
+                0.0,
+                fn (m: f32, c: &Contact) -> f32 {
+                    return m.max(-c.speed);
+                },
+            );
+            self.hits.push(
+                Hit(
+                    a: mine,
+                    b: Id(number: u32.truncate(j), round: self.slots[j].round),
+                    place: t.points[0].on_b,
+                    speed: fastest,
+                ),
+            );
+        }
+        self.pairs.push(pair);
+    }
+
+    /// The first thing on a straight way of a length, and how far away it is: for what the mouse points at, and for shots. The ground is
+    /// `none`. `way` has the length 1.
+    pub fn look(&self, from: Vec3, way: Vec3, length: f32) -> Option[(Option[Id], f32)] {
+        var best: Option[(Option[Id], f32)] = Option.none;
+        var near: f32 = length;
+        for i in 1..self.slots.len() {
+            let b: &Body = self.slots[i].body.as_ref() orelse continue;
+            let far: f32 = way_to(b, from, way) orelse continue;
+            if far < near {
+                near = far;
+                best = Option.some(
+                    (Option.some(Id(number: u32.truncate(i), round: self.slots[i].round)), far),
+                );
+            }
+        }
+        let ground: &Box[dyn Ground] = self.ground.as_ref() orelse return best;
+        // Along the ground in steps, and then more exactly where it is crossed.
+        let step: f32 = 0.5;
+        var before: f32 = 0.0;
+        if from.y <= ground.height(from.x, from.z) {
+            return Option.some((Option.none, 0.0));
+        }
+        while before < near {
+            let next: f32 = (before + step).min(near);
+            let p: Vec3 = from.plus_times(way, next);
+            if p.y <= ground.height(p.x, p.z) {
+                var low: f32 = before;
+                var high: f32 = next;
+                for _ in 0..12 {
+                    let middle: f32 = (low + high) / 2.0;
+                    let q: Vec3 = from.plus_times(way, middle);
+                    if q.y <= ground.height(q.x, q.z) {
+                        high = middle;
+                    } else {
+                        low = middle;
+                    }
+                }
+                return Option.some((Option.none, high));
+            }
+            before = next;
+        }
+        return best;
+    }
+}
+
+/// How contacts give in.
+struct Soft {
+    h: f32,
+    rate: f32,
+    mass: f32,
+    give: f32,
+}
+
+fn prepare(slot: &mut Slot, seconds: f32) effects [] {
+    match slot.body.as_mut() {
+        Option.some(b) => {
+            if b.lightness > 0.0 {
+                let left: f32 = 1.0 / (1.0 + seconds * b.drag);
+                b.speed = b.speed.times(left);
+                b.spin = b.spin.times(left);
+            }
+        }
+        Option.none => {
+        }
+    }
+}
+
+/// How far the farthest point of a body is from its middle.
+fn reach(b: &Body) effects [] -> f32 {
+    match b.shape {
+        Shape.none => {
+            return 0.0;
+        }
+        Shape.ball(r) => {
+            return r;
+        }
+        Shape.block(half) => {
+            return half.length();
+        }
+    }
+}
+
+/// Where a body touches uneven ground: a ball at its lowest point, and a block at its corners.
+fn touch_ground(ground: &dyn Ground, b: &Body) -> Option[Touch] {
+    let e: f32 = 0.05;
+    let p: Vec3 = b.place;
+    let (dx, dz): (f32, f32) = (
+        ground.height(p.x + e, p.z) - ground.height(p.x - e, p.z),
+        ground.height(p.x, p.z + e) - ground.height(p.x, p.z - e),
+    );
+    let normal: Vec3 = at(-dx, 2.0 * e, -dz).unit();
+    var all: [Point; 8] = [Point(on_a: Vec3.ZERO, on_b: Vec3.ZERO, gap: 0.0); 8];
+    var count: usize = 0;
+    var corners: [Vec3; 8] = [Vec3.ZERO; 8];
+    var many: usize = 0;
+    match b.shape {
+        Shape.none => {
+            return Option.none;
+        }
+        Shape.ball(r) => {
+            corners[0] = p.plus_times(normal, -r);
+            many = 1;
+        }
+        Shape.block(half) => {
+            for x in [-1.0_f32, 1.0] {
+                for y in [-1.0_f32, 1.0] {
+                    for z in [-1.0_f32, 1.0] {
+                        corners[many] = p.plus(b.turn.of(at(half.x * x, half.y * y, half.z * z)));
+                        many += 1;
+                    }
+                }
+            }
+        }
+    }
+    for c in corners.span()[0..many] {
+        let gap: f32 = (c.y - ground.height(c.x, c.z)) * normal.y;
+        if gap < MARGIN {
+            all[count] = Point(on_a: c.plus_times(normal, -gap), on_b: *c, gap: gap);
+            count += 1;
+        }
+    }
+    return solid.touch.few(normal, all.span()[0..count]);
+}
+
+/// How far a straight way goes until it meets a body.
+fn way_to(b: &Body, from: Vec3, way: Vec3) effects [] -> Option[f32] {
+    let back: Turn = b.turn.back();
+    let (p, d): (Vec3, Vec3) = (back.of(from.minus(b.place)), back.of(way));
+    match b.shape {
+        Shape.none => {
+            return Option.none;
+        }
+        Shape.ball(r) => {
+            let (half, rest): (f32, f32) = (p.dot(d), p.dot(p) - r * r);
+            let under: f32 = half * half - rest;
+            if under < 0.0 or (half > 0.0 and rest > 0.0) {
+                return Option.none;
+            }
+            return Option.some((-half - under.sqrt()).max(0.0));
+        }
+        Shape.block(h) => {
+            var first: f32 = 0.0;
+            var last: f32 = 1.0e30;
+            for (o, w, size) in [(p.x, d.x, h.x), (p.y, d.y, h.y), (p.z, d.z, h.z)] {
+                if w.abs() < 1.0e-9 {
+                    if o.abs() > size {
+                        return Option.none;
+                    }
+                    continue;
+                }
+                let (one, two): (f32, f32) = ((-size - o) / w, (size - o) / w);
+                first = first.max(one.min(two));
+                last = last.min(one.max(two));
+            }
+            return first <= last ? Option.some(first) : Option.none;
+        }
+    }
+}
+
+impl Pair {
+    /// How much an impulse at each point changes the speed there.
+    fn weigh(&mut self, bodies: &Vec[Body]) {
+        let (a, b): (&Body, &Body) = (&bodies[self.a], &bodies[self.b]);
+        for c in self.points.span_mut()[0..self.count].iter_mut() {
+            let (ra, rb): (Vec3, Vec3) = (a.turn.of(c.on_a), b.turn.of(c.on_b));
+            c.mass = 1.0 / resists(a, ra, b, rb, self.normal);
+            c.rub_mass = (
+                1.0 / resists(a, ra, b, rb, self.along),
+                1.0 / resists(a, ra, b, rb, self.across),
+            );
+        }
+    }
+
+    /// Begins with the impulses of the step before: they are almost right.
+    fn remember(&self, bodies: &mut Vec[Body]) {
+        for c in self.points.span()[0..self.count] {
+            let push: Vec3 = self.normal.times(c.push).plus_times(self.along, c.rub.0).plus_times(
+                self.across,
+                c.rub.1,
+            );
+            self.give(bodies, c, push);
+        }
+    }
+
+    fn give(&self, bodies: &mut Vec[Body], c: &Contact, push: Vec3) {
+        let a: &mut Body = &mut bodies[self.a];
+        a.hit(a.place.plus(a.turn.of(c.on_a)), push.back());
+        let b: &mut Body = &mut bodies[self.b];
+        b.hit(b.place.plus(b.turn.of(c.on_b)), push);
+    }
+
+    fn solve(&mut self, bodies: &mut Vec[Body], soft: &Soft, moves_apart: bool) {
+        for k in 0..self.count {
+            var c: Contact = self.points[k];
+            let (a, b): (Body, Body) = (bodies[self.a], bodies[self.b]);
+            let (pa, pb): (Vec3, Vec3) = (
+                a.place.plus(a.turn.of(c.on_a)),
+                b.place.plus(b.turn.of(c.on_b)),
+            );
+            let speed: Vec3 = b.speed_at(pb).minus(a.speed_at(pa));
+            let gap: f32 = pb.minus(pa).dot(self.normal);
+            var extra: f32 = 0.0;
+            var mass: f32 = 1.0;
+            var give: f32 = 0.0;
+            if gap > 0.0 {
+                // It may come as near as it gets in this step.
+                extra = gap / soft.h;
+            } else if moves_apart {
+                extra = (soft.rate * (gap + SLOP).min(0.0)).max(-4.0);
+                mass = soft.mass;
+                give = soft.give;
+            }
+            let push: f32 = (c.push - c.mass * mass * (speed.dot(
+                self.normal,
+            ) + extra) - give * c.push).max(0.0);
+            var change: Vec3 = self.normal.times(push - c.push);
+            c.push = push;
+            c.most = c.most.max(push);
+            // What slides is slowed down in both directions at once, by as much as the push allows.
+            let x: f32 = c.rub.0 - c.rub_mass.0 * speed.dot(self.along);
+            let y: f32 = c.rub.1 - c.rub_mass.1 * speed.dot(self.across);
+            let (much, limit): (f32, f32) = (x.hypot(y), self.grip * push);
+            let part: f32 = much > limit ? limit / much : 1.0;
+            change = change.plus_times(self.along, x * part - c.rub.0).plus_times(
+                self.across,
+                y * part - c.rub.1,
+            );
+            c.rub = (x * part, y * part);
+            self.give(bodies, &c, change);
+            self.points[k] = c;
+        }
+    }
+
+    fn bounce_back(&mut self, bodies: &mut Vec[Body]) {
+        if self.bounce == 0.0 {
+            return;
+        }
+        for k in 0..self.count {
+            var c: Contact = self.points[k];
+            // Slow things stay where they are, or they would tremble.
+            if c.speed > -0.8 or c.most == 0.0 {
+                continue;
+            }
+            let (a, b): (Body, Body) = (bodies[self.a], bodies[self.b]);
+            let speed: f32 = b.speed_at(b.place.plus(b.turn.of(c.on_b))).minus(
+                a.speed_at(a.place.plus(a.turn.of(c.on_a))),
+            ).dot(self.normal);
+            let push: f32 = (c.push - c.mass * (speed + self.bounce * c.speed)).max(0.0);
+            self.give(bodies, &c, self.normal.times(push - c.push));
+            c.push = push;
+            self.points[k] = c;
+        }
+    }
+}
+
+/// How much two bodies change their speed at a point, for an impulse in a direction.
+fn resists(a: &Body, ra: Vec3, b: &Body, rb: Vec3, way: Vec3) effects [] -> f32 {
+    let (x, y): (Vec3, Vec3) = (ra.cross(way), rb.cross(way));
+    return (a.lightness + b.lightness + x.dot(a.eased(x)) + y.dot(b.eased(y))).max(1.0e-9);
+}

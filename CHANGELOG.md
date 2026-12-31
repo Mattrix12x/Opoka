@@ -1,8 +1,10 @@
 # Changelog
 
-## 2027-01-01: Text over a picture
+## 2027-01-01: Text, and solid things
 
 - **The package `web/flat`** draws text from TrueType fonts, boxes, lines and pictures over what `web/page` shows, in a browser and in a window.
+- **The package `web/solid`** lets balls and blocks fall, bounce, slide, stack and come to rest, also on uneven ground, and has places, turns and matrices for three dimensions. The same steps give the same numbers, bit for bit, on x86-64 and ARM, on Linux and in Wine, with LLVM, with Cranelift and in the interpreter.
+- `web/heap` shows both together, with shadows.
 - Mended: `x.clamp(0.0, 1.0)`, `signum`, `rem_euclid` and `div_euclid`, which whole numbers have too, were unknown for `f32` and `f64`, if nothing else in the program came from `core.math`.
 
 ## 2026-12-31: Programs for Windows

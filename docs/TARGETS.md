@@ -335,6 +335,10 @@ python3 web/make.py --opc compiler/target/release/opc web/waves waves.html
 
 makes one HTML file with everything in it, which starts with a double click. If the program traps, the page shows why and where.
 
+Three more packages build on it or stand beside it, all without `unsafe` code: `web/flat` draws text from TrueType fonts, boxes and pictures over what is there;
+`web/solid` moves balls and blocks as in reality, and has the mathematics for three dimensions; and `web/heap` is an example with all of them.
+It has no triangles as shapes and no joints between bodies.
+
 ### Opoka inside of a program
 
 The compiler in Opoka is a package that other programs can use. Its module `opc.live` checks a text that somebody writes while the

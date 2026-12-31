@@ -85,7 +85,7 @@ too late. The history before the first publication is not here; [CHANGELOG.md](C
 | [compiler/](compiler/) | The Rust workspace: the compiler, the protocol server and `opc` |
 | [stdlib/](stdlib/) | The library in Opoka: `core`, `alloc`, `std`, and the packages `json`, `parse`, `compress`, `crypto` and `unicode` |
 | [examples/](examples/) | Programs that run, with what they write |
-| [web/](web/) | For programs with pictures and sound, in a browser or in a window: the package `page`, its two other sides (`host.js`, `page_windows`), and `make.py`, which makes one HTML file or one `.exe` |
+| [web/](web/) | For programs with pictures and sound, in a browser or in a window: the package `page`, its two other sides (`host.js`, `page_windows`), `make.py`, which makes one HTML file or one `.exe`, text and boxes (`flat`), and solid things that fall and collide (`solid`) |
 | [tests/](tests/) | Tests in Opoka, and tools that compare Opoka with Rust |
 | [benchmarks/](benchmarks/) | Kernels in Opoka and C, and a search for better decisions of the optimiser |
 | [selfhost/](selfhost/) | The compiler in Opoka, which compiles itself ([docs/SELFHOSTING.md](docs/SELFHOSTING.md)) |
