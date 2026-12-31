@@ -2831,7 +2831,7 @@ right.
 **Decision.** `wasm64-none`, through LLVM. It is a machine without a system: the page is its host, gives it functions as imports, and calls what it exports. `--shared` makes a module without a start, which is what a page needs.
 **Alternatives.** *Machine code for Windows*: its own rules for calls, its own format of files, and its own ways to handle exceptions, for one system. *32-bit addresses*: they would run in Safari too, but the compiler assumes 64 bits in many places (`TARGETS.md`, §8).
 *`wasi`*: an interface for programs outside of browsers.
-**Evidence.** All tests in `tests/run` pass in Node 22, as they are and optimised, and so do the programs of `tests/freestanding`. Structs, unions and numbers of 128 bits travel to and from Clang's code (`tests/browser/values.op`).
+**Evidence.** All tests in `tests/run` pass in Node 22, as they are and optimised, and so do the programs of `tests/freestanding`. Structs, unions and numbers of 128 bits travel to and from Clang's code (`tests/ffi/values`).
 **Consequences.** + Programs run on every system that has a new Chrome, Edge or Firefox. − Not in Safari, until it has 64-bit addresses. − No threads: they need memory that several workers share. The support functions grew by five for numbers of 128 bits.
 
 ### TD-193: Programs can check and run Opoka with the compiler in Opoka

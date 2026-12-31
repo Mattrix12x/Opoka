@@ -1,0 +1,243 @@
+//! Values that travel between Opoka and C, there and back, by the rules of each machine (FFI-2). `tests/tools/abi.py` does the same with
+//! random types, where there is a C library.
+
+use board;
+@cfg(os("none"))
+use core.trap.TrapReport;
+
+@layout(c)
+@derive(Copy, Clone)
+struct One {
+    x: f64,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Nested {
+    inner: [One; 1],
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Pair {
+    x: f32,
+    y: f32,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Mixed {
+    a: i32,
+    b: i8,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Large {
+    a: [i64; 5],
+}
+
+@layout(c)
+@derive(Copy, Clone)
+union Either {
+    whole: i64,
+    part: f64,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Wide {
+    n: i128,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Three {
+    a: [u8; 3],
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Both {
+    x: f32,
+    n: i32,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+@layout(c)
+@derive(Copy, Clone)
+struct Short {
+    a: i16,
+}
+
+extern "c" {
+    fn c_three(v: Three) effects [] -> Three;
+    fn c_both(v: Both) effects [] -> Both;
+    fn c_point(by: f64, v: Point, more: f32) effects [] -> Point;
+    fn c_short(v: Short) effects [] -> Short;
+    fn c_not(v: bool) effects [] -> bool;
+    fn c_many(
+        a: i32,
+        b: f64,
+        c: f32,
+        d: i64,
+        e: Point,
+        f: u8,
+        g: Three,
+        h: f32,
+        i: i128,
+        j: i32,
+    ) effects [] -> f64;
+    fn c_calls(f: extern "c" fn(i32, Both, Large) effects [] -> i32, n: i32) effects [] -> i32;
+    fn c_one(v: One) effects [] -> One;
+    fn c_nested(v: Nested, by: i32) effects [] -> Nested;
+    fn c_pair(v: Pair) effects [] -> Pair;
+    fn c_mixed(a: i8, v: Mixed, b: u16) effects [] -> Mixed;
+    fn c_large(v: Large, by: f32) effects [] -> Large;
+    fn c_either(v: Either) effects [] -> Either;
+    fn c_whole(a: i128, by: i32, b: i128) effects [] -> i128;
+    fn c_wide(v: Wide) effects [] -> Wide;
+    fn c_asks() effects [] -> i32;
+}
+
+@export("op_one")
+extern "c" fn one(v: One) effects [] -> One {
+    return One(x: v.x + 1.0);
+}
+
+@export("op_pair")
+extern "c" fn pair(v: Pair) effects [] -> Pair {
+    return Pair(x: v.y, y: v.x);
+}
+
+@export("op_large")
+extern "c" fn large(v: Large, by: f32) -> Large {
+    let n: i64 = i64.saturate(by);
+    return Large(a: [v.a[0] * n, v.a[1] * n, v.a[2] * n, v.a[3] * n, v.a[4] * n]);
+}
+
+@export("op_whole")
+extern "c" fn whole(a: i128, by: i32, b: i128) -> i128 {
+    return a * i128.from(by) + b;
+}
+
+@export("op_small")
+extern "c" fn small(a: i8, b: u8) effects [] -> i8 {
+    return a.wrapping_add(i8.truncate(b));
+}
+
+@export("op_three")
+extern "c" fn three(v: Three) effects [] -> Three {
+    return Three(a: [v.a[2], v.a[1], v.a[0]]);
+}
+
+@export("op_both")
+extern "c" fn both(v: Both) effects [] -> Both {
+    return Both(x: v.x + 1.0, n: v.n.wrapping_add(1));
+}
+
+@export("op_point")
+extern "c" fn point(by: f64, v: Point, more: f32) effects [] -> Point {
+    return Point(x: v.x * by + f64.from(more), y: v.y * by - f64.from(more));
+}
+
+@export("op_not")
+extern "c" fn turned(v: bool) effects [] -> bool {
+    return not v;
+}
+
+@export("op_many")
+extern "c" fn many(
+    a: i32,
+    b: f64,
+    c: f32,
+    d: i64,
+    e: Point,
+    f: u8,
+    g: Three,
+    h: f32,
+    i: i128,
+    j: i32,
+) effects [] -> f64 {
+    unsafe("the function in C only looks at its parameters") {
+        return c_many(a, b, c, d, e, f, g, h, i, j);
+    }
+}
+
+extern "c" fn added(n: i32, b: Both, l: Large) effects [] -> i32 {
+    return n.wrapping_add(b.n).wrapping_add(i32.saturate(b.x * 2.0)).wrapping_add(
+        i32.truncate(l.a[4]),
+    );
+}
+
+fn check(name: str, right: bool) effects [io] {
+    board.write(name);
+    board.write(right ? ": right\n" : ": wrong\n");
+}
+
+@cfg(os("none"))
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    board.write(report.what);
+    board.leave(1);
+}
+
+@cfg(os("none"))
+@entry
+fn begin() effects [io, trap] -> never {
+    try_all();
+    board.leave(0);
+}
+
+@cfg(none(os("none")))
+fn main() effects [io, trap] {
+    try_all();
+}
+
+fn try_all() effects [io, trap] {
+    let big: i128 = 1_i128 << 100;
+    unsafe("the functions in C only look at their parameters") {
+        check("one", c_one(One(x: 2.5)).x == 3.5);
+        check("nested", c_nested(Nested(inner: [One(x: 2.5)]), 4).inner[0].x == 10.0);
+        let p: Pair = c_pair(Pair(x: 1.0, y: 2.0));
+        check("pair", p.x == 2.0 and p.y == 1.0);
+        let m: Mixed = c_mixed(-3, Mixed(a: 10, b: 100), 65535);
+        check("mixed", m.a == 7 and m.b == 101);
+        let l: Large = c_large(Large(a: [1, 2, 3, 4, 5]), 2.0);
+        check("large", l.a[0] == 2 and l.a[4] == 10);
+        check("either", c_either(Either(whole: 42)).whole == -42);
+        check("whole", c_whole(big, -3, 7) == big * -3 + 7);
+        check("wide", c_wide(Wide(n: big)).n == -big);
+        let t: Three = c_three(Three(a: [1, 2, 3]));
+        check("three", t.a[0] == 3 and t.a[1] == 2 and t.a[2] == 1);
+        let b: Both = c_both(Both(x: 1.5, n: 41));
+        check("both", b.x == 2.5 and b.n == 42);
+        let q: Point = c_point(2.0, Point(x: 3.0, y: 4.0), 0.5);
+        check("point", q.x == 6.5 and q.y == 7.5);
+        check("short", c_short(Short(a: 300)).a == -300);
+        check("not", not c_not(true) and c_not(false));
+        check(
+            "many",
+            c_many(
+                1,
+                2.0,
+                3.0,
+                4,
+                Point(x: 5.0, y: 6.0),
+                7,
+                Three(a: [0, 8, 0]),
+                9.0,
+                1,
+                2,
+            ) == 21_987_654_321.0,
+        );
+        check("calls", c_calls(added, 10) == 27);
+        check("c asks", c_asks() == 0);
+    }
+}

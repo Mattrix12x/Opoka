@@ -81,7 +81,7 @@ pub fn test(args: &[String]) -> Done {
     let report = Report::new(&wish);
     if how.native {
         let dir = Scratch::new()?;
-        let (out, mut tests) = (dir.0.join("tests"), Vec::new());
+        let (out, mut tests) = (dir.0.join("tests.exe"), Vec::new());
         compile(&ws, &names, &out, Make::Tests("test", &mut tests), &how, None)?;
         let chosen: Vec<usize> = (0..tests.len()).filter(|i| wish.wants(&tests[*i])).collect();
         report.begin(chosen.iter().map(|i| tests[*i].clone()).collect(), tests.len());
@@ -299,7 +299,7 @@ pub fn bench(args: &[String]) -> Done {
     }
     let before = wish.against.as_deref().map(saved).transpose()?;
     let dir = Scratch::new()?;
-    let (out, mut all) = (dir.0.join("benches"), Vec::new());
+    let (out, mut all) = (dir.0.join("benches.exe"), Vec::new());
     compile(&ws, &names, &out, Make::Tests("bench", &mut all), &how, None)?;
     let chosen: Vec<usize> = (0..all.len()).filter(|i| wish.wants(&all[*i])).collect();
     if wish.list {

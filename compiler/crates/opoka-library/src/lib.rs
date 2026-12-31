@@ -22,7 +22,7 @@ macro_rules! modules {
 pub const MODULES: &[(&str, &str)] = modules! {
     "core": "alloc" "arch" "atomic" "build" "c" "cell" "checksum" "clone" "cmp" "date" "default" "float" "fmt" "hash" "hint" "iter" "marker" "math" "mem" "net" "num" "ops" "option" "ptr" "random" "range" "result" "simd" "span" "spin" "str" "support" "sync" "task" "time" "trap" "whole";
     "alloc": "allocators" "arc" "arena" "boxed" "btree" "c" "codec" "deque" "encoding" "global" "heap" "map" "path" "rc" "string" "vec";
-    "std": "bench" "env" "fs" "io" "log" "net" "process" "random" "rt" "socket" "sync" "sys" "task" "test" "thread" "time";
+    "std": "bench" "env" "fs" "io" "log" "net" "process" "random" "rt" "socket" "sync" "sys" "task" "test" "thread" "time" "windows";
     ("parse", "parse/src/parse") ("parse.args", "parse/src/args") ("parse.csv", "parse/src/csv") ("json", "json/src/json") ("compress.deflate", "compress/src/deflate") ("compress.gzip", "compress/src/gzip") ("compress.zlib", "compress/src/zlib")
     ("unicode", "unicode/src/unicode") ("unicode.normal", "unicode/src/normal") ("unicode.tables", "unicode/src/tables") ("unicode.tables_nf", "unicode/src/tables_nf")
     ("crypto.digest", "crypto/src/digest") ("crypto.sha2", "crypto/src/sha2") ("crypto.sha3", "crypto/src/sha3") ("crypto.hmac", "crypto/src/hmac")

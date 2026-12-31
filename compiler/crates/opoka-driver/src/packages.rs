@@ -94,7 +94,10 @@ pub fn output(dir: &str, what: &crate::Make, how: &crate::How) -> Result<String,
     }
     at.push(if how.release { "release" } else { "debug" });
     std::fs::create_dir_all(&at).map_err(|e| format!("cannot create {}: {e}", at.display()))?;
-    let name = if matches!(what, crate::Make::Program) { m.name } else { format!("lib{}{}", m.name, what.ending()) };
+    let target = how.build.as_ref().map_or(opoka_target::Target::host(), |b| b.target);
+    // Files for Windows and for pages have the name of the package alone.
+    let plain = matches!(what, crate::Make::Program) || target.is_windows() || target.is_guest();
+    let name = format!("{}{}{}", if plain { "" } else { "lib" }, m.name, what.ending(target));
     Ok(shown(&at.join(name)))
 }
 

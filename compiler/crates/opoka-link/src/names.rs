@@ -1,18 +1,31 @@
 //! What an object file asks others for. The names that it uses and does not have are in its table of symbols, in
-//! the format ELF, or, in WebAssembly, in its list of what it imports.
+//! the format ELF or COFF, or, in WebAssembly, in its list of what it imports.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The names that object files and libraries use and do not define themselves.
 pub fn missing(files: &[&Path]) -> Result<BTreeSet<String>, String> {
+    each(files, false)
+}
+
+/// The names that object files for Windows have for others.
+pub fn defined(files: &[&Path]) -> Result<BTreeSet<String>, String> {
+    each(files, true)
+}
+
+fn each(files: &[&Path], there: bool) -> Result<BTreeSet<String>, String> {
     let mut out = BTreeSet::new();
     for path in files {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let parts = members(&bytes).ok_or_else(|| format!("{} is no library: its parts do not fit in it", path.display()))?;
         for part in parts {
-            let read = if part.starts_with(WASM) { imports } else { symbols };
-            read(part, &mut out).ok_or_else(|| format!("{} is no object file for 64-bit processors", path.display()))?;
+            let read = match part {
+                _ if part.starts_with(WASM) => imports(part, &mut out),
+                _ if part.starts_with(COFF) => coff(part, there, &mut out),
+                _ => symbols(part, &mut out),
+            };
+            read.ok_or_else(|| format!("{} is no object file for 64-bit processors", path.display()))?;
         }
     }
     Ok(out)
@@ -27,12 +40,37 @@ fn members(bytes: &[u8]) -> Option<Vec<&[u8]>> {
         let size: usize = std::str::from_utf8(&rest[48..58]).ok()?.trim_end().parse().ok()?;
         let part = rest.get(60..60 + size)?;
         // Besides object files, there are lists of names.
-        if part.starts_with(b"\x7fELF") || part.starts_with(WASM) {
+        if part.starts_with(b"\x7fELF") || part.starts_with(WASM) || part.starts_with(COFF) {
             out.push(part);
         }
         rest = rest.get(60 + size.next_multiple_of(2)..).unwrap_or_default();
     }
     Some(out)
+}
+
+/// How an object file for Windows on x86-64 begins.
+const COFF: &[u8] = b"\x64\x86";
+
+/// The names in the table of such a file: those that it has, or those that it only uses.
+fn coff(bytes: &[u8], there: bool, out: &mut BTreeSet<String>) -> Option<()> {
+    let number = |at: usize, size: usize| -> Option<usize> { Some(bytes.get(at..at.checked_add(size)?)?.iter().rev().fold(0, |n, b| n << 8 | *b as usize)) };
+    let (table, count) = (number(8, 4)?, number(12, 4)?);
+    let texts = table.checked_add(count.checked_mul(18)?)?;
+    let mut i = 0;
+    while i < count {
+        let at = table + 18 * i;
+        let (value, section, kind) = (number(at + 8, 4)?, number(at + 12, 2)?, number(at + 16, 1)?);
+        // Kind 2 is seen by others. Without a section, a value is the size of something that is not there yet. Kind 105 is
+        // used, and has something else in its place if nobody has it.
+        if kind == 2 && (section != 0 || value != 0) == there {
+            // A long name stands behind the table.
+            let name = if number(at, 4)? == 0 { bytes.get(texts.checked_add(number(at + 4, 4)?)?..)? } else { bytes.get(at..at + 8)? };
+            let end = name.iter().position(|b| *b == 0).unwrap_or(name.len().min(8));
+            out.insert(String::from_utf8_lossy(&name[..end]).into_owned());
+        }
+        i += 1 + number(at + 17, 1)?;
+    }
+    Some(())
 }
 
 /// How each file of WebAssembly begins: its name, and version 1.

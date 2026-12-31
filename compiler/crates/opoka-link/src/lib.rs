@@ -4,6 +4,7 @@
 
 mod image;
 mod names;
+pub mod windows;
 
 pub use image::Image;
 pub use names::missing;
@@ -50,6 +51,9 @@ impl Tools {
         let tools = |mut words: Vec<String>| Tools { cc: words.remove(0), always: words, mixed: false, places: Vec::new() };
         if let Some(words) = named("OPC_CC") {
             return Ok(tools(words));
+        }
+        if target.is_windows() {
+            return Ok(tools(windows::tools(target)?));
         }
         // Clang starts LLVM's linker for WebAssembly by itself.
         if target.is_guest() {
@@ -215,6 +219,14 @@ pub fn runner(target: &Target, program: &Path) -> Result<Command, String> {
     if *target == *Target::host() {
         return Ok(Command::new(program));
     }
+    if target.is_windows() && is_there("wine") {
+        let mut c = with(vec!["wine".into()]);
+        // Otherwise it tells about itself on standard error.
+        if std::env::var_os("WINEDEBUG").is_none() {
+            c.env("WINEDEBUG", "-all");
+        }
+        return Ok(c);
+    }
     let emulator = format!("qemu-{}", target.arch);
     if target.system == System::Linux && is_there(&emulator) {
         // Where the C library for that machine is, unless the emulator has been told already.
@@ -229,6 +241,7 @@ pub fn runner(target: &Target, program: &Path) -> Result<Command, String> {
     }
     Err(format!("this machine cannot run programs for {target}{}", match target.system {
         _ if target.is_guest() => "; the environment variable OPC_RUNNER can name what loads them, such as a script for Node".into(),
+        System::Windows => " without `wine`; the environment variable OPC_RUNNER can name what starts them".into(),
         System::Linux => format!(" without `{emulator}`; the environment variable OPC_RUNNER can name another emulator"),
         _ => "; the environment variable OPC_RUNNER can name an emulator, such as `qemu-system-aarch64 -M virt -cpu cortex-a57 -nographic -kernel`".into(),
     }))

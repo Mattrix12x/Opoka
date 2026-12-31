@@ -120,11 +120,11 @@ fn values_travel_to_c_and_back() {
     let place = Place::new("values");
     for level in ["-O0", "-O2"] {
         let object = place.name("values.o");
-        let c = Command::new("clang").args(["--target=wasm64", level, "-c", "-o", &object]).arg(root().join("tests/browser/values.c")).output().expect("clang runs");
+        let c = Command::new("clang").args(["--target=wasm64", level, "-c", "-o", &object]).arg(root().join("tests/ffi/values/values.c")).output().expect("clang runs");
         assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
-        let want: String = ["one", "nested", "pair", "mixed", "large", "either", "whole", "wide", "c asks"].iter().map(|n| format!("{n}: right\n")).collect();
+        let want: String = ["one", "nested", "pair", "mixed", "large", "either", "whole", "wide", "three", "both", "point", "short", "not", "many", "calls", "c asks"].iter().map(|n| format!("{n}: right\n")).collect();
         for way in WAYS {
-            let seen = opc(&[&["run", "--target", "wasm64-none"], way, &["freestanding/board.op", "browser/values.op", &object]].concat());
+            let seen = opc(&[&["run", "--target", "wasm64-none"], way, &["freestanding/board.op", "ffi/values/values.op", &object]].concat());
             assert_eq!(seen, (0, want.clone()), "{level} {way:?}");
         }
     }

@@ -1,0 +1,12 @@
+//! What `values.op` needs, for a machine with a system. Without one, it is the module of the same name in `tests/freestanding`.
+
+use std.io;
+use std.process;
+
+pub fn write(text: str) effects [io] {
+    io.print(text);
+}
+
+pub fn leave(status: i32) effects [io] -> never {
+    process.exit(status);
+}

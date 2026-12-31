@@ -113,7 +113,12 @@ impl Target {
     }
     /// Whether this compiler makes machine code for it. For the others, it checks and interprets programs.
     pub fn has_code(&self) -> bool {
-        matches!(self.system, System::Linux | System::None)
+        matches!(self.system, System::Linux | System::None) || self.is_windows()
+    }
+    /// Whether it is Windows on a processor that this compiler makes code for there. The library brings what it needs of a C library
+    /// itself (`std.windows`), so a program needs only what is on every such machine. Only LLVM makes code for it.
+    pub fn is_windows(&self) -> bool {
+        self.system == System::Windows && self.arch == Arch::X86_64
     }
     /// Whether a page in a browser, or another host, loads what is made for it, and gives it the functions that it asks
     /// for. Only LLVM makes code for such a machine.
@@ -121,9 +126,9 @@ impl Target {
         self.arch == Arch::Wasm64
     }
     /// Whether C code widens numbers of 8 and 16 bits to 32 before it hands them over. On ARM, whoever gets
-    /// such a number has to do that, except on Apple's systems.
+    /// such a number has to do that, except on Apple's systems, and so it is on Windows.
     pub fn widens_arguments(&self) -> bool {
-        self.arch != Arch::Aarch64 || self.system == System::Macos
+        (self.arch != Arch::Aarch64 || self.system == System::Macos) && self.system != System::Windows
     }
     /// Whether every access to memory needs an address that is a multiple of its size. ARM's processors ask for
     /// that until something has switched on their tables of pages.

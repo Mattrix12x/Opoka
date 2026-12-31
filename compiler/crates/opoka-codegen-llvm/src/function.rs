@@ -26,7 +26,12 @@ pub fn define<'m>(u: &mut Unit<'m>, f: &'m Function, out: &mut String) -> Answer
     // Without a system, nothing reads tables for unwinding, and no page guards the end of the stack. An
     // interrupt takes the stack as it is, so nothing may be behind its end.
     let hosted = u.m.target.hosted();
-    let mut attributes = String::from(if hosted { "nounwind uwtable \"probe-stack\"=\"inline-asm\"" } else { "nounwind" });
+    let mut attributes = String::from(match hosted {
+        // Windows has a function of its own for that, `__chkstk`, which LLVM calls by itself.
+        true if u.m.target.is_windows() => "nounwind uwtable",
+        true => "nounwind uwtable \"probe-stack\"=\"inline-asm\"",
+        false => "nounwind",
+    });
     let asm = !hosted || f.blocks.iter().flat_map(|b| &b.insts).any(|x| matches!(&x.op, Op::Asm(a) if !a.options.no_stack));
     for (is, text) in [(a.cold, " cold"), (a.never_returns, " noreturn"), (a.inline == Some(true), " alwaysinline"), (a.inline == Some(false) || a.naked, " noinline"), (a.naked, " naked"), (asm, " noredzone")] {
         if is {

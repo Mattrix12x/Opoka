@@ -304,7 +304,7 @@ pub fn compile(text: &Path, out: &Path, target: &Target, cpu: Option<&Cpu>) -> A
         c.arg(format!("--target={}", target.triple));
         // Code without a system can stand anywhere too, but it finds everything without a table of addresses,
         // and no C library takes over what looks like one of its functions.
-        c.args(if target.is_guest() { &["-ffreestanding"][..] } else if target.hosted() { &["-fPIC"][..] } else { &["-fPIE", "-ffreestanding"] });
+        c.args(if target.is_guest() || target.is_windows() { &["-ffreestanding"][..] } else if target.hosted() { &["-fPIC"][..] } else { &["-fPIE", "-ffreestanding"] });
         c.args(["-c", "-x", "ir", "-O3", "-ffunction-sections", "-fdata-sections", "-Wno-override-module"]).args(more).args(cpu.map(|c| option(target, &c.name))).arg("-o").arg(out).arg(text);
         let done = c.output().map_err(|e| format!("cannot run `{clang}`: {e}"))?;
         if done.status.success() { Ok(()) } else { Err(format!("`{clang}` failed:\n{}", String::from_utf8_lossy(&done.stderr).trim_end())) }

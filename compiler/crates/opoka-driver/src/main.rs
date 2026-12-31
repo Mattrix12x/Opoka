@@ -742,7 +742,7 @@ fn build(args: &[String]) -> Done {
     let files = here("build", files)?;
     if let Some(path) = is_lir(&files) {
         let stem = path.trim_end_matches(".lir");
-        let out = out.unwrap_or(format!("{}{}", stem.rsplit(['/', '\\']).next().unwrap_or(stem), what.ending()));
+        let out = out.unwrap_or(format!("{}{}", stem.rsplit(['/', '\\']).next().unwrap_or(stem), what.ending(how.build.as_ref().map_or(Target::host(), |b| b.target))));
         finish(valid_lir(path, &how)?, stem, store(), Path::new(&out), what.output(), &how, None)?;
         return Ok(true);
     }
@@ -751,7 +751,7 @@ fn build(args: &[String]) -> Done {
         out => out,
     };
     let (ws, names) = open(&files, &how.build.clone().unwrap_or_default(), &how.wanted)?;
-    let out = out.unwrap_or(format!("{}{}", names[0].0.replace('.', "_"), what.ending()));
+    let out = out.unwrap_or(format!("{}{}", names[0].0.replace('.', "_"), what.ending(ws.build.target)));
     how.needs(&ws.libraries);
     // If this has been built before, nothing is wrong with it.
     let kept = Kept::of(&ws, &names, &what, &how)?;
@@ -781,7 +781,9 @@ fn run(args: &[String]) -> ExitCode {
     let files = &files[..];
     let start = |how: &How, program: &dyn Fn(&Path) -> Result<&'static Target, String>| {
         let done = Scratch::new().and_then(|dir| {
-            let out = dir.0.join("program");
+            // Windows starts only what has the right ending.
+            let windows = how.build.as_ref().map_or(Target::host(), |b| b.target).is_windows();
+            let out = dir.0.join(if windows { "program.exe" } else { "program" });
             let target = program(&out)?;
             how.start(target, &out)?.args(words).status().map_err(|e| e.to_string())
         });

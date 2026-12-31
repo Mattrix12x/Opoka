@@ -29,8 +29,12 @@ pub enum Make<'m> {
 
 impl Make<'_> {
     /// What the name of the file ends with.
-    pub fn ending(&self) -> &'static str {
+    pub fn ending(&self, target: &Target) -> &'static str {
         match self {
+            Make::Program | Make::Tests(..) if target.is_windows() => ".exe",
+            Make::Shared if target.is_windows() => ".dll",
+            Make::Archive if target.is_windows() => ".lib",
+            Make::Shared if target.is_guest() => ".wasm",
             Make::Program | Make::Tests(..) => "",
             Make::Object => ".o",
             Make::Shared => ".so",
@@ -123,6 +127,8 @@ pub struct How {
     pub orders: Option<u64>,
     /// Features of the package.
     pub wanted: opoka_package::Wanted,
+    /// A program for Windows has windows, and needs no console.
+    pub window: bool,
     /// How long each part of a build takes, if that is asked for.
     pub times: Option<Times>,
 }
@@ -187,6 +193,7 @@ pub fn how(args: &[String]) -> Result<(How, Vec<String>), String> {
             "--profile" => how.profile = Some(value()?),
             "--profile-to" => (how.native, how.profile_to) = (true, Some(value()?)),
             "--at" => how.image.at = Some(number(value()?)?),
+            "--window" => (how.native, how.window) = (true, true),
             "--stack" => how.image.stack = Some(number(value()?)?),
             "--order" => how.order = Some(number(value()?)?),
             "--orders" => how.orders = Some(number(value()?)?),
@@ -223,7 +230,11 @@ pub fn how(args: &[String]) -> Result<(How, Vec<String>), String> {
     if !how.release && (how.policy.is_some() || how.decisions.is_some() || !how.without.is_empty() || !how.rules.is_empty() || how.profile.is_some()) {
         return Err("options of the optimiser need `--release`".into());
     }
-    if how.image != Image::default() && how.build.as_ref().is_none_or(|b| b.target.hosted()) {
+    let windows = how.build.as_ref().map_or(Target::host(), |b| b.target).is_windows();
+    if how.window && !windows {
+        return Err("`--window` is for programs for Windows; choose `--target x86_64-windows`".into());
+    }
+    if how.image != (Image { stack: how.image.stack.filter(|_| windows), ..Image::default() }) && how.build.as_ref().is_none_or(|b| b.target.hosted()) {
         return Err("`--at`, `--stack` and `--script` say where a program without an operating system goes in memory; choose a target such as `--target aarch64-none`".into());
     }
     Ok((how, rest))
@@ -344,13 +355,13 @@ fn shown(e: opoka_lower::Failed) -> String {
     }
 }
 
-/// What machine code calls where no C library and no library of a C compiler is: those functions of `core.support`
-/// whose names are wanted.
-fn support(target: &'static Target, features: &Features, wanted: &BTreeSet<String>) -> Result<opoka_lir::Module, String> {
+/// What machine code calls where no C library and no library of a C compiler is: those functions of `core.support`, or of another
+/// module that has them for a system, whose names are wanted.
+fn support(target: &'static Target, features: &Features, wanted: &BTreeSet<String>, from: &'static str) -> Result<opoka_lir::Module, String> {
     let build = Build { features: features.clone(), ..Build::new(target, false) };
     opoka_query::with_program(&[], &build, |p| {
         let layouts = Layouts::new(&p.cx);
-        opoka_lower::lower(p, &layouts, Job { start: Start::Library("core.support", wanted), files: &Default::default(), graphs: None, variables: false }).map_err(shown)
+        opoka_lower::lower(p, &layouts, Job { start: Start::Library(from, wanted), files: &Default::default(), graphs: None, variables: false }).map_err(shown)
     })
 }
 
@@ -382,7 +393,8 @@ impl Kept {
     /// The place for a build, by everything that it depends on; none if it is of a kind that is not kept.
     pub fn of(ws: &Workspace, names: &[(String, String)], what: &Make, how: &How) -> Result<Option<Kept>, String> {
         let output = what.output();
-        let kind = matches!(what, Make::Program | Make::Shared) && ws.build.target.hosted();
+        // For Windows, more is added to a program before it is linked.
+        let kind = matches!(what, Make::Program | Make::Shared) && ws.build.target.hosted() && !ws.build.target.is_windows();
         let Some(store) = ws.store.clone().filter(|_| how.is_plain() && kind) else { return Ok(None) };
         let clang = with_llvm(ws.build.target, how)?;
         let mut parts: Vec<String> = vec!["objects".into(), format!("{:?} {:?} {} {} {}", ws.build, output, how.release, how.debug, stays_whole(output, ws.build.target, how))];
@@ -430,8 +442,8 @@ fn stays_whole(output: Output, target: &Target, how: &How) -> bool {
 /// Whether LLVM makes the machine code, and then what Clang says about itself.
 fn with_llvm(target: &Target, how: &How) -> Result<Option<String>, String> {
     Ok(match how.backend.as_deref() {
-        Some("cranelift") if target.is_guest() => return Err(format!("Cranelift makes no code for {target}; LLVM does")),
-        _ if target.is_guest() => Some(opoka_codegen_llvm::available().map_err(|e| format!("only LLVM makes code for {target}, and {e}"))?),
+        Some("cranelift") if target.is_guest() || target.is_windows() => return Err(format!("Cranelift makes no code for {target}; LLVM does")),
+        _ if target.is_guest() || target.is_windows() => Some(opoka_codegen_llvm::available().map_err(|e| format!("only LLVM makes code for {target}, and {e}"))?),
         Some("llvm") => Some(opoka_codegen_llvm::available()?),
         None if how.release => opoka_codegen_llvm::available().map_err(|e| eprintln!("opc: Cranelift makes the machine code, because {e}")).ok(),
         _ => None,
@@ -479,23 +491,32 @@ pub fn finish(mut module: opoka_lir::Module, name: &str, store: Option<Store>, o
         k.put(&objects);
     }
     add_parts(&mut objects, &mut made, target, how, out)?;
-    if !target.hosted() {
+    if !target.hosted() || target.is_windows() && matches!(output, Output::Program | Output::Shared) {
         let (mut wanted, mut parts) = (BTreeSet::new(), Vec::new());
+        // What Windows starts.
+        let start = (target.is_windows() && output == Output::Program).then(|| "opoka_start".to_string());
         // What is added may ask for more.
         loop {
             let all: Vec<&Path> = objects.iter().chain(&parts).map(PathBuf::as_path).collect();
-            let more = opoka_link::missing(&all)?;
+            let mut more = opoka_link::missing(&all)?;
+            more.extend(start.clone());
             if more.is_subset(&wanted) {
                 break;
             }
             wanted.extend(more);
-            let mut m = support(target, &module.features, &wanted)?;
-            if m.functions.is_empty() {
+            parts.clear();
+            for from in if target.is_windows() { &["core.support", "std.windows"][..] } else { &["core.support"] } {
+                let mut m = support(target, &module.features, &wanted, from)?;
+                if m.functions.is_empty() {
+                    continue;
+                }
+                improve(&mut m, &How { release: how.release, ..How::default() }, store.as_ref())?;
+                let part = out.with_file_name(format!("{}.{from}", out.file_name().unwrap_or_default().to_string_lossy()));
+                parts.extend(code(&m, from, store.clone(), llvm.clone(), true, how, &mut made, &part, None)?);
+            }
+            if parts.is_empty() {
                 break;
             }
-            improve(&mut m, &How { release: how.release, ..How::default() }, store.as_ref())?;
-            let part = out.with_file_name(format!("{}.support", out.file_name().unwrap_or_default().to_string_lossy()));
-            parts = code(&m, "core.support", store.clone(), llvm.clone(), true, how, &mut made, &part, None)?;
         }
         objects.extend(parts);
     }
@@ -537,7 +558,19 @@ fn link(objects: &[PathBuf], made: &mut Files, target: &'static Target, output: 
     let objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
     let mut libraries = how.libraries.clone();
     libraries.push("m".into());
+    if target.is_windows() && output != Output::Object {
+        use opoka_link::windows::{self, Kind};
+        if output == Output::Archive {
+            return windows::archive(&tools, &objects, out);
+        }
+        let kind = if output == Output::Shared { Kind::Shared } else if how.window { Kind::Window } else { Kind::Console };
+        // As much as Linux gives a program at first.
+        let stack = how.image.stack.unwrap_or(0x80_0000).next_multiple_of(4096);
+        let shown: Vec<&str> = exports.iter().map(String::as_str).collect();
+        return windows::link(&tools, &objects, &libraries, &shown, kind, stack, out, &mut |ending| made.name(out, ending));
+    }
     match output {
+        Output::Object if target.is_windows() => Err(format!("object files for {target} cannot be joined to one; `--archive` makes a library of them")),
         Output::Object => tools.join(&objects, out),
         Output::Archive => tools.archive(&objects, out),
         Output::Shared | Output::Program if target.is_guest() => {
