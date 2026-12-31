@@ -9,9 +9,10 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-/// This machine, and the others whose programs it can link and run.
+/// This machine, and the others whose programs it can link and run. These tests use a C library and types as Linux has them; Windows has
+/// neither, and `windows.rs` compares what is passed to C there.
 fn machines() -> Vec<&'static Target> {
-    TARGETS.iter().filter(|t| t.hosted()).filter(|t| {
+    TARGETS.iter().filter(|t| t.hosted() && !t.is_windows()).filter(|t| {
         let there = Tools::of(t).and_then(|_| runner(t, Path::new("")));
         there.as_ref().err().iter().for_each(|e| println!("{t} is not tested: {e}"));
         **t == *Target::host() || there.is_ok()

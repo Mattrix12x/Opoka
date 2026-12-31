@@ -205,7 +205,8 @@ fn a_program_has_a_window() {
         let mut c = plain("timeout");
         c.arg("120");
         if let Some((_, name)) = &screen {
-            c.arg("wine").env("DISPLAY", name);
+            // Wine keeps to the screen that its first program has, and the other tests have none.
+            c.arg("wine").env("DISPLAY", name).env("WINEPREFIX", Path::new(env!("CARGO_TARGET_TMPDIR")).join("wine-with-a-screen"));
         }
         c.arg(&out);
         seen.push(said(c));
@@ -215,8 +216,8 @@ fn a_program_has_a_window() {
         let _ = server.wait();
     }
     for (status, text) in seen {
-        // The libraries for sound of a machine without sound have their own opinion about it.
-        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty() && !l.starts_with("ALSA")).collect();
+        // Wine tells about its own files, and the libraries for sound of a machine without sound about that.
+        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty() && !l.starts_with("ALSA") && !l.starts_with("wine: ")).collect();
         assert_eq!((status, lines), (0, vec!["true true żaba true", "a picture of true, true, a window true", "typed 0, down false", "true closing"]));
     }
 }

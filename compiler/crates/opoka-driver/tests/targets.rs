@@ -62,8 +62,8 @@ fn programs_are_for_the_machine_that_is_named() {
     ] {
         assert_eq!(opc(&dir, &[&["run"], options, &["what.op"]].concat()), (0, want.to_string()), "{options:?}");
     }
-    let (status, said) = opc(&dir, &["run", "--target", "x86_64-windows", "--native", "what.op"]);
-    assert!(status == 2 && said.contains("this compiler makes no machine code for x86_64-windows, only for x86_64-linux, aarch64-linux"), "{said}");
+    let (status, said) = opc(&dir, &["run", "--target", "x86_64-macos", "--native", "what.op"]);
+    assert!(status == 2 && said.contains("this compiler makes no machine code for x86_64-macos, only for x86_64-linux, aarch64-linux"), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

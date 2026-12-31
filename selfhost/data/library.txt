@@ -63,6 +63,7 @@ std.task JoinHandle Mutex MutexGuard Permit Receiver Scope Semaphore Sender Time
 std.test Failure Gen for_all search
 std.thread JoinHandle Scope available_parallelism sleep spawn yield_now
 std.time Instant unix_time
+std.windows
 parse Scanner SyntaxError
 parse.args Error Options
 parse.csv read write_row
