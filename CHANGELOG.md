@@ -8,7 +8,7 @@ Decision: TD-194.
 - **Programs that use `web/page` get a window**: `web/make.py --windows` makes one `.exe`, with OpenGL, sound, keys, mouse and gamepads, all of it in Opoka (`web/page_windows`).
 - `page` has more: `input.typed()` for what somebody writes, with the characters of their keyboard, and what they paste; `input.was_repeated` for keys that are held; `page.fill_screen`, `page.close` and `page.HAS_WINDOW`.
 - `Volatile.new` makes a cell that something else than the program changes.
-- Not there: `std.net`. Everything was tested in Wine 9, and not on Windows yet.
+- Not there: `std.net`. Everything was tested in Wine 9; on Windows 11 itself, `web/waves` runs smoothly, and nothing else was tried yet.
 
 ## 2026-12-31: Programs run in browsers
 

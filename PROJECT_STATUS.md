@@ -32,7 +32,7 @@ the optimiser, which removed writes that were needed. A search from there closed
   it has and whether it has unsafe code, and the compiler holds it to that.
 - **One program has all tools**: `opc lint`, `test`, `bench`, `doc`, `lsp` and more, each with JSON for agents.
 - **Linux and Windows.** On Windows, the compiler was built, ran a program in the interpreter, and gave
-  the same LIR as on Linux, line by line (2026-12-23). Programs for Windows are made on Linux and tested in Wine 9 (2026-12-31); on Windows itself, nothing has been seen of them yet.
+  the same LIR as on Linux, line by line (2026-12-23). Programs for Windows are made on Linux and tested in Wine 9 (2026-12-31); on Windows 11 itself, `web/waves` ran smoothly in its window (2027-01-01), and nothing else was tried there yet.
 - **Agents** can run programs and tests and ask for types through the protocol. Many errors carry fixes, and
   `opc fix` applies those that are certain, several in one go.
 - **Specification.** 369 rules. What is missing is in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Every example in its chapters gets the verdict that it states.
