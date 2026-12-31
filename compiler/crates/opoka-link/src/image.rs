@@ -30,6 +30,7 @@ impl Image {
             Arch::X86_64 => 0x10_0000,
             // On the machine `virt` of QEMU, above what it leaves at the start of the memory.
             Arch::Aarch64 => 0x4008_0000,
+            Arch::Wasm64 => 0,
         });
         let stack = self.stack.unwrap_or(0x1_0000).next_multiple_of(16);
         if !at.is_multiple_of(4096) {

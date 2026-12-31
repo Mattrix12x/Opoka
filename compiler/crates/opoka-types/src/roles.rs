@@ -168,6 +168,10 @@ impl<'a> Program<'a> {
         if cx.types.has_error(sig.ty.ret) || sig.ty.params.iter().any(|t| cx.types.has_error(*t)) {
             return;
         }
+        if cx.build.target.is_guest() {
+            self.report(d, "ATT-7", a, format!("nothing interrupts a program on {}", cx.build.target), Some("`@export` a function that the host calls when something happens".into()));
+            return;
+        }
         let frame = |t: Ty| matches!(&*cx.types.kind(t), TyKind::RefMut(r) if matches!(&*cx.types.kind(*r), TyKind::Adt(x, _) if cx.is_lang(*x, "InterruptFrame")));
         let intel = cx.build.target.arch == Arch::X86_64;
         let given = match sig.ty.params[..] {

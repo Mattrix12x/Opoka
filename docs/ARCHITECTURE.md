@@ -318,7 +318,7 @@ backends.
 | MIR interpreter | Reference semantics; compile-time evaluation; tests; UB detection | 4, built |
 | Cranelift | First native backend. Fast compilation; pure Rust dependency. For x86-64 and ARM. | 4 and 7, built |
 | LLVM, via textual IR | Release builds, for the same machines. Opoka writes LLVM IR in text and Clang compiles it, version 16 or later. That needs no LLVM headers or C++ API (TD-085). | 6, built |
-| WebAssembly | Through LLVM, once somebody needs it. A trial passes all tests (TD-106). | open |
+| WebAssembly | Through LLVM, with 64-bit addresses (TD-192). | done |
 | Own native backend | Only if measurements show Cranelift and LLVM cannot meet compile-time or control requirements | After 12 |
 | C | Optional portability and bootstrap path, as in Zig and Nim | Deferred |
 

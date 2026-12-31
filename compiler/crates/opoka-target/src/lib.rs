@@ -18,6 +18,9 @@ use std::fmt;
 pub enum Arch {
     X86_64,
     Aarch64,
+    /// WebAssembly with 64-bit addresses: what browsers run besides JavaScript. It has no registers, no assembly here
+    /// and no interrupts.
+    Wasm64,
 }
 
 impl Arch {
@@ -26,6 +29,7 @@ impl Arch {
         match self {
             Arch::X86_64 => "x86_64",
             Arch::Aarch64 => "aarch64",
+            Arch::Wasm64 => "wasm64",
         }
     }
 }
@@ -84,6 +88,7 @@ pub static TARGETS: &[Target] = &[
     target("aarch64-linux", Arch::Aarch64, System::Linux, "aarch64-unknown-linux-gnu"),
     target("x86_64-none", Arch::X86_64, System::None, "x86_64-unknown-none-elf"),
     target("aarch64-none", Arch::Aarch64, System::None, "aarch64-unknown-none-elf"),
+    target("wasm64-none", Arch::Wasm64, System::None, "wasm64-unknown-unknown"),
     kernel("x86_64-kernel", Arch::X86_64, "x86_64-unknown-none-elf"),
     kernel("aarch64-kernel", Arch::Aarch64, "aarch64-unknown-none-elf"),
     target("x86_64-macos", Arch::X86_64, System::Macos, "x86_64-apple-darwin"),
@@ -109,6 +114,11 @@ impl Target {
     /// Whether this compiler makes machine code for it. For the others, it checks and interprets programs.
     pub fn has_code(&self) -> bool {
         matches!(self.system, System::Linux | System::None)
+    }
+    /// Whether a page in a browser, or another host, loads what is made for it, and gives it the functions that it asks
+    /// for. Only LLVM makes code for such a machine.
+    pub fn is_guest(&self) -> bool {
+        self.arch == Arch::Wasm64
     }
     /// Whether C code widens numbers of 8 and 16 bits to 32 before it hands them over. On ARM, whoever gets
     /// such a number has to do that, except on Apple's systems.

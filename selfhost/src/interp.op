@@ -3893,6 +3893,7 @@ pub fn futex_number(&self) effects [alloc, trap] -> u32 {
 return match self.layouts.cx.build.target.arch {
 Arch.x86_64 => 202,
 Arch.aarch64 => 98,
+Arch.wasm64 => u32.MAX,
 };
 }
 

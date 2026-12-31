@@ -293,6 +293,9 @@ pub fn improve(module: &mut opoka_lir::Module, how: &How, store: Option<&Store>)
     Ok(())
 }
 
+/// What a program without a system does when it traps.
+const HANDLER: &str = "fn(report: &core.trap.TrapReport) effects [io] -> never";
+
 pub const NO_MAIN: &str = "there is no `fn main()` in these files (MOD-17)";
 
 /// The program that the files make, as LIR. `graphs` gets the text of the graphs that it is made of.
@@ -301,6 +304,7 @@ pub fn translate(ws: &Workspace, names: &[(String, String)], what: Make, mut gra
     opoka_query::with_program(&ws.inputs(), &ws.build.with_tests(matches!(what, Make::Tests(..))), |p| {
         let layouts = Layouts::new(&p.cx);
         let mut found = Vec::new();
+        let one = |role: &str, form: &str| p.cx.marked(role).first().copied().ok_or_else(|| format!("a program for {target} has a function marked `@{role}`, of the type `{form}` (ATT-8)"));
         let start = match what {
             Make::Tests(role, list) if target.hosted() => {
                 found.extend(names.iter().flat_map(|n| opoka_interp::marked(p, &n.0, role)));
@@ -308,12 +312,16 @@ pub fn translate(ws: &Workspace, names: &[(String, String)], what: Make, mut gra
                 Start::Tests(&found)
             }
             Make::Tests(..) => return Err(format!("nothing on {target} can run single tests; `opc test` without `--native` runs them in the interpreter")),
+            // The page that loads a module calls what it exports. What it does when it traps, it says itself.
+            Make::Shared if target.is_guest() => {
+                one("trap_handler", HANDLER)?;
+                Start::Exports
+            }
             Make::Object | Make::Shared | Make::Archive => Start::Exports,
             Make::Program if target.hosted() => Start::Main(names.iter().find_map(|n| opoka_interp::main_of(p, &n.0)).ok_or(NO_MAIN)?),
             Make::Program => {
-                let one = |role: &str, form: &str| p.cx.marked(role).first().copied().ok_or_else(|| format!("a program for {target} has a function marked `@{role}`, of the type `{form}` (ATT-8)"));
                 let entry = one("entry", "fn() -> never")?;
-                one("trap_handler", "fn(report: &core.trap.TrapReport) effects [io] -> never")?;
+                one("trap_handler", HANDLER)?;
                 Start::Entry(entry)
             }
         };
@@ -376,7 +384,7 @@ impl Kept {
         let output = what.output();
         let kind = matches!(what, Make::Program | Make::Shared) && ws.build.target.hosted();
         let Some(store) = ws.store.clone().filter(|_| how.is_plain() && kind) else { return Ok(None) };
-        let clang = with_llvm(how)?;
+        let clang = with_llvm(ws.build.target, how)?;
         let mut parts: Vec<String> = vec!["objects".into(), format!("{:?} {:?} {} {} {}", ws.build, output, how.release, how.debug, stays_whole(output, ws.build.target, how))];
         parts.extend([format!("{clang:?}"), format!("{:?}", how.cpu), format!("{names:?}")]);
         for (name, m) in &ws.modules {
@@ -397,7 +405,7 @@ impl Kept {
         }
         how.done("find what an earlier build has made");
         add_parts(&mut objects, &mut made, target, how, out)?;
-        let done = link(&objects, &mut made, target, output, how, out, false);
+        let done = link(&objects, &mut made, target, output, how, out, false, &[]);
         how.done("link");
         done.map(|()| true)
     }
@@ -420,8 +428,10 @@ fn stays_whole(output: Output, target: &Target, how: &How) -> bool {
 }
 
 /// Whether LLVM makes the machine code, and then what Clang says about itself.
-fn with_llvm(how: &How) -> Result<Option<String>, String> {
+fn with_llvm(target: &Target, how: &How) -> Result<Option<String>, String> {
     Ok(match how.backend.as_deref() {
+        Some("cranelift") if target.is_guest() => return Err(format!("Cranelift makes no code for {target}; LLVM does")),
+        _ if target.is_guest() => Some(opoka_codegen_llvm::available().map_err(|e| format!("only LLVM makes code for {target}, and {e}"))?),
         Some("llvm") => Some(opoka_codegen_llvm::available()?),
         None if how.release => opoka_codegen_llvm::available().map_err(|e| eprintln!("opc: Cranelift makes the machine code, because {e}")).ok(),
         _ => None,
@@ -434,7 +444,7 @@ pub fn finish(mut module: opoka_lir::Module, name: &str, store: Option<Store>, o
     if !target.has_code() {
         return Err(format!("this compiler makes no machine code for {target}, only for {}", TARGETS.iter().filter(|t| t.has_code()).map(|t| t.name).collect::<Vec<_>>().join(", ")));
     }
-    if output == Output::Shared && !target.hosted() {
+    if output == Output::Shared && !target.hosted() && !target.is_guest() {
         return Err(format!("nothing on {target} loads a shared library; `--archive` makes one that is linked into programs"));
     }
     let is_library = |p: &&PathBuf| !p.extension().is_some_and(|e| e == "o" || e == "s");
@@ -449,13 +459,14 @@ pub fn finish(mut module: opoka_lir::Module, name: &str, store: Option<Store>, o
         });
     }
     without_floats(&module)?;
+    let exports: Vec<String> = module.functions.iter().filter(|f| f.linkage == opoka_lir::Linkage::Export && f.is_defined()).map(|f| f.name.clone()).collect();
     let sections = module.data.iter().map(|d| &d.section).chain(module.functions.iter().map(|f| &f.attributes.section));
     let notes = sections.flatten().any(|s| s.starts_with(".note."));
     improve(&mut module, how, store.as_ref())?;
     if how.release {
         how.done("optimise");
     }
-    let llvm = with_llvm(how)?;
+    let llvm = with_llvm(target, how)?;
     let mut made = Files(Vec::new());
     // What is one object file goes where it belongs at once, and needs no linker.
     let alone = (output == Output::Object && how.with.is_empty() && target.hosted()).then(|| out.to_path_buf());
@@ -491,7 +502,7 @@ pub fn finish(mut module: opoka_lir::Module, name: &str, store: Option<Store>, o
     if let (Output::Object, true, [one]) = (output, how.with.is_empty(), &objects[..]) {
         return std::fs::rename(one, out).map_err(|e| format!("cannot write {}: {e}", out.display()));
     }
-    let linked = link(&objects, &mut made, target, output, how, out, notes);
+    let linked = link(&objects, &mut made, target, output, how, out, notes, &exports);
     how.done("link");
     linked
 }
@@ -520,7 +531,8 @@ fn add_parts(objects: &mut Vec<PathBuf>, made: &mut Files, target: &'static Targ
     Ok(())
 }
 
-fn link(objects: &[PathBuf], made: &mut Files, target: &'static Target, output: Output, how: &How, out: &Path, notes: bool) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn link(objects: &[PathBuf], made: &mut Files, target: &'static Target, output: Output, how: &How, out: &Path, notes: bool, exports: &[String]) -> Result<(), String> {
     let tools = tools(target, how)?;
     let objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
     let mut libraries = how.libraries.clone();
@@ -528,6 +540,12 @@ fn link(objects: &[PathBuf], made: &mut Files, target: &'static Target, output: 
     match output {
         Output::Object => tools.join(&objects, out),
         Output::Archive => tools.archive(&objects, out),
+        Output::Shared | Output::Program if target.is_guest() => {
+            if how.image.at.is_some() || how.image.script.is_some() {
+                return Err(format!("a program for {target} has a memory of its own, so `--at` and `--script` have no meaning for it; `--stack` has"));
+            }
+            tools.module(&objects, &exports.iter().map(String::as_str).collect::<Vec<_>>(), how.image.stack.unwrap_or(0x10_0000).next_multiple_of(16), out)
+        }
         Output::Shared => tools.shared(&objects, &libraries, out),
         Output::Program if target.hosted() => tools.executable(&objects, &libraries, out),
         Output::Program => {

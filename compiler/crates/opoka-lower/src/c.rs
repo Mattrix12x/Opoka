@@ -1,6 +1,7 @@
 //! How C passes values. Numbers and pointers travel as they are. For structs, unions and numbers of 128 bits, each
 //! processor has its rules: those of System V for x86-64, and the AAPCS64 for ARM. Both put small ones into
-//! registers, in pieces of up to 8 bytes, and count how many registers are left.
+//! registers, in pieces of up to 8 bytes, and count how many registers are left. WebAssembly has no registers to
+//! count: a struct of one number travels as that number, and everything else by its address.
 
 use crate::unit::{declared, Answer, Class, Unit};
 use opoka_lir::{Extend, Facts, Param, Passing, Signature, Type, PTR};
@@ -243,11 +244,21 @@ impl Places {
                 None if size > 16 => None,
                 None => Some(eights(size, parts)),
             },
+            // Functions there have one result at most, of 64 bits at most, or a vector.
+            Arch::Wasm64 => match parts {
+                [(0, t)] if t.size() as u64 == size && *t != Type::I128 => Some(vec![(*t, 0)]),
+                _ => None,
+            },
         }
     }
 
     fn scalar(&mut self, p: Param) {
-        let (used, most) = if p.ty.is_float() { (&mut self.float, 8) } else { (&mut self.general, if self.arch == Arch::X86_64 { 6 } else { ARM_REGISTERS }) };
+        let (used, most) = match self.arch {
+            Arch::Wasm64 => (&mut self.general, u64::MAX),
+            _ if p.ty.is_float() => (&mut self.float, 8),
+            Arch::X86_64 => (&mut self.general, 6),
+            Arch::Aarch64 => (&mut self.general, ARM_REGISTERS),
+        };
         if *used < most {
             *used += 1;
         } else {
@@ -280,6 +291,18 @@ impl Places {
                 self.params.push(memory(Passing::Copy, size, align));
                 self.stack += size;
                 Way::Copy { size, align }
+            }
+            Arch::Wasm64 => {
+                let pieces = match parts {
+                    [(0, Type::I128)] if size == 16 => Some(vec![(Type::I64, 0), (Type::I64, 8)]),
+                    _ => self.registers(size, parts),
+                };
+                let Some(pieces) = pieces else {
+                    self.scalar(Param { ty: PTR, facts: Facts { non_null: true, bytes: size, align: align as u32, ..Facts::default() } });
+                    return Way::Address;
+                };
+                pieces.iter().for_each(|p| self.scalar(Param::new(p.0)));
+                Way::Pieces(pieces)
             }
             Arch::Aarch64 => {
                 if let Some((t, n)) = floats(size, parts) {

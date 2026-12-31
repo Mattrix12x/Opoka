@@ -1,0 +1,154 @@
+//! A field of blocks that moves like water, in a browser: the mouse turns it, and a click makes a tone and a wave.
+//!
+//!     python3 web/make.py --opc compiler/target/release/opc web/waves waves.html
+
+use core.build;
+use page.Program;
+use page.input;
+use page.input.Key;
+use page.picture;
+use page.picture.Blend;
+use page.picture.Mesh;
+use page.picture.Shader;
+use page.sound.Sound;
+
+const SIDE: usize = 48;
+
+const VERTEX: static Span[u8] = build.embed("shaders/block.vert");
+
+const FRAGMENT: static Span[u8] = build.embed("shaders/block.frag");
+
+struct Wave {
+    x: f32,
+    z: f32,
+    age: f32,
+}
+
+struct Field {
+    shader: Shader,
+    blocks: Mesh,
+    tone: Sound,
+    waves: Vec[Wave],
+    copies: Vec[f32],
+    time: f32,
+    turn: f32,
+    tilt: f32,
+}
+
+/// The six sides of a block, two triangles for each.
+fn block() effects [alloc, trap] -> Vec[f32] {
+    var out: Vec[f32] = Vec.new();
+    for axis in 0..3_usize {
+        for side in [-1.0_f32, 1.0] {
+            for (a, b) in [
+                (-1.0_f32, -1.0_f32),
+                (1.0, -1.0),
+                (1.0, 1.0),
+                (-1.0, -1.0),
+                (1.0, 1.0),
+                (-1.0, 1.0),
+            ] {
+                var corner: [f32; 3] = [0.0; 3];
+                corner[axis] = side;
+                corner[(axis + 1) % 3] = a * side;
+                corner[(axis + 2) % 3] = b;
+                var normal: [f32; 3] = [0.0; 3];
+                normal[axis] = side;
+                out.extend(corner);
+                out.extend(normal);
+            }
+        }
+    }
+    return out;
+}
+
+/// Half a second of a string that is plucked.
+fn tone() effects [alloc, trap] -> Vec[f32] {
+    var out: Vec[f32] = Vec.new();
+    for i in 0..24000_u32 {
+        let t: f32 = f32.round_from(i) / 48000.0;
+        let sound: f32 = (t * 1382.0).sin() + 0.4 * (t * 2764.0).sin() * (-t * 9.0).exp();
+        out.push(sound * (-t * 7.0).exp() * 0.5);
+    }
+    return out;
+}
+
+@export("start")
+extern "c" fn start() effects [alloc, io, trap] {
+    let shader: Shader = Shader.new(VERTEX, FRAGMENT);
+    let blocks: Mesh = Mesh.new("33", "3");
+    blocks.fill(block().span());
+    page.run(
+        Box.new(
+            Field(
+                shader: shader,
+                blocks: blocks,
+                tone: Sound.new(tone().span(), 1, 48000),
+                waves: Vec.new(),
+                copies: Vec.new(),
+                time: 0.0,
+                turn: 0.6,
+                tilt: 0.65,
+            ),
+        ),
+    );
+}
+
+impl Program for Field {
+    fn frame(&mut self, seconds: f64) effects [alloc, io, trap] {
+        let step: f32 = f32.round_from(seconds);
+        self.time += step;
+        let mouse: input.Mouse = input.mouse();
+        if input.is_down(Key.mouse_right) {
+            self.turn += f32.round_from(mouse.across) * 0.005;
+            self.tilt = (self.tilt + f32.round_from(mouse.down) * 0.005).clamp(0.15, 1.4);
+        } else {
+            self.turn += step * 0.08;
+        }
+        let (width, height): (u32, u32) = page.size();
+        if input.was_pressed(Key.mouse_left) or input.was_pressed(Key.space) {
+            let across: f32 = f32.round_from(mouse.x) / f32.round_from(width.max(1)) - 0.5;
+            let down: f32 = f32.round_from(mouse.y) / f32.round_from(height.max(1)) - 0.5;
+            self.waves.push(Wave(x: across * 40.0, z: down * 40.0, age: 0.0));
+            self.tone.play(0.6, across * 2.0, 1.0 + across, false);
+        }
+        for w in &mut self.waves {
+            w.age += step;
+        }
+        self.waves.retain(fn (w: &Wave) -> bool {
+            return w.age < 6.0;
+        });
+
+        self.copies.clear();
+        for i in 0..SIDE {
+            for j in 0..SIDE {
+                let x: f32 = f32.round_from(i) - f32.round_from(SIDE) * 0.5;
+                let z: f32 = f32.round_from(j) - f32.round_from(SIDE) * 0.5;
+                self.copies.extend([x, self.height(x, z), z]);
+            }
+        }
+        self.blocks.fill_copies(self.copies.span());
+        picture.SCREEN.begin();
+        picture.rules(true, Blend.cover, false);
+        picture.clear(0.01, 0.015, 0.03, 1.0);
+        let shape: f32 = f32.round_from(width) / f32.round_from(height.max(1));
+        self.shader.set("view", [self.turn, self.tilt, shape, 0.0].span());
+        self.blocks.draw_copies(self.shader, 0, 36, u32.truncate(SIDE * SIDE));
+    }
+}
+
+impl Field {
+    /// How high the water is.
+    fn height(&self, x: f32, z: f32) effects [] -> f32 {
+        let t: f32 = self.time;
+        var h: f32 = 1.6 + (x * 0.21 + t * 1.1).sin() * 0.8 + (z * 0.17 - t * 0.8).sin() * 0.7;
+        for w in &self.waves {
+            let far: f32 = ((x - w.x) * (x - w.x) + (z - w.z) * (z - w.z)).sqrt();
+            let behind: f32 = w.age * 9.0 - far;
+            if behind > 0.0 {
+                h += (behind * 1.3).sin() * 2.6 * (-behind * 0.35 - w.age * 0.5).exp();
+            }
+        }
+        return h.max(0.0);
+    }
+}

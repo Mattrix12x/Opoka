@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+pre { position: fixed; inset: auto 0 0 0; margin: 0; padding: 24px; background: #200; color: #fcc; font: 16px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+</style>
+<canvas tabindex="0"></canvas>
+<script>
+{host}
+</script>
+<script type="text/plain" id="program">{program}</script>
+<script>
+{
+    const fail = (what) => { const box = document.createElement("pre"); box.textContent = what; document.body.append(box); };
+    const letters = atob(document.getElementById("program").textContent.trim()), bytes = new Uint8Array(letters.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = letters.charCodeAt(i);
+    host(bytes, document.querySelector("canvas"), fail);
+}
+</script>
+</html>

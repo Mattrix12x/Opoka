@@ -744,6 +744,16 @@ impl<'p, 'a> Unit<'p, 'a> {
         if self.exports.values().any(|name| name == "_start") {
             return Ok(());
         }
+        // The host has already made the stack and filled the memory. It ends the program: `to` never returns.
+        if self.module.target.is_guest() {
+            let f = Function { name: "_start".into(), linkage: Linkage::Export, signature: Signature { c: true, may: lir::Effects::ALL, ..Signature::default() }, ..Function::default() };
+            let id = self.declare(f.clone());
+            let mut b = Builder::new(f);
+            b.call(Callee::Known(to), Vec::new(), &[]);
+            b.end(End::Unreachable);
+            self.module.functions[id.index()] = b.f;
+            return Ok(());
+        }
         // The linker script says where these are.
         let bounds: Vec<Symbol> = ["__stack_top", "__bss_start", "__bss_end"].iter().map(|name| Symbol::Data(self.elsewhere(name, 16), 0)).collect();
         let asm = opoka_asm::start(self.module.target, &self.module.features);

@@ -1,0 +1,36 @@
+//! What a page loads: a module without a start, whose functions the page calls when it wants.
+
+use core.ptr.Ptr;
+use core.trap.TrapReport;
+
+extern "c" {
+    /// The page shows a number.
+    fn shown(n: f64) effects [io];
+    /// The page is told that the program has ended, and why.
+    fn ended(at: Ptr[u8], size: usize) effects [io] -> never;
+}
+
+static var COUNT: u32 = 0;
+
+@export("frame")
+extern "c" fn frame(seconds: f64) effects [io, trap] {
+    unsafe("the page calls one function at a time") {
+        COUNT += 1;
+        shown(f64.from(COUNT) * seconds);
+    }
+}
+
+@export("deep")
+extern "c" fn deep(n: u64) -> u64 {
+    var room: [u64; 512] = [n; 512];
+    let i: usize = usize.truncate(n % 512);
+    room[i] += deep(n + 1);
+    return room[usize.truncate(n % 7)];
+}
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    unsafe("the page reads the text before it ends the program") {
+        ended(report.what.as_bytes().ptr(), report.what.len());
+    }
+}

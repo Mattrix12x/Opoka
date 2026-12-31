@@ -1,0 +1,56 @@
+//! Sound: the program makes the numbers, 1 to -1, and the page plays them. A browser is silent until the first click or
+//! key.
+
+use core.ptr.Ptr;
+
+extern "c" {
+    fn page_sound(at: Ptr[f32], count: usize, channels: u32, rate: u32) effects [io] -> u32;
+    fn page_play(sound: u32, volume: f32, side: f32, speed: f32, repeats: u32) effects [io] -> u32;
+    fn page_voice(voice: u32, volume: f32, side: f32, speed: f32, seconds: f32) effects [io];
+    fn page_stop(voice: u32, seconds: f32) effects [io];
+}
+
+/// Something that can be played.
+@derive(Copy, Clone, PartialEq)
+pub struct Sound {
+    id: u32,
+}
+
+/// One time that it is played.
+@derive(Copy, Clone, PartialEq)
+pub struct Voice {
+    id: u32,
+}
+
+impl Sound {
+    /// `rate` numbers make a second. With two channels, they take turns: left, right, left.
+    pub fn new(numbers: Span[f32], channels: u32, rate: u32) effects [io] -> Sound {
+        unsafe("the page only reads the numbers") {
+            return Sound(id: page_sound(numbers.ptr(), numbers.len(), channels, rate));
+        }
+    }
+
+    /// `side` is -1 for left and 1 for right, and `speed` is 2 for an octave higher.
+    @discardable
+    pub fn play(self, volume: f32, side: f32, speed: f32, repeats: bool) effects [io] -> Voice {
+        unsafe("nothing is touched") {
+            return Voice(id: page_play(self.id, volume, side, speed, repeats ? 1 : 0));
+        }
+    }
+}
+
+impl Voice {
+    /// Changes it while it plays, over so many seconds. One that has ended does not mind.
+    pub fn set(self, volume: f32, side: f32, speed: f32, seconds: f32) effects [io] {
+        unsafe("nothing is touched") {
+            page_voice(self.id, volume, side, speed, seconds);
+        }
+    }
+
+    /// Lets it end within so many seconds.
+    pub fn stop(self, seconds: f32) effects [io] {
+        unsafe("nothing is touched") {
+            page_stop(self.id, seconds);
+        }
+    }
+}

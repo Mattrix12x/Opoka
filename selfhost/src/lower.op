@@ -1853,6 +1853,21 @@ return name2.as_str() == "_start";
 }) {
 return Result.ok(());
 }
+if self.module.target.is_guest() {
+let first: String = String.from("_start");
+let field: Effects = Effects.ALL;
+let rest: Signature = Signature.default();
+let field2: Linkage = Linkage.export;
+let field3: Signature = Signature(c: true, params: rest.params, named: rest.named, results: rest.results, may: field);
+let rest2: Function = Function.default();
+let f: Function = Function(name: first, shown: rest2.shown, linkage: field2, signature: field3, attributes: rest2.attributes, place: rest2.place, slots: rest2.slots, variables: rest2.variables, values: rest2.values, blocks: rest2.blocks);
+let id: Func = self.declare(f.clone());
+var b: Builder = Builder.new(f);
+let _ = b.call(Callee.known(to), Vec[LirValue].new(), [].span());
+b.end(End.unreachable);
+self.module.functions[id.index()] = b.f;
+return Result.ok(());
+}
 var list2: Vec[Symbol] = Vec.new();
 let few = ["__stack_top", "__bss_start", "__bss_end"];
 for x in few.iter() {
@@ -1860,15 +1875,15 @@ list2.push(Symbol.data(self.elsewhere(*x, 16), 0));
 }
 let bounds2: Vec[Symbol] = list2;
 let asm_2: String = start(self.module.target, &self.module.features);
-let field: Option[String] = Option.some(String.from(".start.text"));
-let rest: Attributes = Attributes.default();
-let attributes: Attributes = Attributes(cold: rest.cold, never_returns: rest.never_returns, inline: rest.inline, naked: rest.naked, section: field, align: rest.align, features: rest.features);
-let field2: String = String.from("_start");
-let field3: Linkage = Linkage.export;
-let rest2: Function = Function.default();
-let f: Function = Function(name: field2, shown: rest2.shown, linkage: field3, signature: rest2.signature, attributes: attributes, place: rest2.place, slots: rest2.slots, variables: rest2.variables, values: rest2.values, blocks: rest2.blocks);
-let id: Func = (self.assembly(f, asm_2, core.iter.once(Symbol.func(to)).chain(bounds2.into_iter()).collect[Vec[Symbol]]()).get() catch e2 => return Result.err(e2));
-match self.names.insert(String.from("_start"), id) {
+let field4: Option[String] = Option.some(String.from(".start.text"));
+let rest3: Attributes = Attributes.default();
+let attributes: Attributes = Attributes(cold: rest3.cold, never_returns: rest3.never_returns, inline: rest3.inline, naked: rest3.naked, section: field4, align: rest3.align, features: rest3.features);
+let field5: String = String.from("_start");
+let field6: Linkage = Linkage.export;
+let rest4: Function = Function.default();
+let f2: Function = Function(name: field5, shown: rest4.shown, linkage: field6, signature: rest4.signature, attributes: attributes, place: rest4.place, slots: rest4.slots, variables: rest4.variables, values: rest4.values, blocks: rest4.blocks);
+let id2: Func = (self.assembly(f2, asm_2, core.iter.once(Symbol.func(to)).chain(bounds2.into_iter()).collect[Vec[Symbol]]()).get() catch e2 => return Result.err(e2));
+match self.names.insert(String.from("_start"), id2) {
 Option.some(known2) => {
 let made: Function = (self.module.functions.pop() orelse trap("it is the last one"));
 self.module.functions[known2.index()] = made;
@@ -1962,11 +1977,40 @@ Option.none if (size2 > 16) => Option.none,
 Option.none => Option.some(eights(size2, parts2)),
 };
 }
+Arch.wasm64 => {
+loop {
+match parts2 {
+list2 if list2.len() == 1 and list2[0] is (0, _) => {
+let t3 = match &list2[0] {
+(0, t3_in) => t3_in,
+_ => trap("it was asked before"),
+};
+if (u64.from(t3.size()) == size2) and ((*t3) != Type.i128) {
+return Option.some(Vec[(Type, u64)].from([(*t3, 0_u64)]));
+}
+}
+_ => {
+}
+}
+match parts2 {
+_ => {
+return Option.none;
+}
+}
+trap("one of the arms is taken");
+}
+}
 }
 }
 
 pub fn scalar(&mut self, p: Param) effects [alloc, trap] {
-let (used, most2) = p.ty.is_float() ? (&mut self.float, 8_u64) : (&mut self.general, (self.arch == Arch.x86_64) ? 6 : ARM_REGISTERS);
+let value: (&mut u64, u64) = match self.arch {
+Arch.wasm64 => (&mut self.general, u64.MAX),
+_ if p.ty.is_float() => (&mut self.float, 8_u64),
+Arch.x86_64 => (&mut self.general, 6_u64),
+Arch.aarch64 => (&mut self.general, ARM_REGISTERS),
+};
+let (used, most2) = value;
 if (*used) < most2 {
 *used += 1;
 } else {
@@ -2007,11 +2051,27 @@ self.params.push(memory(Passing.copy, size3, align2));
 self.stack += size3;
 return CWay.copy(size: size3, align: align2);
 }
+Arch.wasm64 => {
+let pieces3: Option[Vec[(Type, u64)]] = match parts2 {
+list2 if list2.len() == 1 and list2[0] is (0, Type.i128) and (size2 == 16) => Option.some(Vec[(Type, u64)].from([(Type.i64, 0_u64), (Type.i64, 8_u64)])),
+_ => self.registers(size2, parts2),
+};
+let pieces4: Vec[(Type, u64)] = pieces3 orelse {
+let field: u32 = u32.truncate(align);
+let rest: Facts = Facts.default();
+self.scalar(Param(ty: PTR, facts: Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: true, bytes: size2, align: field, range: rest.range, extend: rest.extend, passing: rest.passing)));
+return CWay.address;
+};
+for x2 in pieces4.iter() {
+self.scalar(Param.new(x2.0));
+}
+return CWay.pieces(pieces4);
+}
 Arch.aarch64 => {
 match floats(size2, parts2) {
 Option.some((t, n)) => {
 if (self.float + n) <= ARM_REGISTERS {
-for x2 in 0_u64..n {
+for x3 in 0_u64..n {
 self.fill(t);
 }
 return CWay.pieces((0_u64..n).map(fn [t] (i: u64) -> (Type, u64) {
@@ -2021,28 +2081,28 @@ return (t, i * u64.from(t.size()));
 while self.float < ARM_REGISTERS {
 self.fill(Type.f64);
 }
-let pieces3: Vec[(Type, u64)] = (0_u64..size2.div_ceil(8)).map(fn [size2] (i2: u64) -> (Type, u64) {
+let pieces5: Vec[(Type, u64)] = (0_u64..size2.div_ceil(8)).map(fn [size2] (i2: u64) -> (Type, u64) {
 return (((size2 - (8 * i2)) < 8) ? Type.f32 : Type.f64, 8_u64 * i2);
 }).collect[Vec[(Type, u64)]]();
-for x3 in pieces3.iter() {
-self.scalar(Param.new(x3.0));
+for x4 in pieces5.iter() {
+self.scalar(Param.new(x4.0));
 }
-return CWay.pieces(pieces3);
+return CWay.pieces(pieces5);
 }
 _ => {
 }
 }
 if size2 > 16 {
-let field: u32 = u32.truncate(align);
-let rest: Facts = Facts.default();
-self.scalar(Param(ty: PTR, facts: Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: true, bytes: size2, align: field, range: rest.range, extend: rest.extend, passing: rest.passing)));
+let field2: u32 = u32.truncate(align);
+let rest2: Facts = Facts.default();
+self.scalar(Param(ty: PTR, facts: Facts(no_alias: rest2.no_alias, read_only: rest2.read_only, non_null: true, bytes: size2, align: field2, range: rest2.range, extend: rest2.extend, passing: rest2.passing)));
 return CWay.address;
 }
-let pieces4: Vec[(Type, u64)] = eights(size2, parts2);
+let pieces6: Vec[(Type, u64)] = eights(size2, parts2);
 if (natural >= 16) and (self.general < ARM_REGISTERS) and (not (self.general % 2 == 0)) {
 self.fill(Type.i64);
 }
-if (self.general + u64.from(pieces4.len())) > ARM_REGISTERS {
+if (self.general + u64.from(pieces6.len())) > ARM_REGISTERS {
 while self.general < ARM_REGISTERS {
 self.fill(Type.i64);
 }
@@ -2050,10 +2110,10 @@ if (natural >= 16) and (not (self.stack % 16 == 0)) {
 self.fill(Type.i64);
 }
 }
-for x4 in pieces4.iter() {
-self.scalar(Param.new(x4.0));
+for x5 in pieces6.iter() {
+self.scalar(Param.new(x5.0));
 }
-return CWay.pieces(pieces4);
+return CWay.pieces(pieces6);
 }
 }
 }

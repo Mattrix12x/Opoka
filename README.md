@@ -85,6 +85,7 @@ too late. The history before the first publication is not here; [CHANGELOG.md](C
 | [compiler/](compiler/) | The Rust workspace: the compiler, the protocol server and `opc` |
 | [stdlib/](stdlib/) | The library in Opoka: `core`, `alloc`, `std`, and the packages `json`, `parse`, `compress`, `crypto` and `unicode` |
 | [examples/](examples/) | Programs that run, with what they write |
+| [web/](web/) | For programs in a browser: the package `page`, its side in JavaScript, and `make.py`, which makes one HTML file |
 | [tests/](tests/) | Tests in Opoka, and tools that compare Opoka with Rust |
 | [benchmarks/](benchmarks/) | Kernels in Opoka and C, and a search for better decisions of the optimiser |
 | [selfhost/](selfhost/) | The compiler in Opoka, which compiles itself ([docs/SELFHOSTING.md](docs/SELFHOSTING.md)) |
@@ -113,6 +114,7 @@ opc doc FILE...                        # pages about what others can use
 opc lsp                                # the language server for editors
 opc emit examples/hello.op             # the program as LIR, close to the machine; --mir shows its graphs
 opc build --target aarch64-linux -o hello examples/hello.op   # for another machine; `opc targets` lists them
+opc build --shared --target wasm64-none -o NAME.wasm FILE...   # a module for a page in a browser
 opc build --shared -o libname.so FILE...   # a library for C programs; also --archive and --object
 opc bind zlib.h -o zlib.op             # declarations from a C header (needs Clang); then `opc run main.op zlib.op -l z`
 opc header FILE... -o name.h           # a C header for what the files export

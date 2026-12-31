@@ -225,3 +225,17 @@ pub struct InterruptFrame {
     /// The state of the processor there: `spsr_el1`.
     pub spsr: u64,
 }
+
+/// Whatever runs WebAssembly with 64-bit addresses has all that the compiler uses.
+@cfg(arch("wasm64"))
+fn ask() effects [] -> u64 {
+    return 0;
+}
+
+/// WebAssembly has no interrupts, and no handler for them (ATT-7).
+@cfg(arch("wasm64"))
+@layout(c)
+@derive(Copy, Clone, Format)
+pub struct InterruptFrame {
+    none: u64,
+}

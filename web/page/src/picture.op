@@ -1,0 +1,241 @@
+//! Pictures through WebGL 2: triangles that small programs for the graphics card, the shaders, put on the screen. They
+//! are written in GLSL ES 3.00, without the line `#version`, which the page adds. `core.build.embed` takes them from files.
+
+use core.ptr.Ptr;
+
+extern "c" {
+    fn page_shader(
+        vertex: Ptr[u8],
+        vertex_size: usize,
+        fragment: Ptr[u8],
+        fragment_size: usize,
+    ) effects [io] -> u32;
+    fn page_number(
+        shader: u32,
+        name: Ptr[u8],
+        name_size: usize,
+        at: Ptr[f32],
+        count: usize,
+    ) effects [io];
+    fn page_sampler(
+        shader: u32,
+        name: Ptr[u8],
+        name_size: usize,
+        unit: u32,
+        texture: u32,
+    ) effects [io];
+    fn page_mesh(
+        parts: Ptr[u8],
+        parts_size: usize,
+        each: Ptr[u8],
+        each_size: usize,
+    ) effects [io] -> u32;
+    fn page_fill(mesh: u32, each: u32, at: Ptr[f32], count: usize) effects [io];
+    fn page_texture(
+        width: u32,
+        height: u32,
+        kind: u32,
+        smooth: u32,
+        repeats: u32,
+    ) effects [io] -> u32;
+    fn page_paint(
+        texture: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        at: Ptr[u8],
+        size: usize,
+    ) effects [io];
+    fn page_target(texture: u32, depth: u32) effects [io] -> u32;
+    fn page_draw_to(target: u32) effects [io];
+    fn page_clear(red: f32, green: f32, blue: f32, alpha: f32) effects [io];
+    fn page_rules(depth: u32, blend: u32, back: u32) effects [io];
+    fn page_draw(mesh: u32, shader: u32, first: u32, count: u32, times: u32) effects [io];
+}
+
+/// Two programs for the graphics card: one for the corners of the triangles, one for their points.
+@derive(Copy, Clone, PartialEq)
+pub struct Shader {
+    id: u32,
+}
+
+impl Shader {
+    /// The parts of a mesh arrive in `layout(location = 0) in ..`, 1, 2 and so on: first those of a corner, then those of a
+    /// copy. If the text has a mistake, the page says where, and the program ends.
+    pub fn new(vertex: Span[u8], fragment: Span[u8]) effects [io] -> Shader {
+        unsafe("the page only reads the texts") {
+            return Shader(
+                id: page_shader(vertex.ptr(), vertex.len(), fragment.ptr(), fragment.len()),
+            );
+        }
+    }
+
+    /// Gives a `uniform` its numbers: 1 to 4 for a `float` or a `vec`, 16 for a `mat4`, column by column, and any other multiple
+    /// of 4 for an array of `vec4`. A name that the shader does not use is no mistake.
+    pub fn set(self, name: str, numbers: Span[f32]) effects [io] {
+        unsafe("the page only reads the name and the numbers") {
+            page_number(self.id, name.as_bytes().ptr(), name.len(), numbers.ptr(), numbers.len());
+        }
+    }
+
+    /// Gives a `uniform sampler2D` its texture. `unit` is another number for each texture of a shader, 0 to 7.
+    pub fn set_texture(self, name: str, unit: u32, texture: Texture) effects [io] {
+        unsafe("the page only reads the name") {
+            page_sampler(self.id, name.as_bytes().ptr(), name.len(), unit, texture.id);
+        }
+    }
+}
+
+/// Triangles: numbers for each corner, three corners after another.
+@derive(Copy, Clone, PartialEq)
+pub struct Mesh {
+    id: u32,
+}
+
+impl Mesh {
+    /// `parts` says how many numbers each part of a corner has: `"323"` is a place in space, a place in a picture and a colour.
+    /// `each` says the same about the copies that are drawn at once, and is empty if there is one.
+    pub fn new(parts: str, each: str) effects [io] -> Mesh {
+        unsafe("the page only reads the texts") {
+            return Mesh(
+                id: page_mesh(
+                    parts.as_bytes().ptr(),
+                    parts.len(),
+                    each.as_bytes().ptr(),
+                    each.len(),
+                ),
+            );
+        }
+    }
+
+    pub fn fill(self, corners: Span[f32]) effects [io] {
+        unsafe("the page only reads the numbers") {
+            page_fill(self.id, 0, corners.ptr(), corners.len());
+        }
+    }
+
+    pub fn fill_copies(self, copies: Span[f32]) effects [io] {
+        unsafe("the page only reads the numbers") {
+            page_fill(self.id, 1, copies.ptr(), copies.len());
+        }
+    }
+
+    /// Draws `count` corners from the one with the number `first`.
+    pub fn draw(self, shader: Shader, first: u32, count: u32) effects [io] {
+        self.draw_copies(shader, first, count, 1);
+    }
+
+    pub fn draw_copies(self, shader: Shader, first: u32, count: u32, copies: u32) effects [io] {
+        unsafe("the page draws only what it has") {
+            page_draw(self.id, shader.id, first, count, copies);
+        }
+    }
+}
+
+/// What a point of a texture is.
+@derive(Copy, Clone, PartialEq)
+@layout(tag(u8))
+pub enum Kind {
+    /// Red, green, blue and how much covers what is behind, a byte for each.
+    colour,
+    /// One byte.
+    grey,
+    /// Four numbers that can be larger than 1, for light. Only the graphics card writes them.
+    light,
+    /// How far away something is. Only the graphics card writes it.
+    distance,
+}
+
+/// A picture on the graphics card.
+@derive(Copy, Clone, PartialEq)
+pub struct Texture {
+    id: u32,
+}
+
+impl Texture {
+    /// `smooth` mixes neighbours, and otherwise the points stay squares. `repeats` says whether it goes on behind its edges.
+    pub fn new(
+        width: u32,
+        height: u32,
+        kind: Kind,
+        smooth: bool,
+        repeats: bool,
+    ) effects [io] -> Texture {
+        let number: u32 = match kind {
+            Kind.colour => 0,
+            Kind.grey => 1,
+            Kind.light => 2,
+            Kind.distance => 3,
+        };
+        unsafe("nothing is touched") {
+            return Texture(
+                id: page_texture(width, height, number, smooth ? 1 : 0, repeats ? 1 : 0),
+            );
+        }
+    }
+
+    /// Changes a part. `bytes` has the rows from the first to the last one, 4 bytes or 1 for each point; the page ends the
+    /// program if they are too few.
+    pub fn paint(self, x: u32, y: u32, width: u32, height: u32, bytes: Span[u8]) effects [io] {
+        unsafe("the page only reads the bytes, and knows how many there are") {
+            page_paint(self.id, x, y, width, height, bytes.ptr(), bytes.len());
+        }
+    }
+}
+
+/// Something else than the screen that can be drawn to.
+@derive(Copy, Clone, PartialEq)
+pub struct Target {
+    id: u32,
+}
+
+impl Target {
+    /// Draws to a texture. With `depth`, near things cover far ones there.
+    pub fn new(texture: Texture, depth: bool) effects [io] -> Target {
+        unsafe("nothing is touched") {
+            return Target(id: page_target(texture.id, depth ? 1 : 0));
+        }
+    }
+
+    /// What follows is drawn here.
+    pub fn begin(self) effects [io] {
+        unsafe("nothing is touched") {
+            page_draw_to(self.id);
+        }
+    }
+}
+
+/// The screen.
+pub const SCREEN: Target = Target(id: 0);
+
+/// Fills everything with a colour, and forgets how near things are.
+pub fn clear(red: f32, green: f32, blue: f32, alpha: f32) effects [io] {
+    unsafe("nothing is touched") {
+        page_clear(red, green, blue, alpha);
+    }
+}
+
+/// How a new point and the one that is there become one.
+@derive(Copy, Clone, PartialEq)
+pub enum Blend {
+    /// The new one covers the other.
+    cover,
+    /// The fourth number of its colour says how much the new one covers.
+    mix,
+    /// Both add up, as light does.
+    add,
+}
+
+/// The rules for what is drawn from now on. With `depth`, near things cover far ones, and with `front_only`, triangles
+/// whose corners run clockwise are not drawn.
+pub fn rules(depth: bool, blend: Blend, front_only: bool) effects [io] {
+    let how: u32 = match blend {
+        Blend.cover => 0,
+        Blend.mix => 1,
+        Blend.add => 2,
+    };
+    unsafe("nothing is touched") {
+        page_rules(depth ? 1 : 0, how, front_only ? 1 : 0);
+    }
+}

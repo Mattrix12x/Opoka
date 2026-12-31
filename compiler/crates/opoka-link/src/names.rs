@@ -1,5 +1,5 @@
 //! What an object file asks others for. The names that it uses and does not have are in its table of symbols, in
-//! the format ELF, which is that of every target that this compiler makes code for.
+//! the format ELF, or, in WebAssembly, in its list of what it imports.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -11,7 +11,8 @@ pub fn missing(files: &[&Path]) -> Result<BTreeSet<String>, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let parts = members(&bytes).ok_or_else(|| format!("{} is no library: its parts do not fit in it", path.display()))?;
         for part in parts {
-            symbols(part, &mut out).ok_or_else(|| format!("{} is no object file for 64-bit processors", path.display()))?;
+            let read = if part.starts_with(WASM) { imports } else { symbols };
+            read(part, &mut out).ok_or_else(|| format!("{} is no object file for 64-bit processors", path.display()))?;
         }
     }
     Ok(out)
@@ -26,12 +27,72 @@ fn members(bytes: &[u8]) -> Option<Vec<&[u8]>> {
         let size: usize = std::str::from_utf8(&rest[48..58]).ok()?.trim_end().parse().ok()?;
         let part = rest.get(60..60 + size)?;
         // Besides object files, there are lists of names.
-        if part.starts_with(b"\x7fELF") {
+        if part.starts_with(b"\x7fELF") || part.starts_with(WASM) {
             out.push(part);
         }
         rest = rest.get(60 + size.next_multiple_of(2)..).unwrap_or_default();
     }
     Some(out)
+}
+
+/// How each file of WebAssembly begins: its name, and version 1.
+const WASM: &[u8] = b"\0asm\x01\0\0\0";
+
+/// The functions that an object file of WebAssembly imports.
+fn imports(bytes: &[u8], out: &mut BTreeSet<String>) -> Option<()> {
+    /// A number in groups of 7 bits, the lowest first.
+    fn number(rest: &mut &[u8]) -> Option<usize> {
+        let mut n = 0u64;
+        for i in 0..10 {
+            let (b, more) = rest.split_first()?;
+            *rest = more;
+            n |= (*b as u64 & 0x7f).checked_shl(7 * i)?;
+            if b & 0x80 == 0 {
+                return n.try_into().ok();
+            }
+        }
+        None
+    }
+    fn take<'a>(rest: &mut &'a [u8], size: usize) -> Option<&'a [u8]> {
+        let (taken, more) = rest.split_at_checked(size)?;
+        *rest = more;
+        Some(taken)
+    }
+    fn bytes_of<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let size = number(rest)?;
+        take(rest, size)
+    }
+    fn limits(rest: &mut &[u8]) -> Option<()> {
+        let most = number(rest)? & 1 != 0;
+        number(rest)?;
+        if most {
+            number(rest)?;
+        }
+        Some(())
+    }
+    let mut rest = bytes.get(WASM.len()..)?;
+    while !rest.is_empty() {
+        let kind = take(&mut rest, 1)?[0];
+        let mut section = bytes_of(&mut rest)?;
+        if kind != 2 {
+            continue;
+        }
+        for _ in 0..number(&mut section)? {
+            let (_, name) = (bytes_of(&mut section)?, bytes_of(&mut section)?);
+            match take(&mut section, 1)?[0] {
+                0 => {
+                    number(&mut section)?;
+                    out.insert(String::from_utf8_lossy(name).into_owned());
+                }
+                // A table has a type before its limits, and a global one before the byte that says whether it changes.
+                1 => take(&mut section, 1).and_then(|_| limits(&mut section))?,
+                2 => limits(&mut section)?,
+                3 => drop(take(&mut section, 2)?),
+                _ => return None,
+            }
+        }
+    }
+    Some(())
 }
 
 fn symbols(bytes: &[u8], out: &mut BTreeSet<String>) -> Option<()> {
@@ -86,6 +147,26 @@ mod tests {
         assert_eq!(list(&["ab.a"]).unwrap(), "four one three two");
         assert!(list(&["a"]).unwrap_err().ends_with("is no object file for 64-bit processors"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn imports_of_webassembly_are_found() {
+        let entry = |name: &str, rest: &[u8]| [&[3], b"env".as_slice(), &[name.len() as u8], name.as_bytes(), rest].concat();
+        let list = [&[4u8][..], &entry("__linear_memory", &[2, 4, 0]), &entry("memcpy", &[0, 1]), &entry("__stack_pointer", &[3, 0x7e, 1]), &entry("now", &[0, 0x82, 0])].concat();
+        let file = [WASM, &[1, 1, 0], &[2, list.len() as u8], &list].concat();
+        let mut names = BTreeSet::new();
+        imports(&file, &mut names).unwrap();
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["memcpy", "now"]);
+        for end in WASM.len() + 1..file.len() {
+            assert!(end == WASM.len() + 3 || imports(&file[..end], &mut BTreeSet::new()).is_none(), "{end}");
+        }
+        for i in WASM.len()..file.len() {
+            for b in [0, 1, 2, 0x7f, 0x80, 0xff] {
+                let mut other = file.clone();
+                other[i] = b;
+                let _ = imports(&other, &mut BTreeSet::new());
+            }
+        }
     }
 
     /// Whatever is in a file, reading it ends with an answer.

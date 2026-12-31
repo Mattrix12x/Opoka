@@ -17814,6 +17814,10 @@ return cx.types.has_error(*t);
 }) {
 return;
 }
+if cx.build.target.is_guest() {
+self.report(d, "ATT-7", a, String.format(f"nothing interrupts a program on {cx.build.target.shown()}"), Option.some(String.from("`@export` a function that the host calls when something happens")));
+return;
+}
 let frame2 = fn [cx] (t2: Ty) -> bool {
 var fits2: bool = false;
 match &*cx.types.kind(t2) {

@@ -80,7 +80,7 @@ Only what is missing or different is listed. Everything else that the directive 
 | 4 Compiler | — |
 | 5 Intermediate representation | — |
 | 6 Optimisation | Loops are not exchanged, nor data laid out again for caches. Vectors for loops, registers and the choice of instructions are LLVM's and Cranelift's |
-| 7 Targets | RISC-V and WebAssembly were tried with patches and are not part of the compiler. No 32-bit addresses. No machine code on Windows and macOS |
+| 7 Targets | RISC-V was tried with a patch and is not part of the compiler. WebAssembly has 64-bit addresses only, so it does not run in Safari. No 32-bit addresses. No machine code on Windows and macOS |
 | 8 Other languages | No `va_list`, no `long double`, no vectors as arguments, no headers of C++ |
 | 9 Library | No TLS, HTTP, LZ4, large whole numbers; tasks do not wait for sockets by themselves |
 | 10 Tools | One program instead of a directory `toolchain/`. Packages have no central place, workspaces or signatures |

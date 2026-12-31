@@ -54,7 +54,8 @@ beyond the state its evidence supports.
 | Library | verified | `core`, `alloc`, `std` and the packages `json`, `parse`, `compress`, `crypto`, `unicode`: tests in `tests/run`, `tests/hosted`, `tests/native` and `tests/packages`; compared with other implementations (`docs/LIBRARY.md`, §5). Left out: TD-150 |
 | Fixes for type errors | implemented | TD-069: a program before and after `opc fix` for each kind (`opoka-protocol/tests/fixes.txt`) |
 | Vectors (`core.simd`) | implemented | TYP-25, TD-187: `tests/run/vectors.op`, each operation against single numbers in every way of running; `benchmarks/vectors.op` |
-| RISC-V, WebAssembly | tried | TD-106: all 112 tests pass with the patches in `docs/trials`; not part of the compiler |
+| WebAssembly | done | TD-192: `wasm64-none`, through LLVM; all of `tests/run` passes in Node |
+| RISC-V | tried | TD-106: all 112 tests pass with the patch in `docs/trials`; not part of the compiler |
 | Lints (`opoka-lint`) | implemented | TD-163: each of the 17 that are on by themselves has programs that show it and programs where it has to be silent; certain fixes leave programs without errors; no remark on the library, the tests and the benchmarks that is not true |
 | Tests and measurements (`opc test`, `opc bench`) | implemented | TD-162: `opoka-driver/tests/tools.rs`; the statistics have tests of their own |
 | Documentation (`opoka-doc`) | implemented | TD-164: every link in the pages of 81 modules leads somewhere; examples in comments are checked and run |

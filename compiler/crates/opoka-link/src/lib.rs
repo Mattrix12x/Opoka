@@ -51,6 +51,10 @@ impl Tools {
         if let Some(words) = named("OPC_CC") {
             return Ok(tools(words));
         }
+        // Clang starts LLVM's linker for WebAssembly by itself.
+        if target.is_guest() {
+            return Ok(tools(vec!["clang".into(), format!("--target={}", target.triple)]));
+        }
         if at_home(target) {
             return Ok(tools(named("CC").unwrap_or_else(|| vec!["cc".into()])));
         }
@@ -102,11 +106,25 @@ impl Tools {
         // Without its own parts in it, it would keep what an earlier build has left there.
         let _ = std::fs::remove_file(out);
         // The compiler knows which one belongs to it.
-        let ar = self.command().arg("-print-prog-name=ar").output().map_err(|e| format!("cannot run `{}`: {e}", self.cc))?;
+        let ar = self.command().arg(if self.is_guest() { "-print-prog-name=llvm-ar" } else { "-print-prog-name=ar" }).output().map_err(|e| format!("cannot run `{}`: {e}", self.cc))?;
         let ar = String::from_utf8_lossy(&ar.stdout).trim().to_string();
         // `D` leaves out times and users, so that the same inputs give the same bytes.
         let mut c = Command::new(&ar);
         c.arg("rcsD").arg(out).args(objects);
+        self.link(c)
+    }
+
+    fn is_guest(&self) -> bool {
+        self.always.iter().any(|a| a.starts_with("--target=wasm"))
+    }
+
+    /// Makes a module of WebAssembly. The host can call what `exports` names, and is asked for every function that is
+    /// declared and not there. A stack that grows too large leaves the memory, and that ends the program: nothing lies
+    /// below it.
+    pub fn module(&self, objects: &[&Path], exports: &[&str], stack: u64, out: &Path) -> Result<(), String> {
+        let mut c = self.command();
+        c.args(["-nostdlib", "-Wl,--no-entry", "-Wl,--gc-sections", "-Wl,--stack-first", "-Wl,--import-undefined"]).arg(format!("-Wl,-z,stack-size={stack}"));
+        c.args(exports.iter().map(|e| format!("-Wl,--export={e}"))).arg("-o").arg(out).args(objects);
         self.link(c)
     }
 
@@ -203,12 +221,14 @@ pub fn runner(target: &Target, program: &Path) -> Result<Command, String> {
         let library = match target.arch {
             Arch::X86_64 => "/usr/x86_64-linux-gnu",
             Arch::Aarch64 => "/usr/aarch64-linux-gnu",
+            Arch::Wasm64 => "",
         };
         let there = std::env::var_os("QEMU_LD_PREFIX").is_none() && Path::new(library).exists();
         let words = if there { vec![emulator, "-L".into(), library.into()] } else { vec![emulator] };
         return Ok(with(words));
     }
     Err(format!("this machine cannot run programs for {target}{}", match target.system {
+        _ if target.is_guest() => "; the environment variable OPC_RUNNER can name what loads them, such as a script for Node".into(),
         System::Linux => format!(" without `{emulator}`; the environment variable OPC_RUNNER can name another emulator"),
         _ => "; the environment variable OPC_RUNNER can name an emulator, such as `qemu-system-aarch64 -M virt -cpu cortex-a57 -nographic -kernel`".into(),
     }))

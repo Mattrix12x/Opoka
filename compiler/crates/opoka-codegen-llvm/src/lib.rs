@@ -217,15 +217,17 @@ fn features(m: &Module, told: &str, own: &Features) -> String {
     all.extend(own);
     let of = |name| Feature::named(m.target.arch, name).expect("only known ones are in the list");
     let has = all.iter().map(|name| format!("+{}", of(name).llvm));
-    // The registers for floats and vectors are not for a kernel.
-    let not: &[&str] = match m.target.arch {
+    // The registers for floats and vectors are not for a kernel. Whatever runs WebAssembly with 64-bit addresses has
+    // everything that is older.
+    let always: &[&str] = match m.target.arch {
+        Arch::Wasm64 => &["+bulk-memory", "+mutable-globals", "+nontrapping-fptoint", "+sign-ext", "+simd128"],
         _ if !m.target.kernel => &[],
         Arch::X86_64 => &["-x87", "-mmx", "-sse", "-sse2", "+soft-float"],
         Arch::Aarch64 => &["-fp-armv8", "-neon"],
     };
     let strict = m.target.aligns().then_some("+strict-align");
     let told = Some(told).filter(|t| !t.is_empty());
-    told.map(String::from).into_iter().chain(has).chain(not.iter().copied().chain(strict).map(String::from)).collect::<Vec<_>>().join(",")
+    told.map(String::from).into_iter().chain(has).chain(always.iter().copied().chain(strict).map(String::from)).collect::<Vec<_>>().join(",")
 }
 
 /// Without a system, nothing loads libraries: whatever a program refers to is linked into it, and no table
@@ -302,7 +304,7 @@ pub fn compile(text: &Path, out: &Path, target: &Target, cpu: Option<&Cpu>) -> A
         c.arg(format!("--target={}", target.triple));
         // Code without a system can stand anywhere too, but it finds everything without a table of addresses,
         // and no C library takes over what looks like one of its functions.
-        c.args(if target.hosted() { &["-fPIC"][..] } else { &["-fPIE", "-ffreestanding"] });
+        c.args(if target.is_guest() { &["-ffreestanding"][..] } else if target.hosted() { &["-fPIC"][..] } else { &["-fPIE", "-ffreestanding"] });
         c.args(["-c", "-x", "ir", "-O3", "-ffunction-sections", "-fdata-sections", "-Wno-override-module"]).args(more).args(cpu.map(|c| option(target, &c.name))).arg("-o").arg(out).arg(text);
         let done = c.output().map_err(|e| format!("cannot run `{clang}`: {e}"))?;
         if done.status.success() { Ok(()) } else { Err(format!("`{clang}` failed:\n{}", String::from_utf8_lossy(&done.stderr).trim_end())) }

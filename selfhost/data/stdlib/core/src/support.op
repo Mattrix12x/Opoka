@@ -419,3 +419,95 @@ extern "c" fn even_f64(x: f64) effects [] -> f64 {
 extern "c" fn even_f32(x: f32) effects [] -> f32 {
     return f32.round_from(rounded(f64.from(x)));
 }
+
+// WebAssembly has numbers of 64 bits, and LLVM calls these functions for those of 128 bits.
+/// Two halves as one number.
+union Halves {
+    whole: u128,
+    parts: [u64; 2],
+}
+
+fn split(n: u128) effects [] -> [u64; 2] {
+    unsafe("both have the same bits") {
+        return Halves(whole: n).parts;
+    }
+}
+
+fn join(low: u64, high: u64) effects [] -> u128 {
+    unsafe("both have the same bits") {
+        return Halves(parts: [low, high]).whole;
+    }
+}
+
+@export("__ashlti3")
+extern "c" fn shift_left(n: u128, by: i32) effects [] -> u128 {
+    let x: [u64; 2] = split(n);
+    let k: u64 = u64.truncate(by) & 63;
+    if (by & 64) != 0 {
+        return join(0, x[0].wrapping_shl(k));
+    }
+    if k == 0 {
+        return n;
+    }
+    return join(
+        x[0].wrapping_shl(k),
+        x[1].wrapping_shl(k) | x[0].wrapping_shr(64_u64.wrapping_sub(k)),
+    );
+}
+
+@export("__lshrti3")
+extern "c" fn shift_right(n: u128, by: i32) effects [] -> u128 {
+    let x: [u64; 2] = split(n);
+    let k: u64 = u64.truncate(by) & 63;
+    if (by & 64) != 0 {
+        return join(x[1].wrapping_shr(k), 0);
+    }
+    if k == 0 {
+        return n;
+    }
+    return join(
+        x[0].wrapping_shr(k) | x[1].wrapping_shl(64_u64.wrapping_sub(k)),
+        x[1].wrapping_shr(k),
+    );
+}
+
+@export("__ashrti3")
+extern "c" fn shift_right_signed(n: i128, by: i32) effects [] -> i128 {
+    let x: [u64; 2] = split(u128.truncate(n));
+    let k: u64 = u64.truncate(by) & 63;
+    let high: i64 = i64.truncate(x[1]);
+    if (by & 64) != 0 {
+        return i128.truncate(
+            join(
+                u64.truncate(high.wrapping_shr(i64.truncate(k))),
+                u64.truncate(high.wrapping_shr(63)),
+            ),
+        );
+    }
+    if k == 0 {
+        return n;
+    }
+    return i128.truncate(
+        join(
+            x[0].wrapping_shr(k) | x[1].wrapping_shl(64_u64.wrapping_sub(k)),
+            u64.truncate(high.wrapping_shr(i64.truncate(k))),
+        ),
+    );
+}
+
+@export("__multi3")
+extern "c" fn multiply(a: u128, b: u128) effects [] -> u128 {
+    let x: [u64; 2] = split(a);
+    let y: [u64; 2] = split(b);
+    let half: u64 = 0xffff_ffff;
+    let (a0, a1): (u64, u64) = (x[0] & half, x[0].wrapping_shr(32));
+    let (b0, b1): (u64, u64) = (y[0] & half, y[0].wrapping_shr(32));
+    let low: u64 = a0.wrapping_mul(b0);
+    let first: u64 = a1.wrapping_mul(b0).wrapping_add(low.wrapping_shr(32));
+    let second: u64 = a0.wrapping_mul(b1).wrapping_add(first & half);
+    let high: u64 = a1.wrapping_mul(b1).wrapping_add(first.wrapping_shr(32)).wrapping_add(
+        second.wrapping_shr(32),
+    );
+    let sides: u64 = x[0].wrapping_mul(y[1]).wrapping_add(x[1].wrapping_mul(y[0]));
+    return join((low & half) | second.wrapping_shl(32), high.wrapping_add(sides));
+}

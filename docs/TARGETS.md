@@ -15,12 +15,14 @@ compiler runs on.
 | `aarch64-linux` | the same on 64-bit ARM | yes | in `qemu-aarch64` |
 | `x86_64-none` | programs without an operating system | yes | on QEMU's PC |
 | `aarch64-none` | the same on 64-bit ARM | yes | on QEMU's machine `virt` |
+| `wasm64-none` | WebAssembly: pages in a browser, and other hosts (§9) | yes, with LLVM | in Node 22 |
 | `x86_64-kernel`, `aarch64-kernel` | code that is part of a kernel (§5) | yes | on both machines, and in Linux 6.8 |
 | `…-macos`, `…-windows` | | no: programs are checked and interpreted | |
 
 No ARM hardware was at hand. Everything about ARM has been seen in an emulator only.
 
-Both ways to machine code, Cranelift and LLVM, make it for each of the six targets. The same tests run
+Both ways to machine code, Cranelift and LLVM, make it for each of the six targets with registers. Cranelift does not write
+WebAssembly. The same tests run
 everywhere: 112 tests of the language and the library in each of three ways (as it is, optimised by Cranelift,
 optimised by LLVM), for both Linux targets and both targets without a system. `tests/tools/behaviour.py`
 compares random functions made of all operations with the interpreter of LIR, also for `aarch64-linux`.
@@ -35,7 +37,7 @@ A program can ask what it is for: `@cfg(os("none"))`, `@cfg(arch("aarch64"))`, `
 | `opc build` | an executable; without a system, an ELF file that a loader or an emulator starts (§3) |
 | `opc build --object` | an object file |
 | `opc build --archive` | a static library, `.a` |
-| `opc build --shared` | a library that programs load, `.so`; only with an operating system |
+| `opc build --shared` | a library that programs load, `.so`; only with an operating system. For `wasm64-none`, a module that a page loads, `.wasm` |
 
 An object file and a library have what the program exports (`@export`, ATT-6), and show nothing else to a
 linker. Two Opoka libraries in one program do not disturb each other, even if both contain the same modules.
@@ -274,8 +276,8 @@ size of an address, whether memory has to be aligned, and what its processors ca
 of processor are few: its registers and its start in `opoka-asm`, a hint for loops that wait and the names of flags in
 the LLVM backend, the address of a program and the place of the C library in `opoka-link`, and `core.arch`.
 
-Two more machines have been tried, to see whether that holds. Both trials are patches in [trials/](trials/) for the
-commit `383b16b`. They are evidence and not part of the compiler.
+Two more machines have been tried, to see whether that holds. The trial for RISC-V is a patch in [trials/](trials/) for the
+commit `383b16b`. It is evidence and not part of the compiler.
 
 **RISC-V (64 bits, Linux)** took 277 lines, 80 of them for its registers. All 112 tests passed in each of the three
 ways in `qemu-riscv64`, and 277 functions made of all operations behaved as in the interpreter. What was learned:
@@ -286,26 +288,66 @@ ways in `qemu-riscv64`, and 277 functions made of all operations behaved as in t
 - Missing for a full target: the start and the handlers of interrupts, kernels, features, and the tests on a machine
   without a system.
 
-**WebAssembly** took 519 lines, 80 of them for five functions with 128-bit numbers. With 64-bit addresses (`wasm64`),
-all 112 tests passed as one program in Node 22, as it is and optimised. What was learned:
-
-- Only LLVM can make it. Cranelift reads WebAssembly and does not write it.
-- It has no assembly, no start and no script. `extern "c"` functions are what a program asks its host for.
-- 64-bit addresses are in [Chrome since version 133 and in Firefox since
-  134](https://spidermonkey.dev/blog/2025/01/15/is-memory64-actually-worth-using.html). Safari has them only in
-  [a preview](https://webkit.org/?p=18194) (seen on 2026-12-23), and Node 22 behind a switch.
+**WebAssembly with 64-bit addresses** took 519 lines. It has been a target of its own since 2026-12-31 (§9, TD-192).
 
 **32-bit addresses** are what most WebAssembly, small ARM processors (Cortex-M) and small RISC-V processors have.
 The compiler assumes 64 bits: `usize` in the types and the layouts, addresses and lengths in LIR and its interpreter,
 the optimiser's knowledge about addresses, and the interpreter of programs. This is the largest step towards
-any of them, and should be done once for all. `wasm64` is possible without it.
+any of them, and should be done once for all.
 
 **Processors that store the high byte first** (s390x, some PowerPC) are not planned. The compiler writes constants with
 the low byte first in several places.
 
-The order that follows from this: RISC-V with 64 bits is nearest, then `wasm64`, then 32-bit addresses.
+The order that follows from this: RISC-V with 64 bits is nearest, then 32-bit addresses.
 
-## 9. An error in QEMU
+## 9. WebAssembly
+
+```sh
+opc build --shared --target wasm64-none --release -o game.wasm game.op
+```
+
+makes a module that a page in a browser loads. It needs `clang` with LLVM's linker `wasm-ld`; Cranelift makes no WebAssembly.
+
+- **The page calls the program.** It can call what the module exports (`@export`, with `extern "c"`), and `memory` is there too.
+- **The program calls the page.** Every function in an `extern "c"` block that is not linked is an import from the module `env`. If the
+  page does not have it, the browser says so when it loads the module.
+- As every program without a system, it has a `@trap_handler`, and a `@global_allocator` if it uses `Global` (§3). `std` is not there.
+- Without `--shared`, the program has an `@entry`, and the page calls it as `_start`. It never returns, so the page ends it with an
+  exception. That is for tests; a page has to go on.
+- `--stack SIZE` says how large the stack is, 1 MiB if nothing does. It lies below everything else, so one that grows too large ends
+  the program and changes nothing.
+
+Addresses and `usize` have 64 bits, so for JavaScript they are of the type `BigInt`. `Number(at)` makes an index of one. Structs travel by the
+rules of C for WebAssembly: one that is a single number travels as that number, and every other one by its address.
+
+### Pictures, sound and keys
+
+The package `web/page` gives a program what games and other moving pages need: triangles and shaders through WebGL 2, sound that the
+program calculates, the keyboard, the mouse and gamepads, a place to keep things until the next visit, and a heap. A program that uses
+it has no `unsafe` code. `web/host.js` is its other side, in JavaScript. `web/waves` is a small program with it:
+
+```sh
+python3 web/make.py --opc compiler/target/release/opc web/waves waves.html
+```
+
+makes one HTML file with everything in it, which starts with a double click. If the program traps, the page shows why and where.
+
+### What is not there
+
+There are no threads, no assembly and no interrupts. Vectors (`core.simd`) become those of WebAssembly.
+
+Chrome and Edge run it since version 133 and Firefox since 134. Safari does not (seen on 2026-12-31). Node 22 needs
+`--experimental-wasm-memory64`. `OPC_RUNNER` names what `opc run` starts, as in the tests:
+
+```sh
+OPC_RUNNER="node --experimental-wasm-memory64 tests/browser/host.mjs" \
+    opc run --target wasm64-none tests/freestanding/board.op tests/freestanding/hello.op
+```
+
+`compiler/crates/opoka-driver/tests/browser.rs` runs all tests of the language in `tests/run` there, as they are and optimised, and
+compares how values travel to C with what Clang does.
+
+## 10. An error in QEMU
 
 `tests/native/threads.op` has a test for sequentially consistent accesses: two threads each store to one place and read the
 other one, and at least one of them must see the other's store. In `qemu-aarch64` 8.2.2 this fails for code that LLVM

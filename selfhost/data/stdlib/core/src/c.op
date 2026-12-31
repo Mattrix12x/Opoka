@@ -4,7 +4,7 @@
 use core.ptr.Ptr;
 
 /// `char`, which has a sign on some machines. Strings are bound as `Ptr[u8]`, whatever this is.
-@cfg(arch("x86_64"))
+@cfg(any(arch("x86_64"), arch("wasm64")))
 pub type Char = i8;
 
 @cfg(arch("aarch64"))
@@ -49,7 +49,7 @@ pub type LongLong = i64;
 pub type ULongLong = u64;
 
 /// `wchar_t`.
-@cfg(all(none(os("windows")), arch("x86_64")))
+@cfg(all(none(os("windows")), any(arch("x86_64"), arch("wasm64"))))
 pub type WChar = i32;
 
 @cfg(all(none(os("windows")), arch("aarch64")))

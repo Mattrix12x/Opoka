@@ -1,0 +1,79 @@
+//! Where the memory of the program comes from. A block has a size that is a power of 2, and one that was given back is
+//! used again for the next request of the same size. The page adds memory when there is none left.
+
+use core.alloc.AllocError;
+use core.alloc.Allocator;
+use core.alloc.Layout;
+use core.ptr.PtrMut;
+
+extern "c" {
+    /// Adds so many bytes, a multiple of 65536, behind all others. Their address, or 0 if there are no more.
+    fn page_grow(bytes: usize) effects [] -> usize;
+}
+
+const PART: usize = 65536;
+
+/// More than this at once is a mistake.
+const MOST: usize = 1 << 32;
+
+/// For each power of 2, the address of a free block, whose first bytes have the address of the next one.
+static var FREE: [usize; 33] = [0; 33];
+
+/// The memory that no block has had yet.
+static var START: usize = 0;
+
+static var END: usize = 0;
+
+struct Blocks {
+}
+
+@global_allocator
+static BLOCKS: Blocks = Blocks();
+
+fn class(layout: Layout) effects [] -> usize {
+    let size: usize = layout.size.max(layout.align).max(16);
+    return usize.from(64_u32.wrapping_sub(size.wrapping_sub(1).leading_zeros()));
+}
+
+unsafe("a block is in one list of free ones or in use, and the program has one thread") impl Allocator for Blocks {
+    fn allocate(&self, layout: Layout) fails AllocError effects [alloc] -> PtrMut[u8] {
+        if layout.size > MOST or layout.align > PART {
+            fail AllocError();
+        }
+        let class: usize = class(layout);
+        let size: usize = 1_usize.wrapping_shl(class);
+        unsafe("nobody else uses the lists meanwhile, and a free block has 16 bytes or more") {
+            let first: &mut usize = FREE.span_mut().get_mut(class) orelse fail AllocError();
+            if *first != 0 {
+                let block: PtrMut[usize] = PtrMut[usize].from_address(*first);
+                *first = block.read();
+                return block.cast[u8]();
+            }
+            var at: usize = START.wrapping_add(size.wrapping_sub(1)) & ~size.wrapping_sub(1);
+            if START == 0 or at.wrapping_add(size) > END {
+                let more: usize = size.wrapping_mul(2).max(16 * PART);
+                let got: usize = page_grow(more);
+                if got == 0 {
+                    fail AllocError();
+                }
+                if got != END {
+                    START = got;
+                }
+                END = got.wrapping_add(more);
+                at = START.wrapping_add(size.wrapping_sub(1)) & ~size.wrapping_sub(1);
+            }
+            START = at.wrapping_add(size);
+            return PtrMut[u8].from_address(at);
+        }
+    }
+
+    unsafe fn deallocate(&self, ptr: PtrMut[u8], layout: Layout) effects []
+        safety "ptr came from allocate on this allocator, with this layout"
+    {
+        unsafe("the block has 16 bytes or more, and its owner uses it no more") {
+            let first: &mut usize = FREE.span_mut().get_mut(class(layout)) orelse return;
+            ptr.cast[usize]().write(*first);
+            *first = ptr.addr();
+        }
+    }
+}

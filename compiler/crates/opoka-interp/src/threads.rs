@@ -334,6 +334,8 @@ impl Machine<'_, '_, '_> {
         match self.layouts.cx.build.target.arch {
             Arch::X86_64 => 202,
             Arch::Aarch64 => 98,
+            // It has no system, so nothing calls one.
+            Arch::Wasm64 => u32::MAX,
         }
     }
 

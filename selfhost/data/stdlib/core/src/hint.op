@@ -2,6 +2,10 @@
 
 use core.ptr.Ptr;
 use core.ptr.PtrMut;
+@cfg(arch("wasm64"))
+use core.sync.Atomic;
+@cfg(arch("wasm64"))
+use core.sync.Ordering;
 
 extern "intrinsic" {
     fn spin_hint() effects [];
@@ -9,6 +13,7 @@ extern "intrinsic" {
 
 /// Gives back what it gets, in a way that the compiler does not look into. A measurement needs it, so that the work is not
 /// left out, and code whose time must not depend on a secret.
+@cfg(none(arch("wasm64")))
 @inline(never)
 pub fn black_box[T: Copy](value: T) effects [] -> T {
     var place: T = value;
@@ -21,12 +26,40 @@ pub fn black_box[T: Copy](value: T) effects [] -> T {
 
 /// Counts as a use of a value that the compiler cannot look into. It costs nothing but having the value in memory. For
 /// the compiler, somebody outside sees the value.
+@cfg(none(arch("wasm64")))
 @inline(always)
 pub fn keep[ref T](value: &T) effects [io] {
     let p: Ptr[T] = Ptr.from(value);
     unsafe("the assembly does nothing") {
         asm("/* {0} */", in(reg) p, options(nostack));
     }
+}
+
+// WebAssembly has no assembly here. An atomic does the same: the compiler does not know what is in it.
+@cfg(arch("wasm64"))
+static SEEN: Atomic[usize] = Atomic.new(0);
+
+/// Gives back an address, and the compiler does not know that it is the same one.
+@cfg(arch("wasm64"))
+fn seen(address: usize) effects [] -> usize {
+    SEEN.store(address, Ordering.seq_cst);
+    return SEEN.load(Ordering.seq_cst);
+}
+
+@cfg(arch("wasm64"))
+@inline(never)
+pub fn black_box[T: Copy](value: T) effects [] -> T {
+    var place: T = value;
+    let p: PtrMut[T] = PtrMut.from(&mut place);
+    unsafe("it is still the address of the value, which nobody else knows") {
+        return PtrMut[T].from_address(seen(p.addr())).read();
+    }
+}
+
+@cfg(arch("wasm64"))
+@inline(always)
+pub fn keep[ref T](value: &T) effects [io] {
+    let _ = seen(Ptr.from(value).addr());
 }
 
 /// Tells the processor that the program is waiting in a loop.

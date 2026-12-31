@@ -1,0 +1,175 @@
+//! Keys, the mouse and a gamepad. The page says what happens, and the program looks at it when it wants, in `frame`.
+
+/// Something that is pressed. Letters and digits are places on an American keyboard, whatever is printed on them.
+@derive(Copy, Clone, PartialEq)
+@layout(tag(u32))
+pub enum Key {
+    a,
+    b,
+    c,
+    d,
+    e,
+    f,
+    g,
+    h,
+    i,
+    j,
+    k,
+    l,
+    m,
+    n,
+    o,
+    p,
+    q,
+    r,
+    s,
+    t,
+    u,
+    v,
+    w,
+    x,
+    y,
+    z,
+    digit0,
+    digit1,
+    digit2,
+    digit3,
+    digit4,
+    digit5,
+    digit6,
+    digit7,
+    digit8,
+    digit9,
+    up,
+    down,
+    left,
+    right,
+    space,
+    enter,
+    escape,
+    tab,
+    backspace,
+    shift,
+    control,
+    alt,
+    mouse_left,
+    mouse_middle,
+    mouse_right,
+    pad_south,
+    pad_east,
+    pad_west,
+    pad_north,
+    pad_l1,
+    pad_r1,
+    pad_l2,
+    pad_r2,
+    pad_select,
+    pad_start,
+    pad_l3,
+    pad_r3,
+    pad_up,
+    pad_down,
+    pad_left,
+    pad_right,
+}
+
+const COUNT: usize = 67;
+
+/// What has happened. Bit 0: it is down. Bit 1: it went down since the last picture. Bit 2: it went up.
+static var KEYS: [u8; COUNT] = [0; COUNT];
+
+static var MOUSE: Mouse = Mouse(x: 0.0, y: 0.0, across: 0.0, down: 0.0, wheel: 0.0);
+
+static var STICKS: [f64; 4] = [0.0; 4];
+
+@derive(Copy, Clone)
+pub struct Mouse {
+    /// The point of the picture where it is, from the left and from above.
+    pub x: f64,
+    pub y: f64,
+    /// How far it has moved since the last picture.
+    pub across: f64,
+    pub down: f64,
+    /// How far its wheel has turned, down is more than 0.
+    pub wheel: f64,
+}
+
+/// A key and its number, which are the same bytes.
+@layout(c)
+union Number {
+    key: Key,
+    number: u32,
+}
+
+fn state(key: Key) effects [] -> u8 {
+    unsafe("every key is a number, the program has one thread, and the borrow ends here") {
+        return *(KEYS.span().get(usize.from(Number(key: key).number)) orelse return 0);
+    }
+}
+
+pub fn is_down(key: Key) effects [] -> bool {
+    return (state(key) & 1) != 0;
+}
+
+/// Whether it went down since the last picture, even if it is up again.
+pub fn was_pressed(key: Key) effects [] -> bool {
+    return (state(key) & 2) != 0;
+}
+
+pub fn was_released(key: Key) effects [] -> bool {
+    return (state(key) & 4) != 0;
+}
+
+pub fn mouse() effects [] -> Mouse {
+    unsafe("the program has one thread") {
+        return MOUSE;
+    }
+}
+
+/// The sticks of a gamepad: the left one across and down, and the right one, each from -1 to 1.
+pub fn sticks() effects [] -> [f64; 4] {
+    unsafe("the program has one thread") {
+        return STICKS;
+    }
+}
+
+/// The page calls this when something happens. `kind` is 0 for something that is pressed or, with 0 in `x`, no longer; 1 for
+/// the mouse, with its place; 2 for how far it has moved; 3 for its wheel; and 4 for a stick.
+@export("page_event")
+extern "c" fn event(kind: u32, number: u32, x: f64, y: f64) effects [] {
+    unsafe("the page calls one function at a time, and the borrows end here") {
+        match kind {
+            0 => {
+                let key: &mut u8 = KEYS.span_mut().get_mut(usize.from(number)) orelse return;
+                *key = x != 0.0 ? *key | 3 : (*key & 2) | 4;
+            }
+            1 => {
+                MOUSE.x = x;
+                MOUSE.y = y;
+            }
+            2 => {
+                MOUSE.across += x;
+                MOUSE.down += y;
+            }
+            3 => {
+                MOUSE.wheel += x;
+            }
+            _ => {
+                *(STICKS.span_mut().get_mut(usize.from(number)) orelse return) = x;
+            }
+        }
+    }
+}
+
+/// The page calls this after each picture.
+@export("page_done")
+extern "c" fn done() effects [] {
+    unsafe("the page calls one function at a time, and the borrow ends here") {
+        for key in KEYS.span_mut() {
+            *key &= 1;
+        }
+        MOUSE.across = 0.0;
+        MOUSE.down = 0.0;
+        MOUSE.wheel = 0.0;
+    }
+}

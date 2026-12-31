@@ -8,7 +8,7 @@ use opoka_tree::{field as f, Kind, Node, Span, Value};
 /// behind it would be nowhere.
 const SYSTEMS: [&str; 5] = ["linux", "macos", "windows", "wasi", "none"];
 
-const ARCHITECTURES: [&str; 4] = ["x86_64", "aarch64", "riscv64", "wasm32"];
+const ARCHITECTURES: [&str; 4] = ["x86_64", "aarch64", "riscv64", "wasm64"];
 
 fn one_of<'t>(known: &[&str], name: &'t str, what: &str) -> Result<&'t str, String> {
     if known.contains(&name) {

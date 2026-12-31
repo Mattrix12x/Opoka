@@ -128,7 +128,7 @@ are never deleted. A reversed decision is marked *Superseded by TD-nnn*.
 | TD-103 | Operations on literals are calculated at once and have no effects | Accepted; changes TYP-6, EFF-5 |
 | TD-104 | A function for some processors is unsafe to call elsewhere, and `has_feature` takes a literal | Accepted |
 | TD-105 | `--cpu` asks Clang what a processor has | Accepted |
-| TD-106 | RISC-V and WebAssembly are tried, and not added | Accepted |
+| TD-106 | RISC-V and WebAssembly are tried, and not added | Accepted; WebAssembly was added later (TD-192) |
 | TD-107 | The compiler applies C's rules for values itself | Accepted; implements FFI-2 |
 | TD-108 | A union can be `Copy` | Accepted; changes TYP-39 |
 | TD-109 | Variadic functions can be called, and not defined | Accepted; implements FFI-7 |
@@ -214,6 +214,7 @@ are never deleted. A reversed decision is marked *Superseded by TD-nnn*.
 | TD-189 | Assembly that is not `pure` can say that it does no `io` | Accepted; extends HW-3 |
 | TD-190 | Constants count as literals for effects | Accepted; extends EFF-5 |
 | TD-191 | The language is called Opoka | Accepted; carries out TD-048 |
+| TD-192 | WebAssembly with 64-bit addresses is a target | Accepted; changes TD-106 |
 
 ---
 
@@ -2821,3 +2822,13 @@ right.
 **Decision.** *Opoka* is Polish for bedrock: the ground on which something is built. The compiler is `opc`, source files end in `.op`, and variables of the environment begin with `OPC_`.
 **Alternatives.** *Overt*, for a language in which nothing is hidden: other languages for AI have that name already. *Candor*: a language since 2012. *Rygor* (Polish for rigour): a template for projects with coding agents.
 **Consequences.** All new spellings are as long as the old ones, so columns and layout stayed. The hashes of programs and packages have other values than before, and caches of older compilers are not used.
+
+### TD-192: WebAssembly with 64-bit addresses is a target
+
+**Status:** Accepted. Changes TD-106.
+**Context.** Programs in Opoka could not run where most people would try one: on Windows, or in a browser. TD-106 left WebAssembly out because nobody needed it. Now somebody does: a game that has to run in a browser.
+**Decision.** `wasm64-none`, through LLVM. It is a machine without a system: the page is its host, gives it functions as imports, and calls what it exports. `--shared` makes a module without a start, which is what a page needs.
+**Alternatives.** *Machine code for Windows*: its own rules for calls, its own format of files, and its own ways to handle exceptions, for one system. *32-bit addresses*: they would run in Safari too, but the compiler assumes 64 bits in many places (`TARGETS.md`, §8).
+*`wasi`*: an interface for programs outside of browsers.
+**Evidence.** All tests in `tests/run` pass in Node 22, as they are and optimised, and so do the programs of `tests/freestanding`. Structs, unions and numbers of 128 bits travel to and from Clang's code (`tests/browser/values.op`).
+**Consequences.** + Programs run on every system that has a new Chrome, Edge or Firefox. − Not in Safari, until it has 64-bit addresses. − No threads: they need memory that several workers share. The support functions grew by five for numbers of 128 bits.

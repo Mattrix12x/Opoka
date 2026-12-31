@@ -13,6 +13,7 @@ pub fn start(target: &Target, features: &Features) -> String {
         // Code for a kernel does not need floats, and what is off stays off.
         Arch::Aarch64 if target.kernel => AARCH64_START.replace(AARCH64_FLOATS, ""),
         Arch::Aarch64 => AARCH64_START.into(),
+        Arch::Wasm64 => unreachable!("its start is a function like others"),
     }
 }
 
@@ -103,6 +104,7 @@ pub fn handler(target: &Target, features: &Features, params: usize) -> String {
     match target.arch {
         Arch::X86_64 => x86_64_handler(target, features, params),
         Arch::Aarch64 => aarch64_handler(target, params),
+        Arch::Wasm64 => unreachable!("it has no interrupts"),
     }
 }
 

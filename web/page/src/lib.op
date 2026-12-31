@@ -1,0 +1,136 @@
+//! What a program needs from a page in a browser: pictures, sound, keys, and a place to keep things. The other side
+//! is `web/host.js`.
+//!
+//! The program has a value that lives as long as the page, and says what happens before each picture. It hands it over in
+//! `start`, which the page calls once:
+//!
+//!     impl Program for Game {
+//!         fn frame(&mut self, seconds: f64) effects [alloc, io, trap] { .. }
+//!     }
+//!
+//!     @export("start")
+//!     extern "c" fn start() effects [alloc, io, trap] {
+//!         page.run(Box.new(Game.new()));
+//!     }
+
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.trap.TrapReport;
+
+extern "c" {
+    fn page_log(at: Ptr[u8], size: usize) effects [io];
+    fn page_end(
+        what: Ptr[u8],
+        what_size: usize,
+        place: Ptr[u8],
+        place_size: usize,
+    ) effects [io] -> never;
+    fn page_width() effects [io] -> u32;
+    fn page_height() effects [io] -> u32;
+    fn page_time() effects [io] -> f64;
+    fn page_seed() effects [io] -> u64;
+    fn page_capture(on: u32) effects [io];
+    fn page_save(name: Ptr[u8], name_size: usize, at: Ptr[u8], size: usize) effects [io] -> u32;
+    fn page_saved(name: Ptr[u8], name_size: usize) effects [io] -> i64;
+    fn page_load(name: Ptr[u8], name_size: usize, at: PtrMut[u8], size: usize) effects [io];
+}
+
+/// What a page shows.
+pub trait Program {
+    /// Draws the next picture. `seconds` is the time since the last one, and never more than a tenth.
+    fn frame(&mut self, seconds: f64) effects [alloc, io, trap];
+}
+
+static var PROGRAM: Option[Box[dyn Program]] = Option.none;
+
+/// From now on, the page shows this program.
+pub fn run(program: Box[dyn Program]) effects [] {
+    unsafe("only `frame` below uses it otherwise, and the page calls one function at a time") {
+        PROGRAM = Option.some(program);
+    }
+}
+
+@export("frame")
+extern "c" fn frame(seconds: f64) effects [alloc, io, trap] {
+    unsafe("the page calls one function at a time") {
+        // A program that starts another one ends here, so nobody has it while it is replaced.
+        var now: Box[dyn Program] = PROGRAM.take() orelse return;
+        now.frame(seconds);
+        if PROGRAM.is_none() {
+            PROGRAM = Option.some(now);
+        }
+    }
+}
+
+/// Writes a line for those who look at the browser's console.
+pub fn log[effect E](words: core.fmt.Args[E]) effects [alloc, io, trap, E] {
+    var text: String = String.new();
+    text.write(words);
+    unsafe("the page only reads the text") {
+        page_log(text.as_bytes().ptr(), text.len());
+    }
+}
+
+/// How many points the picture has, across and down.
+pub fn size() effects [io] -> (u32, u32) {
+    unsafe("nothing is touched") {
+        return (page_width(), page_height());
+    }
+}
+
+/// Seconds since the page has started the program.
+pub fn time() effects [io] -> f64 {
+    unsafe("nothing is touched") {
+        return page_time();
+    }
+}
+
+/// A number that is another one each time.
+pub fn seed() effects [io] -> u64 {
+    unsafe("nothing is touched") {
+        return page_seed();
+    }
+}
+
+/// Takes the mouse, so that it moves without an end and without an arrow. The browser does so only after a click or a
+/// key, and the player gets it back with Escape.
+pub fn capture_mouse(on: bool) effects [io] {
+    unsafe("nothing is touched") {
+        page_capture(on ? 1 : 0);
+    }
+}
+
+/// Keeps bytes under a name until the next visit. The answer is whether the browser has done so.
+@discardable
+pub fn save(name: str, bytes: Span[u8]) effects [io] -> bool {
+    unsafe("the page only reads the name and the bytes") {
+        return page_save(name.as_bytes().ptr(), name.len(), bytes.ptr(), bytes.len()) == 1;
+    }
+}
+
+/// What has been kept under a name. Somebody can have changed it, so look at it as at every input.
+pub fn load(name: str) effects [alloc, io, trap] -> Option[Vec[u8]] {
+    unsafe("the page writes only as many bytes as the list has") {
+        let size: i64 = page_saved(name.as_bytes().ptr(), name.len());
+        if size < 0 or size > 16 * 1024 * 1024 {
+            return Option.none;
+        }
+        var out: Vec[u8] = Vec.new();
+        out.resize(usize.truncate(size), 0);
+        page_load(name.as_bytes().ptr(), name.len(), out.span_mut().ptr(), out.len());
+        return Option.some(out);
+    }
+}
+
+/// The page shows what has happened, and calls the program no more.
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    unsafe("the page only reads the texts") {
+        page_end(
+            report.what.as_bytes().ptr(),
+            report.what.len(),
+            report.place.as_bytes().ptr(),
+            report.place.len(),
+        );
+    }
+}

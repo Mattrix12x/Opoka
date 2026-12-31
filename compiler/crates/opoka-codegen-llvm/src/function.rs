@@ -354,6 +354,8 @@ impl Writer<'_, '_> {
             Op::Pause => match self.u.arch {
                 Arch::X86_64 => self.put_call("call void asm sideeffect \"pause\", \"~{memory}\"()"),
                 Arch::Aarch64 => self.put_call("call void asm sideeffect \"yield\", \"~{memory}\"()"),
+                // Nobody else runs.
+                Arch::Wasm64 => {}
             },
             Op::Call(c, args) => {
                 let (to, s) = match c {
@@ -540,6 +542,7 @@ impl Writer<'_, '_> {
             constraints.extend(match self.u.arch {
                 Arch::X86_64 => ["~{dirflag}", "~{fpsr}", "~{flags}"].map(String::from).to_vec(),
                 Arch::Aarch64 => vec!["~{cc}".into()],
+                Arch::Wasm64 => Vec::new(),
             });
         }
         let result = match &gives[..] {

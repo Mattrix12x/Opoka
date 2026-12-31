@@ -1,0 +1,65 @@
+//! Takes and gives back memory of many sizes, and looks whether every block keeps what was written to it. Then it looks
+//! at the keys, keeps something, and ends with a mistake that the page has to show.
+
+use core.random.Random;
+use page.Program;
+use page.input;
+use page.input.Key;
+
+struct Test {
+    count: u32,
+}
+
+/// Lists with a number that they are full of. What has another number was written by somebody else.
+fn stress() effects [alloc, io, trap] {
+    var random: Random = Random.new(7);
+    var all: Vec[(u64, Vec[u64])] = Vec.new();
+    var wrong: u32 = 0;
+    for round in 0..20_000_u64 {
+        if all.len() > 200 or (all.len() > 0 and random.below(3) == 0) {
+            let (n, list): (u64, Vec[u64]) = all.swap_remove(
+                usize.truncate(random.below(u64.from(all.len()))),
+            );
+            for x in &list {
+                wrong += *x == n ? 0 : 1;
+            }
+        } else {
+            let size: usize = usize.truncate(1 + random.below(1_u64 << random.below(12)));
+            var list: Vec[u64] = Vec.new();
+            for _ in 0..size {
+                list.push(round);
+            }
+            all.push((round, list));
+        }
+    }
+    page.log(f"{wrong} numbers are wrong");
+}
+
+@export("start")
+extern "c" fn start() effects [alloc, io, trap] {
+    stress();
+    page.log(f"{page.load("score").is_none() ? "nothing" : "something"} is kept");
+    page.save("score", "żaba 42".as_bytes());
+    let kept: Vec[u8] = page.load("score").unwrap_or(Vec.new());
+    page.log(f"{String.from_utf8(kept) orelse String.from("no text")}");
+    page.run(Box.new(Test(count: 0)));
+}
+
+impl Program for Test {
+    fn frame(&mut self, seconds: f64) effects [alloc, io, trap] {
+        self.count += 1;
+        let (down, pressed, released): (bool, bool, bool) = (
+            input.is_down(Key.space),
+            input.was_pressed(Key.space),
+            input.was_released(Key.space),
+        );
+        let m: input.Mouse = input.mouse();
+        page.log(
+            f"{self.count} after {seconds}: {down} {pressed} {released}, the mouse at {m.x} {m.y} went {m.across}, the last key {input.is_down(Key.pad_right)}",
+        );
+        if self.count == 4 {
+            let list: Vec[u32] = Vec.new();
+            page.log(f"{list[usize.from(self.count)]}");
+        }
+    }
+}

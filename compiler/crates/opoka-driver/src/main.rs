@@ -313,6 +313,7 @@ fn targets() {
         let what = match (t.has_code(), t.hosted()) {
             (false, _) => "programs are checked and interpreted",
             (_, true) => "machine code, for programs that use the system",
+            _ if t.is_guest() => "WebAssembly, for pages in a browser and other hosts",
             _ if t.kernel => "machine code, for a kernel: without floats and vectors",
             _ => "machine code, for programs without an operating system",
         };

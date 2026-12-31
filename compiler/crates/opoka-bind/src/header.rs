@@ -224,6 +224,7 @@ fn clang(job: &Job) -> Command {
         let place = match job.target.arch {
             Arch::X86_64 => "/usr/x86_64-linux-gnu/include",
             Arch::Aarch64 => "/usr/aarch64-linux-gnu/include",
+            Arch::Wasm64 => "",
         };
         if job.target.hosted() && Path::new(place).is_dir() {
             c.arg(format!("-isystem{place}"));

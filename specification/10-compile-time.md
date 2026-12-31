@@ -66,7 +66,7 @@ holds for the target being built. The predicates are:
 No predicate tests the build mode or the optimisation level, so code cannot behave differently
 in a debug and a release build (P10). An excluded item must still parse, and it is not
 type-checked for that target. `opc check --all-targets` checks every target the manifest declares.
-The systems are `linux`, `macos`, `windows`, `wasi` and `none`, and the architectures `x86_64`, `aarch64`, `riscv64` and `wasm32`: a name that is none of these would
+The systems are `linux`, `macos`, `windows`, `wasi` and `none`, and the architectures `x86_64`, `aarch64`, `riscv64` and `wasm64`: a name that is none of these would
 silently leave its code out.
 *Unknown predicates, systems and architectures are rejected by the compiler.*
 

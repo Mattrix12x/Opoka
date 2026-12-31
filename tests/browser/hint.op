@@ -1,0 +1,26 @@
+//! What a measurement needs: the compiler does not see that `black_box` gives back the same, and leaves the loop in.
+
+use board;
+use core.hint.black_box;
+use core.hint.keep;
+use core.trap.TrapReport;
+
+@trap_handler
+fn trapped(report: &TrapReport) effects [io] -> never {
+    board.write(report.what);
+    board.leave(1);
+}
+
+@entry
+fn begin() effects [io, trap] -> never {
+    var sum: u64 = 0;
+    for i in 0..1000_u64 {
+        sum = sum.wrapping_add(black_box(i));
+    }
+    keep(&sum);
+    board.number(sum);
+    board.write(" ");
+    let (a, b): (f64, char) = black_box((1.5, 'ż'));
+    board.write(a == 1.5 and b == 'ż' ? "right\n" : "wrong\n");
+    board.leave(0);
+}

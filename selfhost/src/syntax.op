@@ -382,7 +382,7 @@ Option.some(d) => Result.err(String.format(f"the tree is not canonical (REP-6): 
 
 pub static SYSTEMS: [static str; 5] = ["linux", "macos", "windows", "wasi", "none"];
 
-pub static ARCHITECTURES: [static str; 4] = ["x86_64", "aarch64", "riscv64", "wasm32"];
+pub static ARCHITECTURES: [static str; 4] = ["x86_64", "aarch64", "riscv64", "wasm64"];
 
 pub fn one_of(known2: Span[str], name2: str, what: str) effects [alloc, trap] -> Result[str, String] in name2 {
 if known2.contains(&name2) {

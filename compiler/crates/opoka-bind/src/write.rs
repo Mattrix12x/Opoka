@@ -444,7 +444,7 @@ impl<'h> Writer<'h> {
     fn bits(&self, t: &C, width: u64) -> String {
         let signed = match self.resolved(t) {
             C::Number("bool") => return "bool".into(),
-            C::Number("c.Char") => self.job.target.arch == Arch::X86_64,
+            C::Number("c.Char") => self.job.target.arch != Arch::Aarch64,
             C::Number(n) => !n.starts_with("c.U"),
             C::Named(n) => standard(&n).is_some_and(|s| s.starts_with('i')),
             _ => false,

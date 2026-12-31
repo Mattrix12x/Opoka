@@ -13,6 +13,7 @@ use opc.support.OS;
 pub enum Arch {
     x86_64,
     aarch64,
+    wasm64,
 }
 
 @derive(PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)
@@ -42,7 +43,7 @@ return Target(name: name2, arch: arch, system: System.none, kernel: true, triple
 
 pub static TARGETS: static Span[Target] = TABLE_TARGET_1.span();
 
-static TABLE_TARGET_1: [Target; 10] = [target("x86_64-linux", Arch.x86_64, System.linux, "x86_64-unknown-linux-gnu"), target("aarch64-linux", Arch.aarch64, System.linux, "aarch64-unknown-linux-gnu"), target("x86_64-none", Arch.x86_64, System.none, "x86_64-unknown-none-elf"), target("aarch64-none", Arch.aarch64, System.none, "aarch64-unknown-none-elf"), kernel("x86_64-kernel", Arch.x86_64, "x86_64-unknown-none-elf"), kernel("aarch64-kernel", Arch.aarch64, "aarch64-unknown-none-elf"), target("x86_64-macos", Arch.x86_64, System.macos, "x86_64-apple-darwin"), target("aarch64-macos", Arch.aarch64, System.macos, "aarch64-apple-darwin"), target("x86_64-windows", Arch.x86_64, System.windows, "x86_64-pc-windows-msvc"), target("aarch64-windows", Arch.aarch64, System.windows, "aarch64-pc-windows-msvc")];
+static TABLE_TARGET_1: [Target; 11] = [target("x86_64-linux", Arch.x86_64, System.linux, "x86_64-unknown-linux-gnu"), target("aarch64-linux", Arch.aarch64, System.linux, "aarch64-unknown-linux-gnu"), target("x86_64-none", Arch.x86_64, System.none, "x86_64-unknown-none-elf"), target("aarch64-none", Arch.aarch64, System.none, "aarch64-unknown-none-elf"), target("wasm64-none", Arch.wasm64, System.none, "wasm64-unknown-unknown"), kernel("x86_64-kernel", Arch.x86_64, "x86_64-unknown-none-elf"), kernel("aarch64-kernel", Arch.aarch64, "aarch64-unknown-none-elf"), target("x86_64-macos", Arch.x86_64, System.macos, "x86_64-apple-darwin"), target("aarch64-macos", Arch.aarch64, System.macos, "aarch64-apple-darwin"), target("x86_64-windows", Arch.x86_64, System.windows, "x86_64-pc-windows-msvc"), target("aarch64-windows", Arch.aarch64, System.windows, "aarch64-pc-windows-msvc")];
 
 @derive(PartialEq, Eq, Clone)
 pub struct Build {
@@ -154,6 +155,7 @@ pub fn name(self) effects [alloc, trap] -> static str {
 return match self {
 Arch.x86_64 => "x86_64",
 Arch.aarch64 => "aarch64",
+Arch.wasm64 => "wasm64",
 };
 }
 
@@ -210,6 +212,10 @@ return self.system != System.none;
 
 pub fn has_code(&self) effects [alloc, trap] -> bool {
 return self.system is System.linux | System.none;
+}
+
+pub fn is_guest(&self) effects [alloc, trap] -> bool {
+return self.arch == Arch.wasm64;
 }
 
 pub fn widens_arguments(&self) effects [alloc, trap] -> bool {

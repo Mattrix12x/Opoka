@@ -40,6 +40,7 @@ pub fn asm_named(arch: Arch, name2: str) effects [alloc, trap] -> Option[Reg] {
 return match arch {
 Arch.x86_64 => x86_64_named(name2),
 Arch.aarch64 => aarch64_named(name2),
+Arch.wasm64 => Option.none,
 };
 }
 
@@ -47,6 +48,7 @@ pub fn asm_name(arch: Arch, r: Reg, bytes2: u32) effects [alloc, trap] -> String
 return match arch {
 Arch.x86_64 => x86_64_name(r, bytes2),
 Arch.aarch64 => aarch64_name(r, bytes2),
+Arch.wasm64 => String.new(),
 };
 }
 
@@ -54,6 +56,7 @@ pub fn view(arch: Arch, r: Reg, letter: str) effects [alloc, trap] -> Option[Str
 return match arch {
 Arch.x86_64 => x86_64_view(r, letter),
 Arch.aarch64 => aarch64_view(r, letter),
+Arch.wasm64 => Option.none,
 };
 }
 
@@ -61,6 +64,7 @@ pub fn class(arch: Arch, name2: str) effects [alloc, trap] -> Option[Vec[Reg]] {
 return match arch {
 Arch.x86_64 => x86_64_class(name2),
 Arch.aarch64 => aarch64_class(name2),
+Arch.wasm64 => Option.none,
 };
 }
 
@@ -68,12 +72,14 @@ pub fn reserved(arch: Arch, r: Reg) effects [alloc, trap] -> Option[static str] 
 return match arch {
 Arch.x86_64 => x86_64_reserved(r),
 Arch.aarch64 => aarch64_reserved(r),
+Arch.wasm64 => Option.none,
 };
 }
 
 pub fn known(arch: Arch) effects [alloc, trap] -> (static str, static str, static str) {
 return match arch {
 Arch.x86_64 => ("rax to r15, their parts such as eax and al, and xmm0 to xmm15", "reg, reg_abcd and xmm_reg, and `sym` for the name of a function or a static", "xmm_reg"),
+Arch.wasm64 => ("", "", ""),
 Arch.aarch64 => ("x0 to x30, their halves w0 to w30, and v0 to v31 with their parts q0, d0, s0, h0 and b0", "reg and vreg, and `sym` for the name of a function or a static", "vreg"),
 };
 }
@@ -82,6 +88,9 @@ pub fn plan(arch: Arch, asm_2: &Asm, types: Span[Option[Type]], names2: &fn(&Sym
 let whole = fn (what: str) -> Result[Plan, Wrong] {
 return Result.err(Wrong(operand: Option.none, what: String.from(what)));
 };
+if arch == Arch.wasm64 {
+return whole("WebAssembly has no registers, and this compiler takes no assembly for it; `extern \"c\"` asks the host for a function");
+}
 let (o, gives) = (&asm_2.options, asm_2.operands.iter().any(fn (x: &AsmOperand) -> bool {
 return x.output.is_some();
 }));
@@ -375,6 +384,7 @@ pub fn function(symbol: str, asm_2: &Asm, plan2: &Plan, types: Span[Option[Type]
 let value: (String, String) = match plan2.arch {
 Arch.x86_64 => x86_64_around(asm_2, plan2, types),
 Arch.aarch64 => aarch64_around(asm_2, plan2, types),
+Arch.wasm64 => trap("internal error: entered unreachable code: {}"),
 };
 let (before, after2) = value;
 let rest: AsmFrame = AsmFrame.default();
@@ -566,6 +576,7 @@ return match target2.arch {
 Arch.x86_64 => x86_64_start(target2, features2),
 Arch.aarch64 if target2.kernel => AARCH64_START.replace(AARCH64_FLOATS, ""),
 Arch.aarch64 => String.from(AARCH64_START),
+Arch.wasm64 => trap("internal error: entered unreachable code: {}"),
 };
 }
 
@@ -594,6 +605,7 @@ pub fn handler(target2: static &Target, features2: &Features, params2: usize) ef
 return match target2.arch {
 Arch.x86_64 => x86_64_handler(target2, features2, params2),
 Arch.aarch64 => aarch64_handler(target2, params2),
+Arch.wasm64 => trap("internal error: entered unreachable code: {}"),
 };
 }
 

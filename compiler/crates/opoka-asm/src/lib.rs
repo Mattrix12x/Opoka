@@ -44,6 +44,7 @@ fn named(arch: Arch, name: &str) -> Option<Reg> {
     match arch {
         Arch::X86_64 => x86_64::named(name),
         Arch::Aarch64 => aarch64::named(name),
+        Arch::Wasm64 => None,
     }
 }
 /// The name of a register for so many bytes.
@@ -51,6 +52,7 @@ fn name(arch: Arch, r: Reg, bytes: u32) -> String {
     match arch {
         Arch::X86_64 => x86_64::name(r, bytes),
         Arch::Aarch64 => aarch64::name(r, bytes),
+        Arch::Wasm64 => String::new(),
     }
 }
 /// The name of a register for a letter in the template, as in `{0:e}`.
@@ -58,6 +60,7 @@ fn view(arch: Arch, r: Reg, letter: &str) -> Option<String> {
     match arch {
         Arch::X86_64 => x86_64::view(r, letter),
         Arch::Aarch64 => aarch64::view(r, letter),
+        Arch::Wasm64 => None,
     }
 }
 /// The registers of a class, in the order in which operands get them.
@@ -65,6 +68,7 @@ fn class(arch: Arch, name: &str) -> Option<Vec<Reg>> {
     match arch {
         Arch::X86_64 => x86_64::class(name),
         Arch::Aarch64 => aarch64::class(name),
+        Arch::Wasm64 => None,
     }
 }
 /// Why a register cannot be an operand, if it cannot.
@@ -72,12 +76,14 @@ fn reserved(arch: Arch, r: Reg) -> Option<&'static str> {
     match arch {
         Arch::X86_64 => x86_64::reserved(r),
         Arch::Aarch64 => aarch64::reserved(r),
+        Arch::Wasm64 => None,
     }
 }
 /// The registers and the classes that there are, in words, and the class for floats.
 fn known(arch: Arch) -> (&'static str, &'static str, &'static str) {
     match arch {
         Arch::X86_64 => ("rax to r15, their parts such as eax and al, and xmm0 to xmm15", "reg, reg_abcd and xmm_reg, and `sym` for the name of a function or a static", "xmm_reg"),
+        Arch::Wasm64 => ("", "", ""),
         Arch::Aarch64 => ("x0 to x30, their halves w0 to w30, and v0 to v31 with their parts q0, d0, s0, h0 and b0", "reg and vreg, and `sym` for the name of a function or a static", "vreg"),
     }
 }
@@ -99,6 +105,9 @@ impl Plan {
 /// operand that takes or gives something, and `names` says what the assembler calls a function or data.
 pub fn plan(arch: Arch, asm: &Asm, types: &[Option<Type>], names: &dyn Fn(&Symbol) -> String) -> Result<Plan, Wrong> {
     let whole = |what: &str| Err(Wrong { operand: None, what: what.into() });
+    if arch == Arch::Wasm64 {
+        return whole("WebAssembly has no registers, and this compiler takes no assembly for it; `extern \"c\"` asks the host for a function");
+    }
     let (o, gives) = (&asm.options, asm.operands.iter().any(|x| x.output.is_some()));
     match o {
         _ if o.no_memory && o.read_only => return whole("`nomem` says that no memory is used, and `readonly` that some is read"),
@@ -259,6 +268,7 @@ pub fn function(symbol: &str, asm: &Asm, plan: &Plan, types: &[Option<Type>]) ->
     let (before, after) = match plan.arch {
         Arch::X86_64 => x86_64::around(asm, plan, types),
         Arch::Aarch64 => aarch64::around(asm, plan, types),
+        Arch::Wasm64 => unreachable!("`plan` has refused it"),
     };
     wrapped(&Frame { symbol, ..Frame::default() }, &format!("    .cfi_startproc\n{before}"), &plan.text, &format!("{after}    .cfi_endproc\n"))
 }

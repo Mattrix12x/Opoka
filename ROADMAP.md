@@ -197,4 +197,4 @@ In the order of docs/MATURITY.md, §5:
 - Descriptions of targets: data layouts, calling conventions, features, environments (hosted, freestanding, bare)
 - AArch64 through both backends, tested with QEMU
 - Programs without a system: own entry points, linker scripts, `@section`, interrupt handlers
-- Later: WebAssembly and RISC-V
+- Later: RISC-V, and 32-bit addresses. WebAssembly with 64-bit addresses came on 2026-12-31 (TD-192)

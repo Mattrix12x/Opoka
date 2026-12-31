@@ -326,10 +326,11 @@ all2.extend(own);
 let has2 = all2.iter().map(fn [&m] (name2: str) -> String {
 return String.format(f"+{of_1(name2, &*m).llvm}");
 });
-let not_: Span[str] = match m.target.arch {
+let always: Span[str] = match m.target.arch {
+Arch.wasm64 => TABLE_CODEGEN_LLVM_2.span(),
 _ if (not m.target.kernel) => [].span(),
-Arch.x86_64 => TABLE_CODEGEN_LLVM_2.span(),
-Arch.aarch64 => TABLE_CODEGEN_LLVM_3.span(),
+Arch.x86_64 => TABLE_CODEGEN_LLVM_3.span(),
+Arch.aarch64 => TABLE_CODEGEN_LLVM_4.span(),
 };
 let strict = m.target.aligns() ? Option.some("+strict-align") : Option.none;
 let told2: Option[str] = Option.some(told).filter(fn (t: &str) -> bool {
@@ -337,7 +338,7 @@ return not t.is_empty();
 });
 return told2.map(fn (x: str) -> String {
 return String.from(x);
-}).into_iter().chain(has2).chain(not_.iter().copied().chain(strict.into_iter()).map(fn (x2: str) -> String {
+}).into_iter().chain(has2).chain(always.iter().copied().chain(strict.into_iter()).map(fn (x2: str) -> String {
 return String.from(x2);
 })).collect[Vec[String]]().join(",");
 }
@@ -346,9 +347,11 @@ fn of_1(name2: str, m: &Module) effects [alloc, trap] -> static &Feature {
 return (Feature.named(m.target.arch, name2) orelse trap("only known ones are in the list"));
 }
 
-static TABLE_CODEGEN_LLVM_2: [static str; 5] = ["-x87", "-mmx", "-sse", "-sse2", "+soft-float"];
+static TABLE_CODEGEN_LLVM_2: [static str; 5] = ["+bulk-memory", "+mutable-globals", "+nontrapping-fptoint", "+sign-ext", "+simd128"];
 
-static TABLE_CODEGEN_LLVM_3: [static str; 2] = ["-fp-armv8", "-neon"];
+static TABLE_CODEGEN_LLVM_3: [static str; 5] = ["-x87", "-mmx", "-sse", "-sse2", "+soft-float"];
+
+static TABLE_CODEGEN_LLVM_4: [static str; 2] = ["-fp-armv8", "-neon"];
 
 pub fn near(t: static &Target) effects [alloc, trap] -> static str {
 return t.hosted() ? "" : "dso_local ";
@@ -500,9 +503,9 @@ let _ = out.write(f"{text3}}}\n");
 return Result.ok(());
 }
 
-static TABLE_CODEGEN_LLVM_4: [Type; 1] = [Type.i128];
-
 static TABLE_CODEGEN_LLVM_5: [Type; 1] = [Type.i128];
+
+static TABLE_CODEGEN_LLVM_6: [Type; 1] = [Type.i128];
 
 pub fn type_of(arg: str) effects [alloc, trap] -> String {
 let arg2 = arg.split(" align ").next() orelse arg;
@@ -919,6 +922,9 @@ self.put_call("call void asm sideeffect \"pause\", \"~{memory}\"()");
 Arch.aarch64 => {
 self.put_call("call void asm sideeffect \"yield\", \"~{memory}\"()");
 }
+Arch.wasm64 => {
+
+}
 }
 }
 Op.call(c3, args4) => {
@@ -992,11 +998,11 @@ let (x, y): (String, String) = (self.value(a), self.value(b));
 self.put(String.format(f"%v{results2[0].n0} = mul i128 {x}, {y}").as_str());
 let size2 = fn (w: &mut Self, v: LirValue) -> String {
 let (r, v2): (String, String) = (w.fresh(), w.typed(v));
-w.intrinsic(Option.some(r.as_str()), "abs", TABLE_CODEGEN_LLVM_4.span(), "i128", [v2, String.from("i1 false")].span());
+w.intrinsic(Option.some(r.as_str()), "abs", TABLE_CODEGEN_LLVM_5.span(), "i128", [v2, String.from("i1 false")].span());
 return String.format(f"i128 {r}");
 };
 let (p, q, pair): (String, String, String) = (size2(self, a), size2(self, b), self.fresh());
-self.intrinsic(Option.some(pair.as_str()), "umul.with.overflow", TABLE_CODEGEN_LLVM_5.span(), "{ i128, i1 }", [p, q].span());
+self.intrinsic(Option.some(pair.as_str()), "umul.with.overflow", TABLE_CODEGEN_LLVM_6.span(), "{ i128, i1 }", [p, q].span());
 var parts2 = [self.fresh(), self.fresh(), self.fresh(), self.fresh(), self.fresh(), self.fresh()].into_iter();
 let product = parts2.next() orelse trap("an array has as many as its type says");
 let large = parts2.next() orelse trap("an array has as many as its type says");
@@ -1230,6 +1236,7 @@ Arch.x86_64 => support.listed(["~{dirflag}", "~{fpsr}", "~{flags}"].iter().copie
 return String.from(x2);
 })).to_vec(),
 Arch.aarch64 => Vec[String].from([String.from("~{cc}")]),
+Arch.wasm64 => Vec[String].new(),
 };
 constraints.extend(value);
 }

@@ -20,6 +20,22 @@ fn put(byte: u8) effects [io] {
     }
 }
 
+/// What the host of WebAssembly has for these tests, in `host.mjs`.
+@cfg(arch("wasm64"))
+extern "c" {
+    @link_name("put")
+    fn host_put(byte: u32) effects [io];
+    @link_name("leave")
+    fn host_leave(status: u32) effects [io] -> never;
+}
+
+@cfg(arch("wasm64"))
+fn put(byte: u8) effects [io] {
+    unsafe("the host keeps the byte, and touches nothing of the program") {
+        host_put(u32.from(byte));
+    }
+}
+
 /// Lets the processor refuse every access whose address is no multiple of its size, as it does for the memory of
 /// devices, and for all memory while there are no tables of pages.
 @cfg(arch("aarch64"))
@@ -29,8 +45,8 @@ pub fn be_strict() effects [io] {
     }
 }
 
-/// A PC takes them all.
-@cfg(arch("x86_64"))
+/// A PC and WebAssembly take them all.
+@cfg(none(arch("aarch64")))
 pub fn be_strict() effects [io] {
 }
 
@@ -53,6 +69,13 @@ pub fn leave(status: u32) effects [io] -> never {
     var block: [u64; 2] = [0x20026, u64.from(status)];
     unsafe("the emulator takes this instruction as a request: 0x18 is to end, with the reason and the status") {
         asm("hlt #0xf000", in("x0") 0x18_u64, in("x1") PtrMut.from(&mut block), options(noreturn));
+    }
+}
+
+@cfg(arch("wasm64"))
+pub fn leave(status: u32) effects [io] -> never {
+    unsafe("the host never gives the control back") {
+        host_leave(status);
     }
 }
 
