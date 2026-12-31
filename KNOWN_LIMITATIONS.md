@@ -45,7 +45,7 @@
 - **Debuggers** see variables only in builds with `--debug`, made by Cranelift. Variables that live over a pause of a task are in
   its frame, and are not shown.
 - **`opc bench`** measures time only, not instructions or memory.
-- **ARM has only been seen in QEMU**, not on hardware. macOS and Windows get no native code.
+- **ARM has only been seen in QEMU**, not on hardware. macOS gets no native code.
 - **Without an operating system** (`docs/TARGETS.md`): an exhausted stack is not noticed, single tests run in the
   interpreter only, ARM programs do not start from EL3, and `sve` cannot be used.
 - **Addresses have 64 bits** everywhere in the compiler, so there are no targets with 32-bit addresses.
@@ -58,8 +58,8 @@
   Statics are calculated by the interpreter, which needs their size twice, so one static has at most half of that.
 - **An exhausted stack** traps in the interpreter. Machine code ends with a segmentation fault instead (status
   139), at the page that guards the stack and without a message.
-- **Windows: no native code yet.** Building the compiler, `opc run` and `opc emit` work there, and so do packages, `opc test`, `lint` and `doc` (seen
-  on one machine, 2026-12-25). `opc build` and `--native` are not expected to, because the library calls the functions of Unix, and
+- **Windows.** Programs for it are tested in Wine only (`docs/TARGETS.md`, §10). `std.net` fails there, and `--debug` and Cranelift make nothing for it. The compiler itself was built on one machine with
+  Windows, where the interpreter, packages, `opc test`, `lint` and `doc` work (2026-12-25). Whether `opc build` works there, with LLVM installed, was not tried, and
   the test suite has not run there.
 - **C** (`docs/FFI.md`, §9). No `va_list`, and no functions in Opoka with a variable number of arguments. No types for `long double`,
   `_Complex` and vectors. `opc bind` leaves out macros with parameters, and reads no headers of C++. On x86-64, a parameter that is

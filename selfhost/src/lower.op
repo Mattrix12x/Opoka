@@ -157,11 +157,13 @@ pub struct CPlan {
 pub enum CShown {
     nothing,
     scalar(Param),
+    wide,
     whole(size: u64, align: u64, natural: u64, parts: Vec[(u64, Type)]),
 }
 
 pub struct CPlaces {
     pub arch: Arch,
+    pub windows: bool,
     pub general: u64,
     pub float: u64,
     pub stack: u64,
@@ -169,6 +171,8 @@ pub struct CPlaces {
 }
 
 pub const ARM_REGISTERS: u64 = 8;
+
+pub const WIDE: Type = Type.vector(Lane.i64, 2);
 
 pub fn memory(passing: Passing, bytes2: u64, align: u64) effects [alloc, trap] -> Param {
 let field: u32 = u32.truncate(align);
@@ -548,7 +552,7 @@ return b.int(PTR, u128.from(align));
 
 impl Unit {
 pub fn plan(&self, f: &FnTy) effects [alloc, trap] -> UnitAnswer[CPlan] {
-var at2: CPlaces = CPlaces(arch: self.module.target.arch, general: 0, float: 0, stack: 0, params: Vec[Param].new());
+var at2: CPlaces = CPlaces(arch: self.module.target.arch, windows: self.module.target.is_windows(), general: 0, float: 0, stack: 0, params: Vec[Param].new());
 var value: (CWay, Vec[Param]);
 match (self.shown(f.ret).get() catch e => return Result.err(e)) {
 CShown.nothing => {
@@ -556,6 +560,9 @@ value = (CWay.nothing, Vec[Param].new());
 }
 CShown.scalar(p) => {
 value = (CWay.scalar, Vec[Param].from([p]));
+}
+CShown.wide => {
+value = (CWay.pieces(Vec[(Type, u64)].from([(WIDE, 0_u64)])), Vec[Param].from([Param.new(WIDE)]));
 }
 CShown.whole(size: size2, align, natural: _, parts: parts2) => {
 match at2.registers(size2, parts2.span()) {
@@ -587,10 +594,13 @@ at2.scalar(p3);
 way = CWay.scalar;
 }
 CShown.whole(size: size3, align: align2, natural, parts: parts3) => {
-if (align2 > 16) and (at2.arch == Arch.x86_64) {
+if (align2 > 16) and (at2.arch == Arch.x86_64) and (not at2.windows) {
 return Result.err(self.failed(String.format(f"this compiler cannot pass `{self.layouts.cx.show(*t)}` to or from C on {at2.arch.name()}, because it is aligned to {align2} bytes; pass a pointer")));
 }
 way = at2.whole(size3, align2, natural, parts3.span());
+}
+CShown.wide => {
+way = at2.address(16, 16);
 }
 }
 let own: usize = match &way {
@@ -615,6 +625,9 @@ match (is_whole, (self.class(t).get() catch e2 => return Result.err(e2))) {
 if leaf.ty != Type.i128 {
 var p: Param = Param.new(leaf.ty);
 match &*self.kind(t) {
+TyKind.bool if self.module.target.is_windows() => {
+p.facts.extend = Extend.zero;
+}
 _ if (((not self.module.target.widens_arguments()) or (leaf.ty.size() >= 4)) or (not leaf.ty.is_int())) => {
 p.facts.extend = Extend.no;
 }
@@ -646,11 +659,14 @@ return Result.ok(CShown.scalar(p));
 _ => {
 }
 }
+if (not is_whole) and self.module.target.is_windows() and ((self.class(t).get() catch e3 => return Result.err(e3)) is Class.one(_)) {
+return Result.ok(CShown.wide);
+}
 var parts2: Vec[(u64, Type)] = Vec[(u64, Type)].new();
-if (l.size <= 32) and (not (self.scalars(t, 0, &mut parts2).get() catch e3 => return Result.err(e3))) {
+if (l.size <= 32) and (not (self.scalars(t, 0, &mut parts2).get() catch e4 => return Result.err(e4))) {
 return Result.err(self.failed(String.format(f"this compiler cannot pass `{self.layouts.cx.show(t)}` to or from C; pass a pointer")));
 }
-return Result.ok(CShown.whole(size: l.size, align: l.align, natural: (self.natural(t).get() catch e4 => return Result.err(e4)), parts: parts2));
+return Result.ok(CShown.whole(size: l.size, align: l.align, natural: (self.natural(t).get() catch e5 => return Result.err(e5)), parts: parts2));
 }
 
 pub fn scalars(&self, t: Ty, at2: u64, out: &mut Vec[(u64, Type)]) effects [alloc, trap] -> UnitAnswer[bool] {
@@ -1948,6 +1964,9 @@ _ => trap("the library has no `{path}`"),
 impl CPlaces {
 pub fn registers(&self, size2: u64, parts2: Span[(u64, Type)]) effects [alloc, trap] -> Option[Vec[(Type, u64)]] {
 match self.arch {
+Arch.x86_64 if self.windows => {
+return (size2 is 1 | 2 | 4 | 8) ? Option.some(Vec[(Type, u64)].from([((Type.int(size2) orelse trap("it is one of these")), 0_u64)])) : Option.none;
+}
 Arch.x86_64 => {
 if (size2 > 16) or parts2.iter().any(fn (p0: &(u64, Type)) -> bool {
 let (at2, t) = p0;
@@ -2019,24 +2038,40 @@ self.stack += 8;
 self.params.push(p);
 }
 
+pub fn address(&mut self, size2: u64, align: u64) effects [alloc, trap] -> CWay {
+let field: u32 = u32.truncate(align);
+let rest: Facts = Facts.default();
+self.scalar(Param(ty: PTR, facts: Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: true, bytes: size2, align: field, range: rest.range, extend: rest.extend, passing: rest.passing)));
+return CWay.address;
+}
+
 pub fn fill(&mut self, t: Type) effects [alloc, trap] {
 self.scalar(Param.new(t));
 }
 
 pub fn whole(&mut self, size2: u64, align: u64, natural: u64, parts2: Span[(u64, Type)]) effects [alloc, trap] -> CWay {
 match self.arch {
-Arch.x86_64 => {
-match self.registers(size2, parts2) {
-Option.some(pieces2) => {
-let float2: u64 = u64.from(pieces2.iter().filter(fn (p: & &(Type, u64)) -> bool {
-return p.0.is_float();
-}).count());
-let general: u64 = u64.from(pieces2.len()) - float2;
-if ((self.general + general) <= 6) and ((self.float + float2) <= 8) {
+Arch.x86_64 if self.windows => {
+let pieces2: Vec[(Type, u64)] = self.registers(size2, parts2) orelse {
+return self.address(size2, align);
+};
 for x in pieces2.iter() {
 self.scalar(Param.new(x.0));
 }
 return CWay.pieces(pieces2);
+}
+Arch.x86_64 => {
+match self.registers(size2, parts2) {
+Option.some(pieces3) => {
+let float2: u64 = u64.from(pieces3.iter().filter(fn (p: & &(Type, u64)) -> bool {
+return p.0.is_float();
+}).count());
+let general: u64 = u64.from(pieces3.len()) - float2;
+if ((self.general + general) <= 6) and ((self.float + float2) <= 8) {
+for x2 in pieces3.iter() {
+self.scalar(Param.new(x2.0));
+}
+return CWay.pieces(pieces3);
 }
 }
 _ => {
@@ -2052,26 +2087,23 @@ self.stack += size3;
 return CWay.copy(size: size3, align: align2);
 }
 Arch.wasm64 => {
-let pieces3: Option[Vec[(Type, u64)]] = match parts2 {
+let pieces4: Option[Vec[(Type, u64)]] = match parts2 {
 list2 if list2.len() == 1 and list2[0] is (0, Type.i128) and (size2 == 16) => Option.some(Vec[(Type, u64)].from([(Type.i64, 0_u64), (Type.i64, 8_u64)])),
 _ => self.registers(size2, parts2),
 };
-let pieces4: Vec[(Type, u64)] = pieces3 orelse {
-let field: u32 = u32.truncate(align);
-let rest: Facts = Facts.default();
-self.scalar(Param(ty: PTR, facts: Facts(no_alias: rest.no_alias, read_only: rest.read_only, non_null: true, bytes: size2, align: field, range: rest.range, extend: rest.extend, passing: rest.passing)));
-return CWay.address;
+let pieces5: Vec[(Type, u64)] = pieces4 orelse {
+return self.address(size2, align);
 };
-for x2 in pieces4.iter() {
-self.scalar(Param.new(x2.0));
+for x3 in pieces5.iter() {
+self.scalar(Param.new(x3.0));
 }
-return CWay.pieces(pieces4);
+return CWay.pieces(pieces5);
 }
 Arch.aarch64 => {
 match floats(size2, parts2) {
 Option.some((t, n)) => {
 if (self.float + n) <= ARM_REGISTERS {
-for x3 in 0_u64..n {
+for x4 in 0_u64..n {
 self.fill(t);
 }
 return CWay.pieces((0_u64..n).map(fn [t] (i: u64) -> (Type, u64) {
@@ -2081,28 +2113,25 @@ return (t, i * u64.from(t.size()));
 while self.float < ARM_REGISTERS {
 self.fill(Type.f64);
 }
-let pieces5: Vec[(Type, u64)] = (0_u64..size2.div_ceil(8)).map(fn [size2] (i2: u64) -> (Type, u64) {
+let pieces6: Vec[(Type, u64)] = (0_u64..size2.div_ceil(8)).map(fn [size2] (i2: u64) -> (Type, u64) {
 return (((size2 - (8 * i2)) < 8) ? Type.f32 : Type.f64, 8_u64 * i2);
 }).collect[Vec[(Type, u64)]]();
-for x4 in pieces5.iter() {
-self.scalar(Param.new(x4.0));
+for x5 in pieces6.iter() {
+self.scalar(Param.new(x5.0));
 }
-return CWay.pieces(pieces5);
+return CWay.pieces(pieces6);
 }
 _ => {
 }
 }
 if size2 > 16 {
-let field2: u32 = u32.truncate(align);
-let rest2: Facts = Facts.default();
-self.scalar(Param(ty: PTR, facts: Facts(no_alias: rest2.no_alias, read_only: rest2.read_only, non_null: true, bytes: size2, align: field2, range: rest2.range, extend: rest2.extend, passing: rest2.passing)));
-return CWay.address;
+return self.address(size2, align);
 }
-let pieces6: Vec[(Type, u64)] = eights(size2, parts2);
+let pieces7: Vec[(Type, u64)] = eights(size2, parts2);
 if (natural >= 16) and (self.general < ARM_REGISTERS) and (not (self.general % 2 == 0)) {
 self.fill(Type.i64);
 }
-if (self.general + u64.from(pieces6.len())) > ARM_REGISTERS {
+if (self.general + u64.from(pieces7.len())) > ARM_REGISTERS {
 while self.general < ARM_REGISTERS {
 self.fill(Type.i64);
 }
@@ -2110,10 +2139,10 @@ if (natural >= 16) and (not (self.stack % 16 == 0)) {
 self.fill(Type.i64);
 }
 }
-for x5 in pieces6.iter() {
-self.scalar(Param.new(x5.0));
+for x6 in pieces7.iter() {
+self.scalar(Param.new(x6.0));
 }
-return CWay.pieces(pieces6);
+return CWay.pieces(pieces7);
 }
 }
 }

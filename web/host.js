@@ -43,6 +43,11 @@ async function host(bytes, canvas, fail) {
         page_grow: (size) => {
             try { return memory.grow(size / 65536n) * 65536n; } catch { return 0n; }
         },
+        page_full: (on) => {
+            if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.()?.catch(() => {});
+            if (!on && document.fullscreenElement) document.exitFullscreen?.()?.catch(() => {});
+        },
+        page_close: () => {},
         page_save: (name, nameSize, at, size) => {
             try {
                 let all = "";
@@ -243,8 +248,15 @@ async function host(bytes, canvas, fail) {
         const name = same[e.code] ?? e.code;
         wake();
         if (KEYS.includes(name) && !e.metaKey && !(e.ctrlKey && name !== "ControlLeft")) e.preventDefault();
+        if (e.repeat && KEYS.includes(name)) call(exports.page_event, 6, KEYS.indexOf(name), 0, 0);
         if (!e.repeat) press(name, true);
+        // AltGr is Control and Alt on Windows, and makes characters.
+        if ([...e.key].length === 1) {
+            if (!(e.ctrlKey || e.metaKey) || e.getModifierState("AltGraph")) typed(e.key);
+        } else if (e.key === "Enter") typed("\n");
     });
+    const typed = (text) => { for (const c of text) if (c >= " " || c === "\n" || c === "\t") call(exports.page_event, 5, c.codePointAt(0), 0, 0); };
+    addEventListener("paste", (e) => { e.preventDefault(); typed((e.clipboardData?.getData("text") ?? "").replaceAll("\r", "")); });
     addEventListener("keyup", (e) => press(same[e.code] ?? e.code, false));
     const let_go = () => { for (const name of [...down]) press(name, false); };
     addEventListener("blur", let_go);

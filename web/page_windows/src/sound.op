@@ -1,0 +1,416 @@
+//! Sounds: a thread adds up all that play, 100 times in a second, and gives it to Windows. What a voice does is what the parts of
+//! Web Audio do that `web/host.js` uses.
+
+use core.c.Int;
+use core.mem.Volatile;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.time.Duration;
+use std.sync.Mutex;
+use std.thread;
+
+extern "c" {
+    @link_name("waveOutOpen")
+    fn wave_out_open(
+        to: PtrMut[usize],
+        device: u32,
+        form: Ptr[Form],
+        back: usize,
+        value: usize,
+        how: u32,
+    ) effects [io] -> u32;
+    @link_name("waveOutPrepareHeader")
+    fn wave_out_prepare(device: usize, piece: PtrMut[Piece], size: u32) effects [io] -> u32;
+    @link_name("waveOutWrite")
+    fn wave_out_write(device: usize, piece: PtrMut[Piece], size: u32) effects [io] -> u32;
+    @link_name("waveOutReset")
+    fn wave_out_reset(device: usize) effects [io] -> u32;
+    @link_name("waveOutClose")
+    fn wave_out_close(device: usize) effects [io] -> u32;
+    @link_name("CreateEventW")
+    fn create_event(rights: usize, by_hand: Int, is_set: Int, name: Ptr[u16]) effects [io] -> usize;
+    @link_name("WaitForSingleObject")
+    fn wait_for(what: usize, milliseconds: u32) effects [io] -> u32;
+    @link_name("GetCurrentThread")
+    fn this_thread() effects [io] -> usize;
+    @link_name("SetThreadPriority")
+    fn set_priority(thread: usize, to: Int) effects [io] -> Int;
+}
+
+/// `WAVEFORMATEX`.
+@layout(c)
+struct Form {
+    tag: u16,
+    channels: u16,
+    rate: u32,
+    bytes: u32,
+    each: u16,
+    bits: u16,
+    more: u16,
+}
+
+/// `WAVEHDR`: numbers that wait to be played.
+@layout(c)
+struct Piece {
+    at: Ptr[f32],
+    size: u32,
+    recorded: u32,
+    user: usize,
+    flags: Volatile[u32],
+    loops: u32,
+    next: usize,
+    more: usize,
+}
+
+const RATE: u32 = 48000;
+
+/// How many times both channels are in a piece: 10 ms.
+const FRAMES: usize = 480;
+
+/// So many pieces wait. Fewer are heard sooner, and have gaps when the computer has much to do.
+const PIECES: usize = 4;
+
+/// So many frames share the way to a new volume.
+const STEP: usize = 16;
+
+/// More voices than this are not heard as more.
+const MOST: usize = 256;
+
+struct Sample {
+    numbers: Vec[f32],
+    channels: usize,
+    rate: f64,
+}
+
+/// A value on its way to another one: each second it gets closer by the same part.
+@derive(Copy, Clone)
+struct Way {
+    now: f64,
+    to: f64,
+    seconds: f64,
+}
+
+impl Way {
+    fn at(value: f64) effects [] -> Way {
+        return Way(now: value, to: value, seconds: 0.001);
+    }
+
+    fn step(&mut self) effects [] {
+        self.now += (self.to - self.now) * (1.0 - (-f64.from(u32.truncate(STEP)) / f64.from(
+            RATE,
+        ) / self.seconds).exp());
+    }
+}
+
+@derive(Copy, Clone)
+struct Voice {
+    id: u32,
+    sound: usize,
+    /// The place in the sound, in frames.
+    place: f64,
+    volume: Way,
+    side: Way,
+    speed: Way,
+    repeats: bool,
+    /// How many seconds are left, if it was stopped.
+    left: Option[f64],
+}
+
+struct Mixer {
+    sounds: Vec[Sample],
+    voices: Vec[Voice],
+    last: u32,
+    is_running: bool,
+}
+
+static MIXER: Mutex[Mixer] = Mutex.new(
+    Mixer(sounds: Vec.new(), voices: Vec.new(), last: 0, is_running: false),
+);
+
+/// How loud the left and the right channel get what is on the left and on the right.
+fn parts(side: f64, channels: usize) effects [] -> [f64; 4] {
+    let quarter: f64 = f64.PI / 2.0;
+    if channels == 1 {
+        let x: f64 = (side + 1.0) / 2.0 * quarter;
+        return [x.cos(), 0.0, x.sin(), 0.0];
+    }
+    if side <= 0.0 {
+        let x: f64 = (side + 1.0) * quarter;
+        return [1.0, x.cos(), 0.0, x.sin()];
+    }
+    let x: f64 = side * quarter;
+    return [x.cos(), 0.0, x.sin(), 1.0];
+}
+
+impl Mixer {
+    /// Adds up what plays in the next moment.
+    fn mix(&mut self, to: &mut Vec[f32]) {
+        to.span_mut().fill(0.0);
+        var i: usize = 0;
+        while i < self.voices.len() {
+            let sound: usize = self.voices[i].sound;
+            if add(&mut self.voices[i], &self.sounds[sound], to) {
+                i += 1;
+            } else {
+                let _ = self.voices.swap_remove(i);
+            }
+        }
+        for x in to.iter_mut() {
+            *x = x.clamp(-1.0, 1.0);
+        }
+    }
+}
+
+/// Adds what one voice plays in the next moment, and says whether it goes on after that.
+fn add(v: &mut Voice, sound: &Sample, to: &mut Vec[f32]) -> bool {
+    let count: usize = sound.numbers.len() / sound.channels;
+    if count == 0 {
+        return false;
+    }
+    let all: f64 = f64.round_from(count);
+    for block in 0..FRAMES / STEP {
+        let before: [f64; 4] = parts(v.side.now, sound.channels);
+        let old: f64 = v.volume.now;
+        v.volume.step();
+        v.side.step();
+        v.speed.step();
+        let after: [f64; 4] = parts(v.side.now, sound.channels);
+        let pace: f64 = (v.speed.now * sound.rate / f64.from(RATE)).max(0.0);
+        for i in 0..STEP {
+            if v.place >= all {
+                if not v.repeats {
+                    return false;
+                }
+                v.place %= all;
+            }
+            // Between two numbers there is a straight line.
+            let first: usize = usize.saturate(v.place).min(count - 1);
+            let next: usize = first + 1 < count ? first + 1 : (v.repeats ? 0 : first);
+            let part: f64 = v.place - f64.round_from(first);
+            let left: f64 = between(sound, first, next, part, 0);
+            let right: f64 = sound.channels == 1 ? left : between(sound, first, next, part, 1);
+            let t: f64 = f64.round_from(i) / f64.round_from(STEP);
+            let volume: f64 = old + (v.volume.now - old) * t;
+            for side in 0..2_usize {
+                let a: f64 = before[2 * side] + (after[2 * side] - before[2 * side]) * t;
+                let b: f64 = before[2 * side + 1] + (after[2 * side + 1] - before[
+                    2 * side + 1,
+                ]) * t;
+                to[2 * (block * STEP + i) + side] += f32.round_from(
+                    (left * a + right * b) * volume,
+                );
+            }
+            v.place += pace;
+        }
+    }
+    let rest: f64 = v.left orelse return true;
+    v.left = Option.some(rest - 0.01);
+    return rest > 0.01;
+}
+
+fn between(sound: &Sample, first: usize, next: usize, part: f64, channel: usize) -> f64 {
+    let a: f64 = f64.from(sound.numbers[first * sound.channels + channel]);
+    let b: f64 = f64.from(sound.numbers[next * sound.channels + channel]);
+    return a + (b - a) * part;
+}
+
+fn piece_of(numbers: &Vec[f32]) -> Piece {
+    return Piece(
+        at: numbers.span().ptr(),
+        size: u32.truncate(numbers.len() * 4),
+        recorded: 0,
+        user: 0,
+        flags: Volatile.new(0),
+        loops: 0,
+        next: 0,
+        more: 0,
+    );
+}
+
+/// The thread: it plays as long as the program runs. Without a loudspeaker, time goes by all the same, and it looks for one again.
+fn play_all() effects [alloc, block, io, trap] {
+    let form: Form = Form(
+        tag: 3,
+        channels: 2,
+        rate: RATE,
+        bytes: RATE * 8,
+        each: 8,
+        bits: 32,
+        more: 0,
+    );
+    var numbers: Vec[Vec[f32]] = Vec.new();
+    for _ in 0..PIECES {
+        numbers.push(Vec.filled(2 * FRAMES, 0.0));
+    }
+    unsafe("Windows only reads the numbers, and they and the pieces stay where they are until the device is closed") {
+        let done: usize = create_event(0, 0, 0, Ptr.null());
+        // Nothing else is as easy to hear as a gap.
+        let _ = set_priority(this_thread(), 15);
+        while true {
+            var device: usize = 0;
+            if wave_out_open(
+                PtrMut.from(&mut device),
+                0xffff_ffff,
+                Ptr.from(&form),
+                done,
+                0,
+                0x5_0000,
+            ) != 0 {
+                for _ in 0..100 {
+                    MIXER.lock().mix(&mut numbers[0]);
+                    thread.sleep(Duration.from_millis(10));
+                }
+                continue;
+            }
+            var pieces: [Piece; PIECES] = [
+                piece_of(&numbers[0]),
+                piece_of(&numbers[1]),
+                piece_of(&numbers[2]),
+                piece_of(&numbers[3]),
+            ];
+            var is_fine: bool = true;
+            for piece in pieces.iter_mut() {
+                is_fine = is_fine and wave_out_prepare(device, PtrMut.from(piece), 48) == 0;
+                // As if it had been played.
+                piece.flags.write(piece.flags.read() | 1);
+            }
+            while is_fine {
+                for (i, piece) in pieces.iter_mut().enumerate() {
+                    if (piece.flags.read() & 1) != 0 {
+                        MIXER.lock().mix(&mut numbers[i]);
+                        piece.flags.write(piece.flags.read() & 0xffff_fffe);
+                        is_fine = is_fine and wave_out_write(device, PtrMut.from(piece), 48) == 0;
+                    }
+                }
+                let _ = wait_for(done, 100);
+            }
+            let _ = wave_out_reset(device);
+            let _ = wave_out_close(device);
+        }
+    }
+}
+
+@export("page_sound")
+extern "c" fn sound(
+    at: Ptr[f32],
+    count: usize,
+    channels: u32,
+    rate: u32,
+) effects [alloc, block, io, trap] -> u32 {
+    if channels != 1 and channels != 2 {
+        trap("a sound has one channel or two");
+    }
+    var mixer: std.sync.MutexGuard[Mixer] = MIXER.lock();
+    unsafe("the package gives so many numbers") {
+        mixer.sounds.push(
+            Sample(
+                numbers: Vec.from(Span[f32].from_raw(at, count)),
+                channels: usize.from(channels),
+                rate: f64.from(rate),
+            ),
+        );
+    }
+    // Windows needs a moment for this, so it does not wait until something plays.
+    if not mixer.is_running {
+        mixer.is_running = true;
+        let _ = thread.spawn(play_all);
+    }
+    return u32.truncate(mixer.sounds.len());
+}
+
+@export("page_play")
+extern "c" fn play(
+    sound: u32,
+    volume: f32,
+    side: f32,
+    speed: f32,
+    repeats: u32,
+) effects [alloc, block, trap] -> u32 {
+    var mixer: std.sync.MutexGuard[Mixer] = MIXER.lock();
+    if sound == 0 or usize.from(sound) > mixer.sounds.len() {
+        trap("there is no such sound");
+    }
+    if mixer.voices.len() >= MOST {
+        return 0;
+    }
+    mixer.last = mixer.last.wrapping_add(1).max(1);
+    let id: u32 = mixer.last;
+    mixer.voices.push(
+        Voice(
+            id: id,
+            sound: usize.from(sound) - 1,
+            place: 0.0,
+            volume: Way.at(f64.from(volume)),
+            side: Way.at(f64.from(side).clamp(-1.0, 1.0)),
+            speed: Way.at(f64.from(speed)),
+            repeats: repeats != 0,
+            left: Option.none,
+        ),
+    );
+    return id;
+}
+
+@export("page_voice")
+extern "c" fn voice(
+    id: u32,
+    volume: f32,
+    side: f32,
+    speed: f32,
+    seconds: f32,
+) effects [block, trap] {
+    var mixer: std.sync.MutexGuard[Mixer] = MIXER.lock();
+    let time: f64 = (f64.from(seconds) / 3.0).max(0.001);
+    for v in mixer.voices.iter_mut() {
+        if v.id == id {
+            v.volume = Way(now: v.volume.now, to: f64.from(volume), seconds: time);
+            v.side = Way(now: v.side.now, to: f64.from(side).clamp(-1.0, 1.0), seconds: time);
+            v.speed = Way(now: v.speed.now, to: f64.from(speed), seconds: time);
+        }
+    }
+}
+
+@export("page_stop")
+extern "c" fn stop(id: u32, seconds: f32) effects [block, trap] {
+    var mixer: std.sync.MutexGuard[Mixer] = MIXER.lock();
+    for v in mixer.voices.iter_mut() {
+        if v.id == id {
+            v.volume = Way(
+                now: v.volume.now,
+                to: 0.0,
+                seconds: (f64.from(seconds) / 4.0).max(0.001),
+            );
+            v.left = Option.some(f64.from(seconds));
+        }
+    }
+}
+
+@test
+fn a_voice_is_as_loud_as_in_a_browser() effects [alloc, trap] {
+    var mixer: Mixer = Mixer(sounds: Vec.new(), voices: Vec.new(), last: 0, is_running: false);
+    mixer.sounds.push(Sample(numbers: Vec.filled(480, 1.0), channels: 1, rate: 48000.0));
+    var once: Voice = Voice(
+        id: 1,
+        sound: 0,
+        place: 0.0,
+        volume: Way.at(0.5),
+        side: Way.at(0.0),
+        speed: Way.at(2.0),
+        repeats: false,
+        left: Option.none,
+    );
+    mixer.voices.push(once);
+    var out: Vec[f32] = Vec.filled(2 * FRAMES, 0.0);
+    mixer.mix(&mut out);
+    // In the middle, both sides get the root of a half. At twice the speed, half of the piece is silent, and the voice is over.
+    assert((out[0] - 0.353_553).abs() < 0.001 and (out[479] - 0.353_553).abs() < 0.001);
+    assert(out[480] == 0.0);
+    assert(mixer.voices.len() == 0);
+    once.side = Way.at(1.0);
+    once.repeats = true;
+    once.left = Option.some(0.02);
+    mixer.voices.push(once);
+    mixer.mix(&mut out);
+    assert(out[0].abs() < 0.001 and (out[959] - 0.5).abs() < 0.001);
+    mixer.mix(&mut out);
+    assert(mixer.voices.len() == 0);
+}

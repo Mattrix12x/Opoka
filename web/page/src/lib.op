@@ -1,5 +1,5 @@
 //! What a program needs from a page in a browser: pictures, sound, keys, and a place to keep things. The other side
-//! is `web/host.js`.
+//! is `web/host.js`, or, for the same program with a window of its own on Windows, the package `web/page_windows`.
 //!
 //! The program has a value that lives as long as the page, and says what happens before each picture. It hands it over in
 //! `start`, which the page calls once:
@@ -15,6 +15,7 @@
 
 use core.ptr.Ptr;
 use core.ptr.PtrMut;
+@cfg(os("none"))
 use core.trap.TrapReport;
 
 extern "c" {
@@ -30,6 +31,8 @@ extern "c" {
     fn page_time() effects [io] -> f64;
     fn page_seed() effects [io] -> u64;
     fn page_capture(on: u32) effects [io];
+    fn page_full(on: u32) effects [io];
+    fn page_close() effects [io];
     fn page_save(name: Ptr[u8], name_size: usize, at: Ptr[u8], size: usize) effects [io] -> u32;
     fn page_saved(name: Ptr[u8], name_size: usize) effects [io] -> i64;
     fn page_load(name: Ptr[u8], name_size: usize, at: PtrMut[u8], size: usize) effects [io];
@@ -100,6 +103,28 @@ pub fn capture_mouse(on: bool) effects [io] {
     }
 }
 
+/// Fills the whole screen, or stops doing so. The browser does so only after a click or a key.
+pub fn fill_screen(on: bool) effects [io] {
+    unsafe("nothing is touched") {
+        page_full(on ? 1 : 0);
+    }
+}
+
+/// Whether the program has a window of its own, which it can close: not in a browser.
+@cfg(os("none"))
+pub const HAS_WINDOW: bool = false;
+
+/// It has one, and `close` closes it.
+@cfg(none(os("none")))
+pub const HAS_WINDOW: bool = true;
+
+/// Closes the window after this picture. In a browser, nothing happens.
+pub fn close() effects [io] {
+    unsafe("nothing is touched") {
+        page_close();
+    }
+}
+
 /// Keeps bytes under a name until the next visit. The answer is whether the browser has done so.
 @discardable
 pub fn save(name: str, bytes: Span[u8]) effects [io] -> bool {
@@ -123,6 +148,7 @@ pub fn load(name: str) effects [alloc, io, trap] -> Option[Vec[u8]] {
 }
 
 /// The page shows what has happened, and calls the program no more.
+@cfg(os("none"))
 @trap_handler
 fn trapped(report: &TrapReport) effects [io] -> never {
     unsafe("the page only reads the texts") {

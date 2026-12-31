@@ -211,7 +211,11 @@ return self.system != System.none;
 }
 
 pub fn has_code(&self) effects [alloc, trap] -> bool {
-return self.system is System.linux | System.none;
+return (self.system is System.linux | System.none) or self.is_windows();
+}
+
+pub fn is_windows(&self) effects [alloc, trap] -> bool {
+return (self.system == System.windows) and (self.arch == Arch.x86_64);
 }
 
 pub fn is_guest(&self) effects [alloc, trap] -> bool {
@@ -219,7 +223,7 @@ return self.arch == Arch.wasm64;
 }
 
 pub fn widens_arguments(&self) effects [alloc, trap] -> bool {
-return (self.arch != Arch.aarch64) or (self.system == System.macos);
+return ((self.arch != Arch.aarch64) or (self.system == System.macos)) and (self.system != System.windows);
 }
 
 pub fn aligns(&self) effects [alloc, trap] -> bool {

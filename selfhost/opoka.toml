@@ -95,6 +95,7 @@ inputs = [
     "data/stdlib/std/src/test.op",
     "data/stdlib/std/src/thread.op",
     "data/stdlib/std/src/time.op",
+    "data/stdlib/std/src/windows.op",
     "data/stdlib/unicode/src/normal.op",
     "data/stdlib/unicode/src/tables.op",
     "data/stdlib/unicode/src/tables_nf.op",

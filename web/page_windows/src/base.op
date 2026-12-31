@@ -1,0 +1,56 @@
+//! What the parts of this package share.
+
+use core.c.Int;
+use core.ptr.Ptr;
+use std.io;
+use std.process;
+
+extern "c" {
+    @link_name("MessageBoxW")
+    fn message_box_w(window: usize, text: Ptr[u16], title: Ptr[u16], how: u32) effects [io] -> Int;
+}
+
+/// How large the picture is, in points.
+static var SIZE: (u32, u32) = (1, 1);
+
+internal fn size() effects [] -> (u32, u32) {
+    unsafe("one thread uses it") {
+        return SIZE;
+    }
+}
+
+internal fn set_size(width: u32, height: u32) effects [] {
+    unsafe("one thread uses it") {
+        SIZE = (width.max(1), height.max(1));
+    }
+}
+
+/// A text for Windows, with a 0 at its end.
+internal fn wide(text: str) effects [alloc, trap] -> Vec[u16] {
+    var out: Vec[u16] = Vec.new();
+    for c in text.chars() {
+        let n: u32 = u32.from(c);
+        if n < 0x1_0000 {
+            out.push(u16.truncate(n));
+        } else {
+            out.push(u16.truncate(0xd800 + ((n - 0x1_0000) >> 10)));
+            out.push(u16.truncate(0xdc00 + ((n - 0x1_0000) & 0x3ff)));
+        }
+    }
+    out.push(0);
+    return out;
+}
+
+/// Shows what is wrong, and ends the program.
+internal fn give_up(what: str) effects [alloc, io, trap] -> never {
+    io.eprintln(what);
+    unsafe("the texts end with 0, and are there until the box is closed") {
+        let _ = message_box_w(
+            0,
+            wide(what).span().ptr(),
+            wide("This does not work here").span().ptr(),
+            0x10,
+        );
+    }
+    process.exit(1);
+}

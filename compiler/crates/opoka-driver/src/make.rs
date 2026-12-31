@@ -244,7 +244,11 @@ pub fn how(args: &[String]) -> Result<(How, Vec<String>), String> {
 fn is_part(name: &str) -> bool {
     // A shared library can have its version behind its name.
     let shared = name.rsplit('/').next().and_then(|n| n.split_once(".so")).is_some_and(|(_, v)| v.bytes().all(|b| b == b'.' || b.is_ascii_digit()));
-    shared || [".o", ".a", ".s"].iter().any(|e| name.ends_with(e))
+    shared || [".o", ".a", ".s", ".obj", ".lib", ".dll"].iter().any(|e| name.ends_with(e))
+}
+
+fn is_dll(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "dll")
 }
 
 /// Optimises a module, if that is asked for.
@@ -497,7 +501,7 @@ pub fn finish(mut module: opoka_lir::Module, name: &str, store: Option<Store>, o
         let start = (target.is_windows() && output == Output::Program).then(|| "opoka_start".to_string());
         // What is added may ask for more.
         loop {
-            let all: Vec<&Path> = objects.iter().chain(&parts).map(PathBuf::as_path).collect();
+            let all: Vec<&Path> = objects.iter().chain(&parts).map(PathBuf::as_path).filter(|p| !is_dll(p)).collect();
             let mut more = opoka_link::missing(&all)?;
             more.extend(start.clone());
             if more.is_subset(&wanted) {
@@ -554,11 +558,18 @@ fn add_parts(objects: &mut Vec<PathBuf>, made: &mut Files, target: &'static Targ
 
 #[allow(clippy::too_many_arguments)]
 fn link(objects: &[PathBuf], made: &mut Files, target: &'static Target, output: Output, how: &How, out: &Path, notes: bool, exports: &[String]) -> Result<(), String> {
-    let tools = tools(target, how)?;
-    let objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
+    let mut tools = tools(target, how)?;
+    let mut objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
     let mut libraries = how.libraries.clone();
     libraries.push("m".into());
     if target.is_windows() && output != Output::Object {
+        // A DLL is looked into, and what it has gets into no program.
+        let (dlls, others) = objects.into_iter().partition::<Vec<_>, _>(|p| is_dll(p));
+        objects = others;
+        for dll in dlls {
+            tools.places.push(dll.parent().unwrap_or(Path::new("")).into());
+            libraries.extend(dll.file_stem().map(|n| n.to_string_lossy().into_owned()));
+        }
         use opoka_link::windows::{self, Kind};
         if output == Output::Archive {
             return windows::archive(&tools, &objects, out);

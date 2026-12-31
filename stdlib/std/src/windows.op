@@ -185,6 +185,10 @@ extern "c" {
         count: u32,
         flags: u32,
     ) effects [io] -> i32;
+    @link_name("LoadLibraryW")
+    fn load_library_w(name: Ptr[u16]) effects [io] -> usize;
+    @link_name("GetProcAddress")
+    fn get_proc_address(library: usize, name: Ptr[u8]) effects [io] -> Ptr[Void];
     /// `main` of the program, as C has it.
     fn main(count: Int, words: Ptr[Ptr[u8]]) effects [alloc, block, io, trap] -> Int;
 }
@@ -471,8 +475,60 @@ fn set_error(error: Int) effects [] -> Int {
     return -1;
 }
 
+/// What a program without a console has written to standard error: the end of it, which is what a trap says.
+static var REPORT: [u8; 1024] = [0; 1024];
+
+static var REPORTED: usize = 0;
+
+fn keep_report(from: Ptr[u8], count: usize) effects [] {
+    unsafe("the caller has so many bytes, and only a program that ends reads what is written here") {
+        for i in 0..count {
+            // The end says why the program has ended, so the older half makes room. There is always a 0 behind the text.
+            if REPORTED >= 1023 {
+                let start: PtrMut[u8] = PtrMut.from(&mut REPORT).cast[u8]();
+                start.copy_from(start.add(512).as_ptr(), 512);
+                start.add(512).write_bytes(0, 512);
+                REPORTED = 511;
+            }
+            *(REPORT.span_mut().get_mut(REPORTED) orelse return) = from.add(i).read();
+            REPORTED = REPORTED.wrapping_add(1);
+        }
+    }
+}
+
+/// Shows what is wrong in a box, if nobody has seen it on a console. The DLL with the boxes is only loaded here.
+fn show_report() effects [alloc, io] {
+    unsafe("the text ends with 0, and the function has these parameters") {
+        if REPORTED == 0 {
+            return;
+        }
+        let library: usize = load_library_w(Wide.new(c"user32.dll".ptr(), "").ptr());
+        let found: Ptr[Void] = get_proc_address(library, c"MessageBoxW".ptr());
+        if library == 0 or found.is_null() {
+            return;
+        }
+        let show: extern "c" fn(usize, Ptr[u16], Ptr[u16], u32) effects [io] -> Int = Found2(
+            place: found,
+        ).function;
+        let _ = show(
+            0,
+            Wide.new(PtrMut.from(&mut REPORT).cast[u8]().as_ptr(), "").ptr(),
+            Wide.new(c"The program has ended".ptr(), "").ptr(),
+            0x10,
+        );
+    }
+}
+
+/// The address of a function, and the function.
+@layout(c)
+union Found2 {
+    place: Ptr[Void],
+    function: extern "c" fn(usize, Ptr[u16], Ptr[u16], u32) effects [io] -> Int,
+}
+
 @export("abort")
-extern "c" fn abort() effects [io] -> never {
+extern "c" fn abort() effects [alloc, io] -> never {
+    show_report();
     unsafe("this ends the program") {
         // As a shell on Linux shows it.
         exit_process(134);
@@ -616,8 +672,11 @@ extern "c" fn write(fd: Int, from: Ptr[u8], count: usize) effects [io] -> isize 
             }
             return isize.truncate(part);
         }
-        // A program with windows has no output, and what it writes is lost.
+        // A program with windows has no output. What it says before it ends is shown in a box.
         if to == 0 or to == NOTHING {
+            if fd == 2 {
+                keep_report(from, count);
+            }
             return isize.truncate(count);
         }
         if write_file(to, from, u32.saturate(count), PtrMut.from(&mut done), Ptr.null()) == 0 {

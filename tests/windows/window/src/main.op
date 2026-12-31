@@ -1,0 +1,94 @@
+//! A program with a window that uses each part of `page` once and closes itself.
+
+use page.Program;
+use page.input;
+use page.picture;
+use page.picture.Blend;
+use page.picture.Kind;
+use page.picture.Mesh;
+use page.picture.Shader;
+use page.picture.Target;
+use page.picture.Texture;
+use page.sound.Sound;
+use page.sound.Voice;
+
+const CORNER: static Span[
+    u8,
+] = b"layout(location = 0) in vec2 corner; layout(location = 1) in vec4 place; uniform mat4 turn; uniform vec4 spots[2]; out vec2 at; void main() { at = corner; gl_Position = turn * vec4(corner * place.zw + place.xy + spots[1].xy, 0.0, 1.0); }";
+
+const POINT: static Span[
+    u8,
+] = b"in vec2 at; uniform sampler2D image; uniform float way; out vec4 point; void main() { point = texture(image, at) + way; }";
+
+struct Show {
+    shader: Shader,
+    mesh: Mesh,
+    image: Texture,
+    glow: Target,
+    voice: Voice,
+    pictures: u32,
+}
+
+impl Program for Show {
+    fn frame(&mut self, seconds: f64) effects [alloc, io, trap] {
+        self.pictures += 1;
+        self.glow.begin();
+        picture.clear(0.0, 0.0, 0.0, 1.0);
+        picture.SCREEN.begin();
+        picture.rules(true, Blend.mix, true);
+        picture.clear(0.1, 0.2, 0.3, 1.0);
+        self.shader.set("way", [0.5_f32].span());
+        self.shader.set("turn", [0.0_f32; 16].span());
+        self.shader.set("spots", [0.0_f32; 8].span());
+        self.shader.set_texture("image", 1, self.image);
+        self.mesh.fill_copies([0.0_f32, 0.0, 0.5, 0.5].span());
+        self.mesh.draw_copies(self.shader, 0, 3, 1);
+        if self.pictures == 1 {
+            let (width, height): (u32, u32) = page.size();
+            page.log(
+                f"a picture of {width > 300 and height > 200}, {seconds <= 0.1}, a window {page.HAS_WINDOW}",
+            );
+            page.log(f"typed {input.typed().len()}, down {input.is_down(input.Key.space)}");
+        }
+        if self.pictures == 5 {
+            self.voice.stop(0.1);
+            page.log(f"{page.time() > 0.0 and page.time() < 60.0} closing");
+            page.close();
+        }
+    }
+}
+
+@export("start")
+extern "c" fn start() effects [alloc, io, trap] {
+    // The name leads to no other place, and the second text replaces the first one.
+    let first: bool = page.save("../a place", "a longer text".as_bytes());
+    let second: bool = page.save("../a place", "żaba".as_bytes());
+    let kept: Vec[u8] = page.load("../a place") orelse Vec.new();
+    page.log(
+        f"{first} {second} {String.from_utf8(kept) orelse String.new()} {page.load("another").is_none()}",
+    );
+    let mesh: Mesh = Mesh.new("2", "4");
+    mesh.fill([-1.0_f32, -1.0, 1.0, -1.0, 0.0, 1.0].span());
+    let image: Texture = Texture.new(3, 1, Kind.grey, true, true);
+    image.paint(0, 0, 3, 1, [0_u8, 100, 200].span());
+    let light: Texture = Texture.new(64, 64, Kind.light, true, false);
+    let tone: Sound = Sound.new([0.0_f32, 0.1, 0.0, -0.1].span(), 2, 44100);
+    let voice: Voice = tone.play(0.5, 0.0, 1.0, true);
+    voice.set(0.1, 1.0, 2.0, 0.1);
+    page.run(
+        Box.new(
+            Show(
+                shader: Shader.new(CORNER, POINT),
+                mesh: mesh,
+                image: image,
+                glow: Target.new(light, true),
+                voice: voice,
+                pictures: 0,
+            ),
+        ),
+    );
+}
+
+fn main() effects [alloc, block, io, trap] {
+    page_windows.run("żaba {1}");
+}

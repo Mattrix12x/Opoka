@@ -1,0 +1,661 @@
+//! The other side of the package `page` for programs with a window of their own on Windows: what `web/host.js` does in a
+//! browser. A program calls `run` in its `main`, and has the exported functions that `page` tells about.
+
+use core.c.Int;
+use core.c.Void;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.time.Duration;
+use page_windows.base.give_up;
+use page_windows.base.set_size;
+use page_windows.base.size;
+use page_windows.base.wide;
+use page_windows.keys;
+use page_windows.picture;
+use page_windows.sound;
+use std.env;
+use std.fs;
+use std.io;
+use std.process;
+use std.random;
+use std.thread;
+use std.time.Instant;
+
+extern "c" {
+    @link_name("GetModuleHandleW")
+    fn get_module_handle_w(name: Ptr[u16]) effects [io] -> usize;
+    @link_name("RegisterClassExW")
+    fn register_class_ex_w(class: Ptr[Class]) effects [io] -> u16;
+    @link_name("CreateWindowExW")
+    fn create_window_ex_w(
+        more: u32,
+        class: Ptr[u16],
+        title: Ptr[u16],
+        style: u32,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        parent: usize,
+        menu: usize,
+        program: usize,
+        data: Ptr[Void],
+    ) effects [io] -> usize;
+    @link_name("DefWindowProcW")
+    fn def_window_proc_w(window: usize, message: u32, a: usize, b: isize) effects [io] -> isize;
+    @link_name("PeekMessageW")
+    fn peek_message_w(
+        message: PtrMut[Message],
+        window: usize,
+        first: u32,
+        last: u32,
+        remove: u32,
+    ) effects [io] -> Int;
+    @link_name("TranslateMessage")
+    fn translate_message(message: Ptr[Message]) effects [io] -> Int;
+    @link_name("DispatchMessageW")
+    fn dispatch_message_w(message: Ptr[Message]) effects [io] -> isize;
+    @link_name("ShowWindow")
+    fn show_window(window: usize, how: Int) effects [io] -> Int;
+    @link_name("GetClientRect")
+    fn get_client_rect(window: usize, to: PtrMut[Rect]) effects [io] -> Int;
+    @link_name("GetWindowRect")
+    fn get_window_rect(window: usize, to: PtrMut[Rect]) effects [io] -> Int;
+    @link_name("AdjustWindowRectEx")
+    fn adjust_window_rect_ex(
+        rect: PtrMut[Rect],
+        style: u32,
+        menu: Int,
+        more: u32,
+    ) effects [io] -> Int;
+    @link_name("ClientToScreen")
+    fn client_to_screen(window: usize, point: PtrMut[Point]) effects [io] -> Int;
+    @link_name("LoadCursorW")
+    fn load_cursor_w(program: usize, name: usize) effects [io] -> usize;
+    @link_name("SetCursor")
+    fn set_cursor(cursor: usize) effects [io] -> usize;
+    @link_name("ClipCursor")
+    fn clip_cursor(rect: Ptr[Rect]) effects [io] -> Int;
+    @link_name("SetCapture")
+    fn set_capture(window: usize) effects [io] -> usize;
+    @link_name("ReleaseCapture")
+    fn release_capture() effects [io] -> Int;
+    @link_name("SetProcessDpiAwarenessContext")
+    fn set_process_dpi_awareness_context(how: isize) effects [io] -> Int;
+    @link_name("RegisterRawInputDevices")
+    fn register_raw_input_devices(devices: Ptr[Device], count: u32, size: u32) effects [io] -> Int;
+    @link_name("GetRawInputData")
+    fn get_raw_input_data(
+        input: isize,
+        what: u32,
+        to: PtrMut[RawMouse],
+        size: PtrMut[u32],
+        head: u32,
+    ) effects [io] -> u32;
+    @link_name("GetSystemMetrics")
+    fn get_system_metrics(what: Int) effects [io] -> Int;
+    @link_name("SetWindowLongPtrW")
+    fn set_window_long_ptr_w(window: usize, what: Int, value: isize) effects [io] -> isize;
+    @link_name("SetWindowPos")
+    fn set_window_pos(
+        window: usize,
+        after: usize,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        how: u32,
+    ) effects [io] -> Int;
+    @link_name("MonitorFromWindow")
+    fn monitor_from_window(window: usize, how: u32) effects [io] -> usize;
+    @link_name("GetMonitorInfoW")
+    fn get_monitor_info_w(monitor: usize, to: PtrMut[Monitor]) effects [io] -> Int;
+    @link_name("GetDC")
+    fn get_dc(window: usize) effects [io] -> usize;
+    // What the program has for a page.
+    fn start() effects [alloc, io, trap];
+    fn frame(seconds: f64) effects [alloc, io, trap];
+    fn page_event(kind: u32, number: u32, x: f64, y: f64) effects [];
+    fn page_done() effects [];
+}
+
+@derive(Copy, Clone)
+@layout(c)
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+@derive(Copy, Clone)
+@layout(c)
+struct Rect {
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int,
+}
+
+@derive(Copy, Clone)
+@layout(c)
+struct Message {
+    window: usize,
+    message: u32,
+    a: usize,
+    b: isize,
+    time: u32,
+    point: Point,
+}
+
+type Handler = extern "c" fn(usize, u32, usize, isize) effects [io] -> isize;
+
+@layout(c)
+struct Class {
+    size: u32,
+    style: u32,
+    handler: Handler,
+    more: [Int; 2],
+    program: usize,
+    icon: usize,
+    cursor: usize,
+    back: usize,
+    menu: Ptr[u16],
+    name: Ptr[u16],
+    small_icon: usize,
+}
+
+/// A device that sends what it does without what Windows makes of it.
+@layout(c)
+struct Device {
+    page: u16,
+    usage: u16,
+    flags: u32,
+    window: usize,
+}
+
+/// `RAWINPUT` for a mouse.
+@derive(Copy, Clone)
+@layout(c)
+struct RawMouse {
+    kind: u32,
+    size: u32,
+    device: usize,
+    a: usize,
+    flags: u16,
+    buttons: [u16; 3],
+    raw_buttons: u32,
+    x: Int,
+    y: Int,
+    more: u32,
+}
+
+@derive(Copy, Clone)
+@layout(c)
+struct Monitor {
+    size: u32,
+    whole: Rect,
+    work: Rect,
+    flags: u32,
+}
+
+/// A window with a title and all buttons, and one without anything.
+const FRAMED: u32 = 0x10cf_0000;
+
+const PLAIN: u32 = 0x9000_0000;
+
+// Windows calls the handler of a window while other functions of this module run, so what both use are single numbers.
+static var WINDOW: usize = 0;
+
+static var IS_CLOSED: bool = false;
+
+static var IS_ACTIVE: bool = true;
+
+/// The program wants the mouse, and it has it.
+static var IS_WANTED: bool = false;
+
+static var IS_CAPTURED: bool = false;
+
+/// The place of the window before it became as large as the screen.
+static var BEFORE: Option[Rect] = Option.none;
+
+static var STARTED: Option[Instant] = Option.none;
+
+/// The first half of a character that UTF-16 writes as two.
+static var HALF: u32 = 0;
+
+/// Shows the program in a window until somebody closes it.
+pub fn run(title: str) effects [alloc, block, io, trap] {
+    unsafe("every struct has the form that Windows wants, and is there while it is used") {
+        // Points are points, however large the user wants letters to be.
+        let _ = set_process_dpi_awareness_context(-4);
+        let program: usize = get_module_handle_w(Ptr.null());
+        let name: Vec[u16] = wide("opoka");
+        let class: Class = Class(
+            size: 80,
+            style: 0x23,
+            handler: handle,
+            more: [0, 0],
+            program: program,
+            icon: 0,
+            cursor: load_cursor_w(0, 32512),
+            back: 0,
+            menu: Ptr.null(),
+            name: name.span().ptr(),
+            small_icon: 0,
+        );
+        let _ = register_class_ex_w(Ptr.from(&class));
+        // Three quarters of the screen, in the middle.
+        let (screen, tall): (Int, Int) = (
+            get_system_metrics(0).max(640),
+            get_system_metrics(1).max(480),
+        );
+        var rect: Rect = Rect(
+            left: 0,
+            top: 0,
+            right: (screen * 3 / 4).min(tall * 4 / 3),
+            bottom: 0,
+        );
+        rect.bottom = rect.right * 9 / 16;
+        let _ = adjust_window_rect_ex(PtrMut.from(&mut rect), FRAMED, 0, 0);
+        let (width, height): (Int, Int) = (rect.right - rect.left, rect.bottom - rect.top);
+        WINDOW = create_window_ex_w(
+            0,
+            name.span().ptr(),
+            wide(title).span().ptr(),
+            FRAMED,
+            (screen - width) / 2,
+            (tall - height) / 2,
+            width,
+            height,
+            0,
+            0,
+            program,
+            Ptr.null(),
+        );
+        if WINDOW == 0 {
+            give_up("Windows gives no window.");
+        }
+        let mouse: Device = Device(page: 1, usage: 2, flags: 0, window: WINDOW);
+        let _ = register_raw_input_devices(Ptr.from(&mouse), 1, 16);
+        picture.open(get_dc(WINDOW), program, name.span().ptr());
+        measure();
+        STARTED = Option.some(Instant.now());
+        start();
+        var before: Instant = Instant.now();
+        while not IS_CLOSED {
+            var message: Message = core.mem.zeroed[Message]();
+            while peek_message_w(PtrMut.from(&mut message), 0, 0, 0, 1) != 0 {
+                let _ = translate_message(Ptr.from(&message));
+                let _ = dispatch_message_w(Ptr.from(&message));
+            }
+            if IS_ACTIVE {
+                keys.look_at_gamepad();
+            }
+            let now: Instant = Instant.now();
+            let seconds: f64 = now.duration_since(before).as_secs_f64().min(0.1);
+            before = now;
+            frame(seconds);
+            page_done();
+            picture.show();
+            // Nobody sees it, so it does not have to be fast.
+            if size().0 <= 1 {
+                thread.sleep(Duration.from_millis(50));
+            }
+        }
+        let _ = show_window(WINDOW, 0);
+    }
+    process.exit(0);
+}
+
+/// Finds out how large the picture is.
+fn measure() effects [io] {
+    unsafe("Windows writes one struct") {
+        var rect: Rect = Rect(left: 0, top: 0, right: 0, bottom: 0);
+        let _ = get_client_rect(WINDOW, PtrMut.from(&mut rect));
+        set_size(u32.saturate(rect.right), u32.saturate(rect.bottom));
+    }
+}
+
+/// Makes the window as large as the screen, and small again.
+fn turn_full() effects [io] {
+    unsafe("Windows writes structs of the size that they have") {
+        match BEFORE.take() {
+            Option.some(r) => {
+                let _ = set_window_long_ptr_w(WINDOW, -16, isize.truncate(FRAMED));
+                let _ = set_window_pos(
+                    WINDOW,
+                    0,
+                    r.left,
+                    r.top,
+                    r.right.wrapping_sub(r.left),
+                    r.bottom.wrapping_sub(r.top),
+                    0x64,
+                );
+            }
+            Option.none => {
+                var rect: Rect = Rect(left: 0, top: 0, right: 0, bottom: 0);
+                let _ = get_window_rect(WINDOW, PtrMut.from(&mut rect));
+                BEFORE = Option.some(rect);
+                var monitor: Monitor = core.mem.zeroed[Monitor]();
+                monitor.size = 40;
+                let _ = get_monitor_info_w(
+                    monitor_from_window(WINDOW, 2),
+                    PtrMut.from(&mut monitor),
+                );
+                let all: Rect = monitor.whole;
+                let _ = set_window_long_ptr_w(WINDOW, -16, isize.truncate(PLAIN));
+                let _ = set_window_pos(
+                    WINDOW,
+                    0,
+                    all.left,
+                    all.top,
+                    all.right.wrapping_sub(all.left),
+                    all.bottom.wrapping_sub(all.top),
+                    0x64,
+                );
+            }
+        }
+    }
+}
+
+/// Takes the mouse, or gives it back.
+fn hold_mouse(on: bool) effects [io] {
+    unsafe("Windows reads one struct") {
+        IS_CAPTURED = on;
+        if on {
+            var rect: Rect = Rect(left: 0, top: 0, right: 0, bottom: 0);
+            let _ = get_client_rect(WINDOW, PtrMut.from(&mut rect));
+            var corner: Point = Point(x: 0, y: 0);
+            let _ = client_to_screen(WINDOW, PtrMut.from(&mut corner));
+            rect.left = rect.left.wrapping_add(corner.x);
+            rect.right = rect.right.wrapping_add(corner.x);
+            rect.top = rect.top.wrapping_add(corner.y);
+            rect.bottom = rect.bottom.wrapping_add(corner.y);
+            let _ = clip_cursor(Ptr.from(&rect));
+            let _ = set_cursor(0);
+        } else {
+            let _ = clip_cursor(Ptr.null());
+        }
+    }
+}
+
+/// The two halves of a number, which are places with a sign.
+fn halves(b: isize) effects [] -> (f64, f64) {
+    return (f64.from(i16.truncate(b)), f64.from(i16.truncate(b.wrapping_shr(16))));
+}
+
+fn button(number: u32, on: bool) effects [io] {
+    unsafe("this only says what has happened") {
+        page_event(0, number, on ? 1.0 : 0.0, 0.0);
+        if on {
+            let _ = set_capture(WINDOW);
+            if IS_WANTED and not IS_CAPTURED {
+                hold_mouse(true);
+            }
+        } else {
+            let _ = release_capture();
+        }
+    }
+}
+
+/// Windows tells here what has happened to the window.
+extern "c" fn handle(window: usize, message: u32, a: usize, b: isize) effects [io] -> isize {
+    unsafe("it runs on the thread of the program, and what it changes are single numbers") {
+        match message {
+            // It is closed.
+            0x10 => {
+                IS_CLOSED = true;
+                return 0;
+            }
+            // It has another size.
+            0x05 => {
+                set_size(u32.from(u16.truncate(b)), u32.from(u16.truncate(b.wrapping_shr(16))));
+                return 0;
+            }
+            // Another window gets the keys, or this one.
+            0x08 => {
+                IS_ACTIVE = false;
+                keys.let_go();
+                hold_mouse(false);
+                return 0;
+            }
+            0x07 => {
+                IS_ACTIVE = true;
+                return 0;
+            }
+            // Nothing has to be painted: each picture is new.
+            0x14 => {
+                return 1;
+            }
+            // The shape of the arrow inside of the window.
+            0x20 => {
+                if IS_CAPTURED and u16.truncate(b) == 1 {
+                    let _ = set_cursor(0);
+                    return 1;
+                }
+            }
+            // Keys, also together with Alt.
+            0x100 | 0x101 | 0x104 | 0x105 => {
+                let on: bool = message == 0x100 or message == 0x104;
+                let code: u32 = u32.truncate(b.wrapping_shr(16)) & 0x1ff;
+                let again: bool = on and (b.wrapping_shr(30) & 1) == 1;
+                // F11, or Alt and Enter.
+                if on and not again and (a == 0x7a or (a == 0x0d and message == 0x104)) {
+                    turn_full();
+                    return 0;
+                }
+                if on and a == 0x1b and IS_CAPTURED {
+                    hold_mouse(false);
+                }
+                keys.press(code, on, again);
+                // Without this, Alt opens a menu that is not there. Alt and F4 closes the window.
+                if message >= 0x104 and a != 0x73 {
+                    return 0;
+                }
+            }
+            // A character, in UTF-16. Enter comes as `\r`.
+            0x102 => {
+                let c: u32 = u32.from(u16.truncate(a));
+                if c >= 0xd800 and c < 0xdc00 {
+                    HALF = c;
+                } else if c >= 0xdc00 and c < 0xe000 {
+                    page_event(
+                        5,
+                        HALF.wrapping_sub(0xd800).wrapping_shl(10).wrapping_add(
+                            c.wrapping_sub(0xdc00),
+                        ).wrapping_add(0x1_0000),
+                        0.0,
+                        0.0,
+                    );
+                } else if c == 13 {
+                    page_event(5, 10, 0.0, 0.0);
+                } else if c == 22 {
+                    keys.paste(window);
+                } else if (c >= 32 and c != 127) or c == 9 {
+                    page_event(5, c, 0.0, 0.0);
+                }
+                return 0;
+            }
+            0x200 => {
+                let (x, y): (f64, f64) = halves(b);
+                page_event(1, 0, x, y);
+                return 0;
+            }
+            0x201 | 0x202 => {
+                button(48, message == 0x201);
+                return 0;
+            }
+            0x207 | 0x208 => {
+                button(49, message == 0x207);
+                return 0;
+            }
+            0x204 | 0x205 => {
+                button(50, message == 0x204);
+                return 0;
+            }
+            // The wheel: 120 is one step, and up is more than 0.
+            0x20a => {
+                page_event(3, 0, -halves(isize.truncate(a)).1 / 120.0, 0.0);
+                return 0;
+            }
+            // How far the mouse has moved, whatever stops the arrow.
+            0xff => {
+                var raw: RawMouse = core.mem.zeroed[RawMouse]();
+                var size: u32 = 48;
+                if get_raw_input_data(
+                    b,
+                    0x1000_0003,
+                    PtrMut.from(&mut raw),
+                    PtrMut.from(&mut size),
+                    24,
+                ) != 0xffff_ffff and raw.kind == 0 and (raw.flags & 1) == 0 and IS_ACTIVE {
+                    page_event(2, 0, f64.from(raw.x), f64.from(raw.y));
+                }
+            }
+            _ => {
+            }
+        }
+        return def_window_proc_w(window, message, a, b);
+    }
+}
+
+// ---- what `page` asks for ----
+unsafe fn text(at: Ptr[u8], count: usize) effects [alloc, trap] -> String
+    safety "so many bytes can be read there"
+{
+    unsafe("the caller promises it") {
+        return String.from_utf8_lossy(Span[u8].from_raw(at, count));
+    }
+}
+
+@export("page_log")
+extern "c" fn log(at: Ptr[u8], count: usize) effects [alloc, io, trap] {
+    unsafe("the package gives a text") {
+        io.eprintln(f"{text(at, count)}");
+    }
+}
+
+@export("page_width")
+extern "c" fn width() effects [] -> u32 {
+    return size().0;
+}
+
+@export("page_height")
+extern "c" fn height() effects [] -> u32 {
+    return size().1;
+}
+
+@export("page_time")
+extern "c" fn time() effects [io] -> f64 {
+    unsafe("one thread uses it") {
+        let from: Instant = STARTED orelse return 0.0;
+        return Instant.now().duration_since(from).as_secs_f64();
+    }
+}
+
+@export("page_seed")
+extern "c" fn seed() effects [io, trap] -> u64 {
+    var bytes: [u8; 8] = [0; 8];
+    random.fill(bytes.span_mut());
+    return u64.from_le_bytes(bytes);
+}
+
+@export("page_capture")
+extern "c" fn capture(on: u32) effects [io] {
+    unsafe("one thread uses it") {
+        IS_WANTED = on != 0;
+        if not IS_WANTED and IS_CAPTURED {
+            hold_mouse(false);
+        }
+    }
+}
+
+@export("page_full")
+extern "c" fn fill(on: u32) effects [io] {
+    unsafe("one thread uses it") {
+        if (on != 0) != BEFORE.is_some() {
+            turn_full();
+        }
+    }
+}
+
+@export("page_close")
+extern "c" fn close() effects [] {
+    unsafe("one thread uses it") {
+        IS_CLOSED = true;
+    }
+}
+
+/// The file for a name: in the directory for the data of programs, in one of this program. Whatever is no letter or digit of ASCII is
+/// written as a number, so a name never leads out of there.
+fn place_of(name: str) effects [alloc, io, trap] -> Option[String] {
+    let base: String = env.var("APPDATA") orelse return Option.none;
+    let own: String = env.args().first().map(fn (a: &String) -> String {
+        let file: str = a.split(fn (c: char) -> bool {
+            return c == '\\' or c == '/';
+        }).last() orelse "";
+        return String.from(file.strip_suffix(".exe") orelse file);
+    }) orelse return Option.none;
+    var plain: String = String.new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() {
+            plain.push(char.from(b));
+        } else {
+            plain.write(f"_{b:02x}");
+        }
+    }
+    return Option.some(String.format(f"{base}/{own}/{plain}"));
+}
+
+@export("page_save")
+extern "c" fn save(
+    name: Ptr[u8],
+    name_size: usize,
+    at: Ptr[u8],
+    count: usize,
+) effects [alloc, io, trap] -> u32 {
+    unsafe("the package gives a name and bytes") {
+        let path: String = place_of(text(name, name_size).as_str()) orelse return 0;
+        let (directory, _): (str, str) = path.rsplit_once('/') orelse return 0;
+        fs.create_dir_all(directory) catch _ {
+            return 0;
+        };
+        // What was there stays until the new one is complete.
+        let next: String = String.format(f"{path}.new");
+        fs.write(next.as_str(), Span[u8].from_raw(at, count)) catch _ {
+            return 0;
+        };
+        fs.rename(next.as_str(), path.as_str()) catch _ {
+            return 0;
+        };
+        return 1;
+    }
+}
+
+fn kept(name: str) effects [alloc, io, trap] -> Option[Vec[u8]] {
+    let path: String = place_of(name) orelse return Option.none;
+    let bytes: Vec[u8] = fs.read(path.as_str()) catch _ {
+        return Option.none;
+    };
+    return Option.some(bytes);
+}
+
+@export("page_saved")
+extern "c" fn saved(name: Ptr[u8], name_size: usize) effects [alloc, io, trap] -> i64 {
+    unsafe("the package gives a name") {
+        let bytes: Vec[u8] = kept(text(name, name_size).as_str()) orelse return -1;
+        return i64.saturate(bytes.len());
+    }
+}
+
+@export("page_load")
+extern "c" fn load(
+    name: Ptr[u8],
+    name_size: usize,
+    to: PtrMut[u8],
+    count: usize,
+) effects [alloc, io, trap] {
+    unsafe("the package gives a name, and room for so many bytes") {
+        let bytes: Vec[u8] = kept(text(name, name_size).as_str()) orelse return;
+        to.copy_from(bytes.span().ptr(), count.min(bytes.len()));
+    }
+}

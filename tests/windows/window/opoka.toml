@@ -1,0 +1,10 @@
+[package]
+name = "window"
+version = "0.1.0"
+language = "0.1"
+kind = "executable"
+unsafe = false
+
+[dependencies]
+page = { path = "../../../web/page" }
+page_windows = { path = "../../../web/page_windows" }

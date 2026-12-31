@@ -319,4 +319,4 @@ ABI says there, and so does GCC.
 - On x86-64, a value that is aligned to more than 16 bytes cannot be a parameter. A pointer to it can.
 - `longjmp`, exceptions and panics must not pass through functions of Opoka (FFI-8).
 - Vectors of processors (`__m128`) have no type yet.
-- Machine code for Windows and macOS does not exist yet, and so nothing here was tried there.
+- Machine code for macOS does not exist yet, and so nothing here was tried there. On Windows, values were compared with Clang's code only (`tests/ffi/values`).

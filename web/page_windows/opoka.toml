@@ -1,0 +1,10 @@
+[package]
+name = "page_windows"
+version = "0.1.0"
+language = "0.1"
+kind = "library"
+unsafe = true
+
+[build]
+link = ["user32", "gdi32", "opengl32", "winmm", "xinput1_4"]
+targets = ["x86_64-windows"]

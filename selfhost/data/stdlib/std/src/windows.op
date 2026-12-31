@@ -1,0 +1,1214 @@
+//! What `std.sys` asks of a system, for programs on Windows. There, the functions of Unix that it calls are here, under
+//! their names, on top of what every Windows has: `kernel32.dll` and few others. A program needs no C library then. The compiler
+//! adds only those that a program uses (TD-194).
+//!
+//! A file is the number of its handle, which has 32 bits and is a multiple of 4. So 0, 1 and 2 are free for the input and the
+//! two outputs.
+
+use core.c.Int;
+use core.c.Long;
+use core.c.Void;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use core.sync.Atomic;
+use core.sync.Ordering;
+
+extern "c" {
+    @link_name("GetProcessHeap")
+    fn get_process_heap() effects [] -> Ptr[Void];
+    @link_name("HeapAlloc")
+    fn heap_alloc(heap: Ptr[Void], flags: u32, size: usize) effects [alloc] -> PtrMut[u8];
+    @link_name("HeapReAlloc")
+    fn heap_re_alloc(
+        heap: Ptr[Void],
+        flags: u32,
+        p: PtrMut[u8],
+        size: usize,
+    ) effects [alloc] -> PtrMut[u8];
+    @link_name("HeapFree")
+    fn heap_free(heap: Ptr[Void], flags: u32, p: PtrMut[u8]) effects [] -> Int;
+    @link_name("ExitProcess")
+    fn exit_process(status: u32) effects [io] -> never;
+    @link_name("GetLastError")
+    fn get_last_error() effects [] -> u32;
+    @link_name("GetStdHandle")
+    fn get_std_handle(which: u32) effects [] -> usize;
+    @link_name("CloseHandle")
+    fn close_handle(handle: usize) effects [] -> Int;
+    @link_name("ReadFile")
+    fn read_file(
+        handle: usize,
+        to: PtrMut[u8],
+        count: u32,
+        done: PtrMut[u32],
+        overlapped: Ptr[Void],
+    ) effects [io] -> Int;
+    @link_name("WriteFile")
+    fn write_file(
+        handle: usize,
+        from: Ptr[u8],
+        count: u32,
+        done: PtrMut[u32],
+        overlapped: Ptr[Void],
+    ) effects [io] -> Int;
+    @link_name("GetConsoleMode")
+    fn get_console_mode(handle: usize, mode: PtrMut[u32]) effects [io] -> Int;
+    @link_name("WriteConsoleW")
+    fn write_console_w(
+        handle: usize,
+        from: Ptr[u16],
+        count: u32,
+        done: PtrMut[u32],
+        unused: Ptr[Void],
+    ) effects [io] -> Int;
+    @link_name("CreateFileW")
+    fn create_file_w(
+        path: Ptr[u16],
+        access: u32,
+        share: u32,
+        security: Ptr[Void],
+        how: u32,
+        flags: u32,
+        like: usize,
+    ) effects [io] -> usize;
+    @link_name("SetFilePointerEx")
+    fn set_file_pointer_ex(
+        handle: usize,
+        offset: i64,
+        now: PtrMut[i64],
+        from: u32,
+    ) effects [io] -> Int;
+    @link_name("GetFileInformationByHandle")
+    fn get_file_information_by_handle(handle: usize, facts: PtrMut[FileFacts]) effects [io] -> Int;
+    @link_name("GetFileAttributesW")
+    fn get_file_attributes_w(path: Ptr[u16]) effects [io] -> u32;
+    @link_name("DeleteFileW")
+    fn delete_file_w(path: Ptr[u16]) effects [io] -> Int;
+    @link_name("RemoveDirectoryW")
+    fn remove_directory_w(path: Ptr[u16]) effects [io] -> Int;
+    @link_name("CreateDirectoryW")
+    fn create_directory_w(path: Ptr[u16], security: Ptr[Void]) effects [io] -> Int;
+    @link_name("MoveFileExW")
+    fn move_file_ex_w(from: Ptr[u16], to: Ptr[u16], flags: u32) effects [io] -> Int;
+    @link_name("FindFirstFileW")
+    fn find_first_file_w(path: Ptr[u16], found: PtrMut[Found]) effects [io] -> usize;
+    @link_name("FindNextFileW")
+    fn find_next_file_w(search: usize, found: PtrMut[Found]) effects [io] -> Int;
+    @link_name("FindClose")
+    fn find_close(search: usize) effects [] -> Int;
+    @link_name("GetEnvironmentVariableW")
+    fn get_environment_variable_w(name: Ptr[u16], to: PtrMut[u16], count: u32) effects [io] -> u32;
+    @link_name("GetCurrentDirectoryW")
+    fn get_current_directory_w(count: u32, to: PtrMut[u16]) effects [io] -> u32;
+    @link_name("GetCommandLineW")
+    fn get_command_line_w() effects [io] -> Ptr[u16];
+    @link_name("MultiByteToWideChar")
+    fn multi_byte_to_wide_char(
+        page: u32,
+        flags: u32,
+        from: Ptr[u8],
+        size: i32,
+        to: PtrMut[u16],
+        count: i32,
+    ) effects [] -> i32;
+    @link_name("WideCharToMultiByte")
+    fn wide_char_to_multi_byte(
+        page: u32,
+        flags: u32,
+        from: Ptr[u16],
+        count: i32,
+        to: PtrMut[u8],
+        size: i32,
+        other: Ptr[u8],
+        used: PtrMut[Int],
+    ) effects [] -> i32;
+    @link_name("CreateThread")
+    fn create_thread(
+        security: Ptr[Void],
+        stack: usize,
+        start: Ptr[Void],
+        data: PtrMut[Void],
+        flags: u32,
+        id: PtrMut[u32],
+    ) effects [alloc] -> usize;
+    @link_name("SwitchToThread")
+    fn switch_to_thread() effects [block] -> Int;
+    @link_name("TlsAlloc")
+    fn tls_alloc() effects [] -> u32;
+    @link_name("TlsGetValue")
+    fn tls_get_value(index: u32) effects [] -> PtrMut[Note];
+    @link_name("TlsSetValue")
+    fn tls_set_value(index: u32, value: PtrMut[Note]) effects [] -> Int;
+    @link_name("GetSystemInfo")
+    fn get_system_info(facts: PtrMut[SystemFacts]) effects [io];
+    @link_name("QueryPerformanceCounter")
+    fn query_performance_counter(ticks: PtrMut[i64]) effects [io] -> Int;
+    @link_name("QueryPerformanceFrequency")
+    fn query_performance_frequency(ticks: PtrMut[i64]) effects [io] -> Int;
+    @link_name("GetSystemTimePreciseAsFileTime")
+    fn get_system_time_precise_as_file_time(time: PtrMut[[u32; 2]]) effects [io];
+    @link_name("CreateWaitableTimerExW")
+    fn create_waitable_timer_ex_w(
+        security: Ptr[Void],
+        name: Ptr[u16],
+        flags: u32,
+        access: u32,
+    ) effects [io] -> usize;
+    @link_name("SetWaitableTimer")
+    fn set_waitable_timer(
+        timer: usize,
+        due: Ptr[i64],
+        period: i32,
+        routine: Ptr[Void],
+        data: Ptr[Void],
+        resume: Int,
+    ) effects [io] -> Int;
+    @link_name("WaitForSingleObject")
+    fn wait_for_single_object(handle: usize, time: u32) effects [block] -> u32;
+    @link_name("Sleep")
+    fn sleep(time: u32) effects [block];
+    @link_name("WaitOnAddress")
+    fn wait_on_address(
+        place: Ptr[u32],
+        value: Ptr[u32],
+        size: usize,
+        time: u32,
+    ) effects [block] -> Int;
+    @link_name("WakeByAddressSingle")
+    fn wake_by_address_single(place: Ptr[u32]) effects [];
+    @link_name("WakeByAddressAll")
+    fn wake_by_address_all(place: Ptr[u32]) effects [];
+    @link_name("BCryptGenRandom")
+    fn bcrypt_gen_random(
+        algorithm: Ptr[Void],
+        to: PtrMut[u8],
+        count: u32,
+        flags: u32,
+    ) effects [io] -> i32;
+    @link_name("LoadLibraryW")
+    fn load_library_w(name: Ptr[u16]) effects [io] -> usize;
+    @link_name("GetProcAddress")
+    fn get_proc_address(library: usize, name: Ptr[u8]) effects [io] -> Ptr[Void];
+    /// `main` of the program, as C has it.
+    fn main(count: Int, words: Ptr[Ptr[u8]]) effects [alloc, block, io, trap] -> Int;
+}
+
+/// `BY_HANDLE_FILE_INFORMATION`. A time has its low half first.
+@derive(Copy, Clone)
+@layout(c)
+struct FileFacts {
+    attributes: u32,
+    made_at: [u32; 2],
+    read_at: [u32; 2],
+    written_at: [u32; 2],
+    volume: u32,
+    size_high: u32,
+    size_low: u32,
+    links: u32,
+    index: [u32; 2],
+}
+
+/// `WIN32_FIND_DATAW`.
+@derive(Copy, Clone)
+@layout(c)
+struct Found {
+    attributes: u32,
+    times: [u32; 6],
+    size: [u32; 2],
+    unused: [u32; 2],
+    name: [u16; 260],
+    short: [u16; 14],
+}
+
+/// `SYSTEM_INFO`.
+@derive(Copy, Clone)
+@layout(c)
+struct SystemFacts {
+    machine: u32,
+    page: u32,
+    lowest: usize,
+    highest: usize,
+    active: usize,
+    processors: u32,
+    kind: u32,
+    granularity: u32,
+    level: u32,
+}
+
+/// The same as in `std.sys`.
+@derive(Copy, Clone)
+@layout(c)
+struct Statx {
+    before: [u32; 7],
+    mode: u16,
+    unused: u16,
+    node: u64,
+    size: u64,
+    blocks: [u64; 2],
+    read_at: [u64; 2],
+    made_at: [u64; 2],
+    status_at: [u64; 2],
+    seconds: i64,
+    nanos: u32,
+    rest: [u32; 33],
+}
+
+@derive(Copy, Clone)
+@layout(c)
+struct Timespec {
+    seconds: i64,
+    nanos: i64,
+}
+
+const NOTHING: usize = usize.MAX;
+
+const UTF_8: u32 = 65001;
+
+const FOR_EVER: u32 = 0xffff_ffff;
+
+/// 100 nanoseconds, in which Windows counts, from the beginning of 1601 to that of 1970.
+const BEFORE_1970: i64 = 116_444_736_000_000_000;
+
+/// The compiler's code refers to it if a program has floats. Nothing reads it.
+@export("_fltused")
+static FLOATS: Int = 0x9875;
+
+/// Touches each page of a large frame in its order: Windows makes the stack longer when the page behind its end is touched.
+/// The size is in `rax`, and every register stays as it is.
+@naked
+@export("__chkstk")
+extern "c" fn touch_stack() effects [] {
+    unsafe("it reads only the stack that the caller is about to use") {
+        asm(
+            "push rcx",
+            "push rax",
+            "cmp rax, 4096",
+            "lea rcx, [rsp + 24]",
+            "jb 2f",
+            "3: sub rcx, 4096",
+            "test qword ptr [rcx], rcx",
+            "sub rax, 4096",
+            "cmp rax, 4096",
+            "ja 3b",
+            "2: sub rcx, rax",
+            "test qword ptr [rcx], rcx",
+            "pop rax",
+            "pop rcx",
+            "ret",
+            options(noreturn, noio),
+        );
+    }
+}
+
+// ---- memory ----
+// Windows aligns blocks to 16 bytes. The 8 bytes before each one say where it began, so that `free` finds the start of one that
+// is aligned to more.
+const HEAD: usize = 16;
+
+unsafe fn keep(base: PtrMut[u8], at: usize) effects [] -> PtrMut[u8]
+    safety "`at` is at least 8 bytes behind `base`, in the same block, and a multiple of 8"
+{
+    unsafe("the caller promises it") {
+        let p: PtrMut[u8] = PtrMut[u8].from_address(at);
+        PtrMut[usize].from_address(at.wrapping_sub(8)).write(base.addr());
+        return p;
+    }
+}
+
+@export("malloc")
+extern "c" fn allocate(size: usize) effects [alloc] -> PtrMut[u8] {
+    return allocate_aligned(HEAD, size);
+}
+
+@export("aligned_alloc")
+extern "c" fn allocate_aligned(align: usize, size: usize) effects [alloc] -> PtrMut[u8] {
+    let whole: usize = size.wrapping_add(align).wrapping_add(HEAD);
+    if whole < size or align < HEAD {
+        return PtrMut.null();
+    }
+    unsafe("the block has room for the head and for bringing the rest to a multiple of `align`") {
+        let base: PtrMut[u8] = heap_alloc(
+            get_process_heap(),
+            0,
+            align == HEAD ? size.wrapping_add(HEAD) : whole,
+        );
+        if base.is_null() {
+            return base;
+        }
+        let mask: usize = align.wrapping_sub(1);
+        return keep(base, base.addr().wrapping_add(HEAD).wrapping_add(mask) & ~mask);
+    }
+}
+
+@export("realloc")
+extern "c" fn allocate_again(p: PtrMut[u8], size: usize) effects [alloc] -> PtrMut[u8] {
+    if p.is_null() {
+        return allocate(size);
+    }
+    unsafe("the block came from `malloc`, so its head is as long as that of the new one") {
+        let base: PtrMut[u8] = PtrMut[u8].from_address(
+            PtrMut[usize].from_address(p.addr().wrapping_sub(8)).read(),
+        );
+        let new: PtrMut[u8] = heap_re_alloc(get_process_heap(), 0, base, size.wrapping_add(HEAD));
+        return new.is_null() ? new : keep(new, new.addr().wrapping_add(HEAD));
+    }
+}
+
+@export("free")
+extern "c" fn give_back(p: PtrMut[u8]) effects [] {
+    if p.is_null() {
+        return;
+    }
+    unsafe("the block came from one of the functions above") {
+        let base: usize = PtrMut[usize].from_address(p.addr().wrapping_sub(8)).read();
+        let _ = heap_free(get_process_heap(), 0, PtrMut[u8].from_address(base));
+    }
+}
+
+// ---- errors ----
+/// What each thread has for itself.
+struct Note {
+    /// `errno`, with the numbers of Linux.
+    error: Int,
+    /// The last value of an environment variable.
+    value: PtrMut[u8],
+}
+
+/// The number of the place for notes, and 1. 0 says that there is none yet.
+static NOTES: Atomic[u32] = Atomic.new(0);
+
+/// For a thread that gets no memory.
+static var LAST: Note = Note(error: 0, value: PtrMut.null());
+
+fn note() effects [] -> PtrMut[Note] {
+    unsafe("each thread uses its own note, and only a thread without memory the common one") {
+        var index: u32 = NOTES.load(Ordering.acquire);
+        if index == 0 {
+            // The start of the program does this before there is another thread.
+            index = tls_alloc().wrapping_add(1);
+            NOTES.store(index, Ordering.release);
+        }
+        let known: PtrMut[Note] = tls_get_value(index.wrapping_sub(1));
+        if not known.is_null() {
+            return known;
+        }
+        let new: PtrMut[Note] = memory_for_note();
+        if new.is_null() {
+            return PtrMut.from(&mut LAST);
+        }
+        new.write(Note(error: 0, value: PtrMut.null()));
+        let _ = tls_set_value(index.wrapping_sub(1), new);
+        return new;
+    }
+}
+
+extern "c" {
+    /// The same function, for a place where memory is no effect: whoever asks for `errno` does not see it.
+    @link_name("HeapAlloc")
+    fn heap_alloc_for_note(heap: Ptr[Void], flags: u32, size: usize) effects [] -> PtrMut[Note];
+}
+
+fn memory_for_note() effects [] -> PtrMut[Note] {
+    unsafe("this asks for memory only") {
+        return heap_alloc_for_note(get_process_heap(), 0, 16);
+    }
+}
+
+@export("__errno_location")
+extern "c" fn error_place() effects [] -> Ptr[Int] {
+    unsafe("the note is there as long as the thread") {
+        return Ptr.from(&note().to_ref().error);
+    }
+}
+
+/// Keeps what the last call has said, as Linux says it, and gives -1.
+fn failed() effects [] -> Int {
+    unsafe("this only asks for a number") {
+        return failed_with(get_last_error());
+    }
+}
+
+fn failed_with(code: u32) effects [] -> Int {
+    let error: Int = match code {
+        2 | 3 | 15 | 53 | 67 | 123 | 161 | 206 => 2,
+        5 | 19 | 32 | 33 | 65 | 1314 => 13,
+        6 => 9,
+        8 | 14 => 12,
+        39 | 112 => 28,
+        80 | 183 => 17,
+        87 => 22,
+        109 | 232 | 233 => 32,
+        145 => 39,
+        267 => 20,
+        // Numbers of `errno` that this module gives itself, and what Linux has no number for.
+        _ => Int.truncate(code),
+    };
+    return set_error(error);
+}
+
+/// The same for a path that was not found. Windows does not say whether something in front of its last name is a file and no
+/// directory, so this looks.
+fn failed_at(path: &Wide) effects [io] -> Int {
+    unsafe("only characters of the text are read, up to its end, and what is written is put back") {
+        let code: u32 = get_last_error();
+        var p: PtrMut[u16] = path.at;
+        while code == 3 and p.read() != 0 {
+            let c: u16 = p.read();
+            if c == 0x2f or c == 0x5c {
+                p.write(0);
+                let there: u32 = get_file_attributes_w(path.ptr());
+                p.write(c);
+                if there != 0xffff_ffff and (there & DIRECTORY) == 0 {
+                    return set_error(20);
+                }
+            }
+            p = p.add(1);
+        }
+        return failed_with(code);
+    }
+}
+
+fn set_error(error: Int) effects [] -> Int {
+    unsafe("the note belongs to this thread") {
+        note().to_mut().error = error;
+    }
+    return -1;
+}
+
+/// What a program without a console has written to standard error: the end of it, which is what a trap says.
+static var REPORT: [u8; 1024] = [0; 1024];
+
+static var REPORTED: usize = 0;
+
+fn keep_report(from: Ptr[u8], count: usize) effects [] {
+    unsafe("the caller has so many bytes, and only a program that ends reads what is written here") {
+        for i in 0..count {
+            // The end says why the program has ended, so the older half makes room. There is always a 0 behind the text.
+            if REPORTED >= 1023 {
+                let start: PtrMut[u8] = PtrMut.from(&mut REPORT).cast[u8]();
+                start.copy_from(start.add(512).as_ptr(), 512);
+                start.add(512).write_bytes(0, 512);
+                REPORTED = 511;
+            }
+            *(REPORT.span_mut().get_mut(REPORTED) orelse return) = from.add(i).read();
+            REPORTED = REPORTED.wrapping_add(1);
+        }
+    }
+}
+
+/// Shows what is wrong in a box, if nobody has seen it on a console. The DLL with the boxes is only loaded here.
+fn show_report() effects [alloc, io] {
+    unsafe("the text ends with 0, and the function has these parameters") {
+        if REPORTED == 0 {
+            return;
+        }
+        let library: usize = load_library_w(Wide.new(c"user32.dll".ptr(), "").ptr());
+        let found: Ptr[Void] = get_proc_address(library, c"MessageBoxW".ptr());
+        if library == 0 or found.is_null() {
+            return;
+        }
+        let show: extern "c" fn(usize, Ptr[u16], Ptr[u16], u32) effects [io] -> Int = Found2(
+            place: found,
+        ).function;
+        let _ = show(
+            0,
+            Wide.new(PtrMut.from(&mut REPORT).cast[u8]().as_ptr(), "").ptr(),
+            Wide.new(c"The program has ended".ptr(), "").ptr(),
+            0x10,
+        );
+    }
+}
+
+/// The address of a function, and the function.
+@layout(c)
+union Found2 {
+    place: Ptr[Void],
+    function: extern "c" fn(usize, Ptr[u16], Ptr[u16], u32) effects [io] -> Int,
+}
+
+@export("abort")
+extern "c" fn abort() effects [alloc, io] -> never {
+    show_report();
+    unsafe("this ends the program") {
+        // As a shell on Linux shows it.
+        exit_process(134);
+    }
+}
+
+@export("exit")
+extern "c" fn exit(status: Int) effects [io] -> never {
+    unsafe("this ends the program") {
+        exit_process(u32.truncate(status));
+    }
+}
+
+// ---- texts ----
+/// A text in UTF-16, as Windows wants it, with a 0 at its end.
+struct Wide {
+    at: PtrMut[u16],
+}
+
+impl Wide {
+    /// `tail` is one more character, or 0.
+    unsafe fn new(text: Ptr[u8], tail: static str) effects [alloc] -> Wide
+        safety "`text` leads to bytes that end with 0"
+    {
+        unsafe("the caller promises that the text ends, and the memory has room for all of it") {
+            let count: i32 = multi_byte_to_wide_char(UTF_8, 0, text, -1, PtrMut.null(), 0);
+            let size: usize = usize.saturate(count).wrapping_add(tail.len()).wrapping_mul(2);
+            let at: PtrMut[u16] = allocate(size.wrapping_add(2)).cast[u16]();
+            if at.is_null() {
+                return Wide(at: at);
+            }
+            at.write(0);
+            let _ = multi_byte_to_wide_char(UTF_8, 0, text, -1, at, count);
+            if tail.len() > 0 {
+                var end: PtrMut[u16] = at.add(usize.saturate(count.wrapping_sub(1)));
+                for b in tail.as_bytes() {
+                    end.write(u16.from(*b));
+                    end = end.add(1);
+                }
+                end.write(0);
+            }
+            return Wide(at: at);
+        }
+    }
+
+    fn ptr(&self) effects [] -> Ptr[u16] {
+        return self.at.as_ptr();
+    }
+}
+
+impl Drop for Wide {
+    fn drop(&mut self) effects [] {
+        give_back(self.at.cast[u8]());
+    }
+}
+
+/// Writes a text with a 0 at its end as UTF-8, and says how many bytes that are, with the 0. 0 says that there is no room.
+unsafe fn narrow(text: Ptr[u16], to: PtrMut[u8], size: usize) effects [] -> usize
+    safety "`text` ends with 0, and `to` has room for `size` bytes"
+{
+    unsafe("the caller promises it") {
+        return usize.saturate(
+            wide_char_to_multi_byte(
+                UTF_8,
+                0,
+                text,
+                -1,
+                to,
+                i32.saturate(size),
+                Ptr.null(),
+                PtrMut.null(),
+            ),
+        );
+    }
+}
+
+// ---- files ----
+/// The handle of a file.
+fn handle(fd: Int) effects [] -> usize {
+    unsafe("this only asks for a number") {
+        return match fd {
+            0 => get_std_handle(0xffff_fff6),
+            1 => get_std_handle(0xffff_fff5),
+            2 => get_std_handle(0xffff_fff4),
+            _ => usize.from(u32.truncate(fd)),
+        };
+    }
+}
+
+@export("read")
+extern "c" fn read(fd: Int, to: PtrMut[u8], count: usize) effects [io] -> isize {
+    var done: u32 = 0;
+    unsafe("the caller promises that there is room") {
+        if read_file(handle(fd), to, u32.saturate(count), PtrMut.from(&mut done), Ptr.null()) == 0 {
+            let code: u32 = get_last_error();
+            // The other end of a pipe is closed, or the file ends here.
+            if code == 109 or code == 38 {
+                return 0;
+            }
+            // Windows does not open a directory to read, but says so here if somebody has.
+            return isize.from(failed_with(code));
+        }
+    }
+    return isize.truncate(done);
+}
+
+@export("write")
+extern "c" fn write(fd: Int, from: Ptr[u8], count: usize) effects [io] -> isize {
+    let to: usize = handle(fd);
+    var done: u32 = 0;
+    unsafe("the caller promises that the bytes are there") {
+        // A console wants characters, and bytes in UTF-8 only if somebody has changed it.
+        if (fd == 1 or fd == 2) and count > 0 and get_console_mode(
+            to,
+            PtrMut.from(&mut done),
+        ) != 0 {
+            var words: [u16; 1024] = [0; 1024];
+            var part: usize = count.min(1024);
+            if part < count {
+                // Not in the middle of a character, whose other bytes begin with the bits 10.
+                while part > 1 and (from.add(part).read() & 0xc0) == 0x80 {
+                    part = part.wrapping_sub(1);
+                }
+            }
+            let wide: i32 = multi_byte_to_wide_char(
+                UTF_8,
+                0,
+                from,
+                i32.saturate(part),
+                PtrMut.from(&mut words).cast[u16](),
+                1024,
+            );
+            if write_console_w(
+                to,
+                Ptr.from(&words).cast[u16](),
+                u32.saturate(wide),
+                PtrMut.from(&mut done),
+                Ptr.null(),
+            ) == 0 {
+                return isize.from(failed());
+            }
+            return isize.truncate(part);
+        }
+        // A program with windows has no output. What it says before it ends is shown in a box.
+        if to == 0 or to == NOTHING {
+            if fd == 2 {
+                keep_report(from, count);
+            }
+            return isize.truncate(count);
+        }
+        if write_file(to, from, u32.saturate(count), PtrMut.from(&mut done), Ptr.null()) == 0 {
+            return isize.from(failed());
+        }
+    }
+    return isize.truncate(done);
+}
+
+const READ: u32 = 0x8000_0000;
+
+const WRITE: u32 = 0x4000_0000;
+
+/// Writes behind what is there, and nowhere else.
+const APPEND: u32 = 0x10_0004;
+
+/// Others can read, write and remove it meanwhile, as on Unix.
+const SHARED: u32 = 7;
+
+const DIRECTORY: u32 = 0x10;
+
+/// `open` of C takes a third number if it makes a file. On this machine, that is the same as a function with three.
+@export("open")
+extern "c" fn open(path: Ptr[u8], flags: Int, _mode: u32) effects [alloc, io] -> Int {
+    unsafe("the caller promises that the path ends") {
+        let name: Wide = Wide.new(path, "");
+        let access: u32 = (flags & 1) == 0 ? READ : ((flags & 0x400) == 0 ? WRITE : APPEND);
+        // New ones only, empty or new, there or new, and there.
+        let how: u32 = (flags & 0x80) != 0 ? 1 : ((flags & 0x200) != 0 ? 2 : ((flags & 0x40) != 0 ? 4 : 3));
+        let file: usize = create_file_w(name.ptr(), access, SHARED, Ptr.null(), how, 0x80, 0);
+        if file != NOTHING {
+            return Int.truncate(file);
+        }
+        let code: u32 = get_last_error();
+        if code == 3 {
+            return failed_at(&name);
+        }
+        let there: u32 = get_file_attributes_w(name.ptr());
+        return there != 0xffff_ffff and (there & DIRECTORY) != 0 and code == 5 ? set_error(
+            21,
+        ) : failed_with(code);
+    }
+}
+
+@export("close")
+extern "c" fn close(fd: Int) effects [] -> Int {
+    unsafe("the caller gives the file up") {
+        return close_handle(handle(fd)) == 0 ? failed() : 0;
+    }
+}
+
+@export("lseek")
+extern "c" fn seek(fd: Int, offset: i64, from: Int) effects [io] -> i64 {
+    var now: i64 = 0;
+    unsafe("this takes numbers, and writes one") {
+        if set_file_pointer_ex(handle(fd), offset, PtrMut.from(&mut now), u32.truncate(from)) == 0 {
+            return i64.from(failed());
+        }
+    }
+    return now;
+}
+
+@export("unlink")
+extern "c" fn unlink(path: Ptr[u8]) effects [alloc, io] -> Int {
+    unsafe("the caller promises that the path ends") {
+        let name: Wide = Wide.new(path, "");
+        if delete_file_w(name.ptr()) != 0 {
+            return 0;
+        }
+        let code: u32 = get_last_error();
+        let there: u32 = get_file_attributes_w(name.ptr());
+        return there != 0xffff_ffff and (there & DIRECTORY) != 0 ? set_error(21) : failed_with(
+            code,
+        );
+    }
+}
+
+@export("rmdir")
+extern "c" fn rmdir(path: Ptr[u8]) effects [alloc, io] -> Int {
+    unsafe("the caller promises that the path ends") {
+        return remove_directory_w(Wide.new(path, "").ptr()) == 0 ? failed() : 0;
+    }
+}
+
+@export("mkdir")
+extern "c" fn mkdir(path: Ptr[u8], _mode: u32) effects [alloc, io] -> Int {
+    unsafe("the caller promises that the path ends") {
+        let name: Wide = Wide.new(path, "");
+        return create_directory_w(name.ptr(), Ptr.null()) == 0 ? failed_at(&name) : 0;
+    }
+}
+
+@export("rename")
+extern "c" fn rename(from: Ptr[u8], to: Ptr[u8]) effects [alloc, io] -> Int {
+    unsafe("the caller promises that the paths end") {
+        // The new name may be there already, as on Unix.
+        return move_file_ex_w(
+            Wide.new(from, "").ptr(),
+            Wide.new(to, "").ptr(),
+            1,
+        ) == 0 ? failed() : 0;
+    }
+}
+
+const FOLLOW_NO_LINK: Int = 0x100;
+
+@export("statx")
+extern "c" fn statx(
+    _directory: Int,
+    path: Ptr[u8],
+    flags: Int,
+    _mask: u32,
+    out: PtrMut[Statx],
+) effects [alloc, io] -> Int {
+    unsafe("the caller promises that the path ends, and that there is room for the answer") {
+        let name: Wide = Wide.new(path, "");
+        // Only with the first flag, directories can be opened; with the second one, a link itself is opened.
+        let how: u32 = 0x0200_0000 | ((flags & FOLLOW_NO_LINK) != 0 ? 0x0020_0000 : 0);
+        let file: usize = create_file_w(name.ptr(), 0, SHARED, Ptr.null(), 3, how, 0);
+        if file == NOTHING {
+            return failed();
+        }
+        var facts: FileFacts = core.mem.zeroed[FileFacts]();
+        let done: Int = get_file_information_by_handle(file, PtrMut.from(&mut facts));
+        let code: u32 = get_last_error();
+        let _ = close_handle(file);
+        if done == 0 {
+            return failed_with(code);
+        }
+        let x: &mut Statx = out.to_mut();
+        // The types of Unix, and what everybody may do.
+        x.mode = (facts.attributes & 0x400) != 0 and (flags & FOLLOW_NO_LINK) != 0 ? 0o120777 : ((facts.attributes & DIRECTORY) != 0 ? 0o040777 : ((facts.attributes & 1) != 0 ? 0o100444 : 0o100666));
+        x.size = u64.from(facts.size_high).wrapping_shl(32) | u64.from(facts.size_low);
+        let time: i64 = ticks(facts.written_at).wrapping_sub(BEFORE_1970);
+        x.seconds = time.checked_div(10_000_000) orelse 0;
+        x.nanos = u32.truncate((time.checked_rem(10_000_000) orelse 0).wrapping_mul(100));
+        return 0;
+    }
+}
+
+/// The two halves of a time as one number.
+fn ticks(time: [u32; 2]) effects [] -> i64 {
+    return i64.truncate(u64.from(time[1]).wrapping_shl(32) | u64.from(time[0]));
+}
+
+/// A directory whose names are read one after another.
+struct Search {
+    handle: usize,
+    /// `found` has a name that nobody has read yet.
+    ready: bool,
+    found: Found,
+    /// What the caller sees of a name: `struct dirent` of Linux, whose name begins at byte 19.
+    entry: [u8; 1024],
+}
+
+@export("opendir")
+extern "c" fn open_directory(path: Ptr[u8]) effects [alloc, io] -> PtrMut[Search] {
+    unsafe("the caller promises that the path ends, and the memory has room for a search") {
+        let new: PtrMut[Search] = allocate(1660).cast[Search]();
+        if new.is_null() {
+            let _ = set_error(12);
+            return new;
+        }
+        let search: &mut Search = new.to_mut();
+        search.ready = true;
+        search.handle = find_first_file_w(
+            Wide.new(path, "\\*").ptr(),
+            PtrMut.from(&mut search.found),
+        );
+        if search.handle == NOTHING {
+            let _ = failed();
+            give_back(new.cast[u8]());
+            return PtrMut.null();
+        }
+        return new;
+    }
+}
+
+@export("readdir")
+extern "c" fn read_directory(from: PtrMut[Search]) effects [io] -> PtrMut[u8] {
+    unsafe("the caller has the directory from `opendir`") {
+        let search: &mut Search = from.to_mut();
+        if not search.ready and find_next_file_w(
+            search.handle,
+            PtrMut.from(&mut search.found),
+        ) == 0 {
+            return PtrMut.null();
+        }
+        search.ready = false;
+        let entry: PtrMut[u8] = PtrMut.from(&mut search.entry).cast[u8]();
+        let _ = narrow(Ptr.from(&search.found.name).cast[u16](), entry.add(19), 1000);
+        return entry;
+    }
+}
+
+@export("closedir")
+extern "c" fn close_directory(from: PtrMut[Search]) effects [] -> Int {
+    unsafe("the caller gives up what it has from `opendir`") {
+        let _ = find_close(from.to_ref().handle);
+        give_back(from.cast[u8]());
+        return 0;
+    }
+}
+
+// ---- the process ----
+@export("getenv")
+extern "c" fn variable(name: Ptr[u8]) effects [alloc, io] -> PtrMut[u8] {
+    unsafe("the caller promises that the name ends, and each block has the size that was asked for") {
+        let key: Wide = Wide.new(name, "");
+        let count: u32 = get_environment_variable_w(key.ptr(), PtrMut.null(), 0);
+        if count == 0 {
+            return PtrMut.null();
+        }
+        let wide: Wide = Wide(at: allocate(usize.from(count).wrapping_mul(2)).cast[u16]());
+        let _ = get_environment_variable_w(key.ptr(), wide.at, count);
+        // Each character has at most 3 bytes for one of 2.
+        let size: usize = usize.from(count).wrapping_mul(3);
+        let value: PtrMut[u8] = allocate(size);
+        let _ = narrow(wide.ptr(), value, size);
+        // As in C, it is there until this thread asks for another one.
+        let own: &mut Note = note().to_mut();
+        give_back(own.value);
+        own.value = value;
+        return value;
+    }
+}
+
+@export("getcwd")
+extern "c" fn current_directory(to: PtrMut[u8], size: usize) effects [alloc, io] -> PtrMut[u8] {
+    unsafe("the caller promises that there is room, and each block has the size that was asked for") {
+        let count: u32 = get_current_directory_w(0, PtrMut.null());
+        let wide: Wide = Wide(at: allocate(usize.from(count).wrapping_mul(2)).cast[u16]());
+        let _ = get_current_directory_w(count, wide.at);
+        if narrow(wide.ptr(), to, size) == 0 {
+            let _ = set_error(34);
+            return PtrMut.null();
+        }
+        return to;
+    }
+}
+
+@export("getentropy")
+extern "c" fn random(to: PtrMut[u8], size: usize) effects [io] -> Int {
+    unsafe("the caller promises that there is room, and 2 asks for the generator of the system") {
+        return bcrypt_gen_random(Ptr.null(), to, u32.saturate(size), 2) == 0 ? 0 : set_error(5);
+    }
+}
+
+@export("sysconf")
+extern "c" fn ask(name: Int) effects [io] -> i64 {
+    // The number of processors that work. Nobody asks for anything else.
+    if name != 84 {
+        return -1;
+    }
+    unsafe("Windows writes as many bytes as the struct has") {
+        var facts: SystemFacts = core.mem.zeroed[SystemFacts]();
+        get_system_info(PtrMut.from(&mut facts));
+        return i64.from(facts.processors);
+    }
+}
+
+/// The first function of a program. It makes words of its command line, as Windows does.
+@export("opoka_start")
+extern "c" fn start_program() effects [alloc, block, io, trap] -> never {
+    let _ = note();
+    unsafe("the line ends with 0, and there are never more words, or more bytes in them, than it is long") {
+        let line: Ptr[u16] = get_command_line_w();
+        let size: usize = usize.saturate(
+            wide_char_to_multi_byte(
+                UTF_8,
+                0,
+                line,
+                -1,
+                PtrMut.null(),
+                0,
+                Ptr.null(),
+                PtrMut.null(),
+            ),
+        );
+        let text: PtrMut[u8] = allocate(size.wrapping_add(1));
+        let _ = narrow(line, text, size);
+        let words: PtrMut[Ptr[u8]] = allocate(size.wrapping_add(2).wrapping_mul(8)).cast[Ptr[u8]]();
+        let count: usize = split(text, words);
+        words.add(count).write(Ptr.null());
+        exit(main(Int.truncate(count), words.as_ptr()));
+    }
+}
+
+/// Splits a command line into words in its place: at spaces and tabs outside of quotes. In front of a quote, two backslashes are
+/// one, and a single one makes the quote a character. In the first word, the name of the program, they are what they are.
+unsafe fn split(text: PtrMut[u8], words: PtrMut[Ptr[u8]]) effects [] -> usize
+    safety "`text` ends with 0, and `words` has room for as many words as it has bytes"
+{
+    var count: usize = 0;
+    var from: PtrMut[u8] = text;
+    unsafe("a word is never longer than what it is made of, so nothing is written behind the place that is read") {
+        var to: PtrMut[u8] = text;
+        loop {
+            while from.read() == b' ' or from.read() == b'\t' {
+                from = from.add(1);
+            }
+            if from.read() == 0 {
+                return count;
+            }
+            words.add(count).write(to.as_ptr());
+            count = count.wrapping_add(1);
+            var quoted: bool = false;
+            loop {
+                let b: u8 = from.read();
+                if b == 0 or (not quoted and (b == b' ' or b == b'\t')) {
+                    break;
+                }
+                if b == b'\\' and count > 1 {
+                    var n: usize = 0;
+                    while from.add(n).read() == b'\\' {
+                        n = n.wrapping_add(1);
+                    }
+                    let quote: bool = from.add(n).read() == b'"';
+                    let shown: usize = quote ? n.wrapping_shr(1) : n;
+                    for _ in 0..shown {
+                        to.write(b'\\');
+                        to = to.add(1);
+                    }
+                    from = from.add(n);
+                    if quote and (n & 1) == 1 {
+                        to.write(b'"');
+                        to = to.add(1);
+                        from = from.add(1);
+                    }
+                    continue;
+                }
+                from = from.add(1);
+                if b == b'"' {
+                    // Two quotes inside of quotes are one character.
+                    if quoted and count > 1 and from.read() == b'"' {
+                        to.write(b'"');
+                        to = to.add(1);
+                        from = from.add(1);
+                    } else {
+                        quoted = not quoted;
+                    }
+                    continue;
+                }
+                to.write(b);
+                to = to.add(1);
+            }
+            let last: bool = from.read() == 0;
+            to.write(0);
+            to = to.add(1);
+            if last {
+                return count;
+            }
+            from = from.add(1);
+        }
+    }
+}
+
+/// What tests give a program as its first word: digits.
+@export("atoi")
+extern "c" fn number_of(text: Ptr[u8]) effects [] -> Int {
+    var n: Int = 0;
+    var p: Ptr[u8] = text;
+    unsafe("the caller promises that the text ends") {
+        while p.read() >= b'0' and p.read() <= b'9' {
+            n = n.wrapping_mul(10).wrapping_add(Int.from(p.read().wrapping_sub(b'0')));
+            p = p.add(1);
+        }
+    }
+    return n;
+}
+
+// ---- time ----
+@export("clock_gettime")
+extern "c" fn clock(which: Int, to: PtrMut[Timespec]) effects [io] -> Int {
+    unsafe("Windows writes one number, and the caller has room for the time") {
+        if which == 0 {
+            var time: [u32; 2] = [0, 0];
+            get_system_time_precise_as_file_time(PtrMut.from(&mut time));
+            let now: i64 = ticks(time).wrapping_sub(BEFORE_1970);
+            to.write(
+                Timespec(
+                    seconds: now.checked_div(10_000_000) orelse 0,
+                    nanos: (now.checked_rem(10_000_000) orelse 0).wrapping_mul(100),
+                ),
+            );
+            return 0;
+        }
+        var now: i64 = 0;
+        var each: i64 = 0;
+        let _ = query_performance_counter(PtrMut.from(&mut now));
+        let _ = query_performance_frequency(PtrMut.from(&mut each));
+        let rest: i64 = (now.checked_rem(each) orelse 0).wrapping_mul(1_000_000_000);
+        to.write(
+            Timespec(
+                seconds: now.checked_div(each) orelse 0,
+                nanos: rest.checked_div(each) orelse 0,
+            ),
+        );
+        return 0;
+    }
+}
+
+@export("nanosleep")
+extern "c" fn rest(time: Ptr[Timespec], _left: PtrMut[Timespec]) effects [block, io] -> Int {
+    unsafe("the caller promises that the time is there") {
+        let t: &Timespec = time.to_ref();
+        // Less than 0 is from now on, in steps of 100 nanoseconds.
+        let steps: i64 = t.seconds.saturating_mul(10_000_000).saturating_add(
+            t.nanos.wrapping_add(99).checked_div(100) orelse 0,
+        );
+        let due: i64 = steps.wrapping_neg();
+        // Such a clock waits as exactly as it can. Windows before 2018 has none.
+        let timer: usize = create_waitable_timer_ex_w(Ptr.null(), Ptr.null(), 2, 0x1f_0003);
+        if timer != 0 and set_waitable_timer(
+            timer,
+            Ptr.from(&due),
+            0,
+            Ptr.null(),
+            Ptr.null(),
+            0,
+        ) != 0 {
+            let _ = wait_for_single_object(timer, FOR_EVER);
+        } else {
+            sleep(u32.saturate(steps.wrapping_add(9999).checked_div(10_000) orelse 0));
+        }
+        if timer != 0 {
+            let _ = close_handle(timer);
+        }
+    }
+    return 0;
+}
+
+// ---- threads ----
+/// What a new thread begins with.
+struct Begin {
+    run: extern "c" fn(PtrMut[Void]) effects [block, io] -> PtrMut[Void],
+    data: PtrMut[Void],
+}
+
+@export("pthread_create")
+extern "c" fn begin_thread(
+    thread: PtrMut[usize],
+    _how: Ptr[Void],
+    run: extern "c" fn(PtrMut[Void]) effects [block, io] -> PtrMut[Void],
+    data: PtrMut[Void],
+) effects [alloc] -> Int {
+    unsafe("the thread takes the block, which has room for what it begins with") {
+        let begin: PtrMut[Begin] = allocate(16).cast[Begin]();
+        if begin.is_null() {
+            return 12;
+        }
+        begin.write(Begin(run: run, data: data));
+        let first: extern "c" fn(PtrMut[Begin]) effects [block, io] -> u32 = first_function;
+        // As much room for the stack as Linux gives, which is taken only when it is used.
+        let new: usize = create_thread(
+            Ptr.null(),
+            0x80_0000,
+            core.c.address_of(first),
+            begin.cast[Void](),
+            0x1_0000,
+            PtrMut.null(),
+        );
+        if new == 0 {
+            give_back(begin.cast[u8]());
+            return 11;
+        }
+        thread.write(new);
+        return 0;
+    }
+}
+
+extern "c" fn first_function(from: PtrMut[Begin]) effects [block, io] -> u32 {
+    unsafe("this thread owns the block, and its note, which nobody uses when it ends") {
+        let begin: Begin = from.read();
+        give_back(from.cast[u8]());
+        let _ = begin.run(begin.data);
+        let index: u32 = NOTES.load(Ordering.acquire).wrapping_sub(1);
+        let own: PtrMut[Note] = tls_get_value(index);
+        if not own.is_null() {
+            give_back(own.to_ref().value);
+            let _ = tls_set_value(index, PtrMut.null());
+            let _ = heap_free(get_process_heap(), 0, own.cast[u8]());
+        }
+    }
+    return 0;
+}
+
+@export("pthread_detach")
+extern "c" fn detach_thread(thread: usize) effects [] -> Int {
+    unsafe("the caller gives the handle up, and the thread goes on without it") {
+        return close_handle(thread) == 0 ? 3 : 0;
+    }
+}
+
+@export("sched_yield")
+extern "c" fn give_way() effects [block] -> Int {
+    unsafe("this takes nothing and changes nothing") {
+        let _ = switch_to_thread();
+    }
+    return 0;
+}
+
+/// The system calls of Linux that `std.sys` makes itself: waiting at an address, and waking those who do.
+@export("syscall")
+extern "c" fn system_call(
+    number: Long,
+    place: Ptr[u32],
+    what: Int,
+    value: u32,
+    time: Ptr[Timespec],
+) effects [block] -> Long {
+    if number != 202 {
+        return -1;
+    }
+    unsafe("the caller promises that the address can be read if it waits there") {
+        if what == 128 {
+            var limit: u32 = FOR_EVER;
+            if not time.is_null() {
+                let t: &Timespec = time.to_ref();
+                limit = u32.saturate(
+                    t.seconds.saturating_mul(1000).saturating_add(
+                        t.nanos.wrapping_add(999_999).checked_div(1_000_000) orelse 0,
+                    ),
+                ).min(FOR_EVER - 1);
+            }
+            let now: u32 = value;
+            let _ = wait_on_address(place, Ptr.from(&now), 4, limit);
+        } else if value == 1 {
+            wake_by_address_single(place);
+        } else {
+            wake_by_address_all(place);
+        }
+    }
+    return 0;
+}

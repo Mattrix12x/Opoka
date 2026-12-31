@@ -216,6 +216,7 @@ are never deleted. A reversed decision is marked *Superseded by TD-nnn*.
 | TD-191 | The language is called Opoka | Accepted; carries out TD-048 |
 | TD-192 | WebAssembly with 64-bit addresses is a target | Accepted; changes TD-106 |
 | TD-193 | Programs can check and run Opoka with the compiler in Opoka | Accepted |
+| TD-194 | Programs for Windows need nothing but Windows | Accepted; changes TD-106 |
 
 ---
 
@@ -2844,3 +2845,15 @@ out.
 **Evidence.** `tests/browser/live`: ten texts, right and wrong ones, and eleven kinds of nonsense up to 16 KiB, with the stack of a browser. Three mistakes came out: each check kept 3 MB of the library for ever, a call of a C function with more parameters than its declaration names stopped the
 interpreter of LIR, and fixes for thousands of errors on one line took minutes.
 **Consequences.** + The compiler in Opoka has a use of its own. − The first check takes half a second, because the library is read then. − Each text stays in memory.
+
+### TD-194: Programs for Windows need nothing but Windows
+
+**Status:** Accepted. Changes TD-106.
+**Context.** Most people who play or try something have Windows, and a program for it is one file that starts with a double click. TD-192 had put this off for the browser, which cannot be closed, cannot always fill the screen, and does not run in every program that shows pages.
+**Decision.** `x86_64-windows`, through LLVM and `lld-link`, without a C library. `std.sys` stays as it is: the functions of POSIX that it calls are written in Opoka on `kernel32` and `bcrypt` (`std.windows`), and the compiler adds those that a program asks for, as it does with
+`core.support`. Libraries for the linker are made from the DLLs themselves, so nobody has to install Microsoft's.
+**Alternatives.** *MinGW*: a C library with its own translation of POSIX, 100 KB more in each program, and one more thing to install. *Microsoft's C library*: its files may not be handed on, and `opc` could not make programs for Windows on Linux. *A second `std.sys` for Windows*: faster in places, but each
+module above it would have two ways to go wrong. *Cranelift too*: it can write such files, but debugging there needs PDB files, and nobody has asked for it.
+**Evidence.** In Wine 9, all of `tests/run` and `tests/hosted` passes, as it is and optimised, the examples write what they write on Linux, and values travel to and from Clang's code. The same page looks the same in Chrome and in the window. A tone of 1000 Hz was recorded: no other sound in it above a billionth of its power, and
+no gap in 2 seconds.
+**Consequences.** + A program with pictures and sound has 75 KB. + `opc` makes it on Linux. − `std.net` fails there. − Wine finds other mistakes than Windows does; each new part has to be tried on both.

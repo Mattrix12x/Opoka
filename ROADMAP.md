@@ -179,7 +179,7 @@ In the order of docs/MATURITY.md, §5:
 - [ ] `dyn Fn`: closures that can be kept
 - [ ] A second opinion on ownership and cryptography
 - [ ] A version of the language that stays
-- [ ] Machine code on Windows
+- [x] Machine code on Windows (TD-194)
 - [ ] E2, when there is a budget
 
 ## Phase 13: complete (2026-12-27), see TD-183

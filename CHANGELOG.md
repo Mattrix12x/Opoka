@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-31: Programs for Windows
+
+Decision: TD-194.
+
+- **`--target x86_64-windows`** makes programs for Windows, on Linux too, that need no C library and nothing of Microsoft's: `.exe`, `.dll` and `.lib` (`docs/TARGETS.md`, §10). What `std` asks a system for is written in Opoka there. `--window` is for programs without a console: a box shows why one has ended.
+- **Programs that use `web/page` get a window**: `web/make.py --windows` makes one `.exe`, with OpenGL, sound, keys, mouse and gamepads, all of it in Opoka (`web/page_windows`).
+- `page` has more: `input.typed()` for what somebody writes, with the characters of their keyboard, and what they paste; `input.was_repeated` for keys that are held; `page.fill_screen`, `page.close` and `page.HAS_WINDOW`.
+- `Volatile.new` makes a cell that something else than the program changes.
+- Not there: `std.net`. Everything was tested in Wine 9, and not on Windows yet.
+
 ## 2026-12-31: Programs run in browsers
 
 Decisions: TD-192, TD-193.

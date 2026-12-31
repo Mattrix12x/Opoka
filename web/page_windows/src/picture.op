@@ -1,0 +1,705 @@
+//! Pictures through OpenGL 3.3, whose shaders are those of WebGL 2 with another first line. What is newer than Windows 95 has to be
+//! looked up while the program runs.
+
+use core.c.Int;
+use core.c.Void;
+use core.ptr.Ptr;
+use core.ptr.PtrMut;
+use page_windows.base.give_up;
+use page_windows.base.size;
+
+extern "c" {
+    @link_name("ChoosePixelFormat")
+    fn choose_pixel_format(paper: usize, form: Ptr[Form]) effects [io] -> Int;
+    @link_name("SetPixelFormat")
+    fn set_pixel_format(paper: usize, number: Int, form: Ptr[Form]) effects [io] -> Int;
+    @link_name("SwapBuffers")
+    fn swap_buffers(paper: usize) effects [io] -> Int;
+    @link_name("CreateWindowExW")
+    fn create_window_ex_w(
+        more: u32,
+        class: Ptr[u16],
+        title: Ptr[u16],
+        style: u32,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        parent: usize,
+        menu: usize,
+        program: usize,
+        data: Ptr[Void],
+    ) effects [io] -> usize;
+    @link_name("DestroyWindow")
+    fn destroy_window(window: usize) effects [io] -> Int;
+    @link_name("GetDC")
+    fn get_dc(window: usize) effects [io] -> usize;
+    @link_name("wglCreateContext")
+    fn wgl_create_context(paper: usize) effects [io] -> usize;
+    @link_name("wglDeleteContext")
+    fn wgl_delete_context(context: usize) effects [io] -> Int;
+    @link_name("wglMakeCurrent")
+    fn wgl_make_current(paper: usize, context: usize) effects [io] -> Int;
+    @link_name("wglGetProcAddress")
+    fn wgl_get_proc_address(name: Ptr[u8]) effects [io] -> Ptr[Void];
+    @link_name("glGenTextures")
+    fn gl_gen_textures(count: Int, to: PtrMut[u32]) effects [io];
+    @link_name("glBindTexture")
+    fn gl_bind_texture(kind: u32, texture: u32) effects [io];
+    @link_name("glTexImage2D")
+    fn gl_tex_image2_d(
+        kind: u32,
+        level: Int,
+        inner: Int,
+        width: Int,
+        height: Int,
+        border: Int,
+        form: u32,
+        of: u32,
+        from: Ptr[u8],
+    ) effects [io];
+    @link_name("glTexSubImage2D")
+    fn gl_tex_sub_image2_d(
+        kind: u32,
+        level: Int,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        form: u32,
+        of: u32,
+        from: Ptr[u8],
+    ) effects [io];
+    @link_name("glTexParameteri")
+    fn gl_tex_parameteri(kind: u32, what: u32, value: Int) effects [io];
+    @link_name("glPixelStorei")
+    fn gl_pixel_storei(what: u32, value: Int) effects [io];
+    @link_name("glEnable")
+    fn gl_enable(what: u32) effects [io];
+    @link_name("glDisable")
+    fn gl_disable(what: u32) effects [io];
+    @link_name("glBlendFunc")
+    fn gl_blend_func(new: u32, old: u32) effects [io];
+    @link_name("glDepthMask")
+    fn gl_depth_mask(on: u8) effects [io];
+    @link_name("glClearColor")
+    fn gl_clear_color(red: f32, green: f32, blue: f32, alpha: f32) effects [io];
+    @link_name("glClear")
+    fn gl_clear(what: u32) effects [io];
+    @link_name("glViewport")
+    fn gl_viewport(x: Int, y: Int, width: Int, height: Int) effects [io];
+}
+
+/// `PIXELFORMATDESCRIPTOR`.
+@layout(c)
+struct Form {
+    size: u16,
+    version: u16,
+    flags: u32,
+    kind: u8,
+    colour: u8,
+    parts: [u8; 13],
+    depth: u8,
+    rest: [u8; 4],
+    masks: [u32; 3],
+}
+
+/// The functions that are looked up.
+struct Functions {
+    create_shader: extern "c" fn(u32) effects [io] -> u32,
+    shader_source: extern "c" fn(u32, Int, Ptr[Ptr[u8]], Ptr[Int]) effects [io],
+    compile_shader: extern "c" fn(u32) effects [io],
+    get_shaderiv: extern "c" fn(u32, u32, PtrMut[Int]) effects [io],
+    get_shader_info_log: extern "c" fn(u32, Int, PtrMut[Int], PtrMut[u8]) effects [io],
+    create_program: extern "c" fn() effects [io] -> u32,
+    attach_shader: extern "c" fn(u32, u32) effects [io],
+    link_program: extern "c" fn(u32) effects [io],
+    get_programiv: extern "c" fn(u32, u32, PtrMut[Int]) effects [io],
+    get_program_info_log: extern "c" fn(u32, Int, PtrMut[Int], PtrMut[u8]) effects [io],
+    use_program: extern "c" fn(u32) effects [io],
+    get_uniform_location: extern "c" fn(u32, Ptr[u8]) effects [io] -> Int,
+    uniform1i: extern "c" fn(Int, Int) effects [io],
+    uniform1fv: extern "c" fn(Int, Int, Ptr[f32]) effects [io],
+    uniform2fv: extern "c" fn(Int, Int, Ptr[f32]) effects [io],
+    uniform3fv: extern "c" fn(Int, Int, Ptr[f32]) effects [io],
+    uniform4fv: extern "c" fn(Int, Int, Ptr[f32]) effects [io],
+    uniform_matrix4fv: extern "c" fn(Int, Int, u8, Ptr[f32]) effects [io],
+    active_texture: extern "c" fn(u32) effects [io],
+    gen_vertex_arrays: extern "c" fn(Int, PtrMut[u32]) effects [io],
+    bind_vertex_array: extern "c" fn(u32) effects [io],
+    gen_buffers: extern "c" fn(Int, PtrMut[u32]) effects [io],
+    bind_buffer: extern "c" fn(u32, u32) effects [io],
+    buffer_data: extern "c" fn(u32, isize, Ptr[u8], u32) effects [io],
+    enable_vertex_attrib_array: extern "c" fn(u32) effects [io],
+    vertex_attrib_pointer: extern "c" fn(u32, Int, u32, u8, Int, usize) effects [io],
+    vertex_attrib_divisor: extern "c" fn(u32, u32) effects [io],
+    draw_arrays_instanced: extern "c" fn(u32, Int, Int, Int) effects [io],
+    gen_framebuffers: extern "c" fn(Int, PtrMut[u32]) effects [io],
+    bind_framebuffer: extern "c" fn(u32, u32) effects [io],
+    framebuffer_texture2_d: extern "c" fn(u32, u32, u32, u32, Int) effects [io],
+    check_framebuffer_status: extern "c" fn(u32) effects [io] -> u32,
+    gen_renderbuffers: extern "c" fn(Int, PtrMut[u32]) effects [io],
+    bind_renderbuffer: extern "c" fn(u32, u32) effects [io],
+    renderbuffer_storage: extern "c" fn(u32, u32, Int, Int) effects [io],
+    framebuffer_renderbuffer: extern "c" fn(u32, u32, u32, u32) effects [io],
+}
+
+struct Texture {
+    id: u32,
+    width: Int,
+    height: Int,
+    form: u32,
+    of: u32,
+    kind: u32,
+}
+
+struct Mesh {
+    array: u32,
+    buffers: [u32; 2],
+}
+
+struct Target {
+    id: u32,
+    width: Int,
+    height: Int,
+}
+
+/// Everything that the program knows by a number. 0 is nothing, and the first one is 1.
+struct Known {
+    gl: Functions,
+    paper: usize,
+    shaders: Vec[(u32, Vec[(String, Int)])],
+    meshes: Vec[Mesh],
+    textures: Vec[Texture],
+    targets: Vec[Target],
+}
+
+static var KNOWN: Option[Known] = Option.none;
+
+fn known() -> static &mut Known {
+    unsafe("one thread uses it, and no function here keeps a borrow while it calls another one that asks for one") {
+        return PtrMut.from(KNOWN.as_mut() orelse trap("the window comes first")).to_mut();
+    }
+}
+
+/// A function that Windows gives as an address.
+unsafe fn find[F: Copy](name: str) effects [alloc, io, trap] -> F
+    safety "`F` is the type of the function with this name"
+{
+    unsafe("the caller promises the type, and a function is as large as its address") {
+        let place: Ptr[Void] = place_of(name);
+        if place.is_null() {
+            give_up(
+                String.format(
+                    f"The graphics driver has no `{name}`. This needs OpenGL 3.3.",
+                ).as_str(),
+            );
+        }
+        return Ptr.from(&place).cast[F]().read();
+    }
+}
+
+fn place_of(name: str) effects [alloc, io, trap] -> Ptr[Void] {
+    let text: String = String.format(f"{name}\0");
+    unsafe("the text ends with 0") {
+        return wgl_get_proc_address(text.as_bytes().ptr());
+    }
+}
+
+type Choose = extern "c" fn(
+    usize,
+    Ptr[Int],
+    Ptr[f32],
+    u32,
+    PtrMut[Int],
+    PtrMut[u32],
+) effects [io] -> Int;
+
+type Create = extern "c" fn(usize, usize, Ptr[Int]) effects [io] -> usize;
+
+type Pace = extern "c" fn(Int) effects [io] -> Int;
+
+/// Prepares a window for pictures. Windows says only after a first try, with a window that nobody sees, what else it could do: smooth
+/// edges, and a newer OpenGL.
+internal fn open(paper: usize, program: usize, class: Ptr[u16]) effects [alloc, io, trap] {
+    let form: Form = Form(
+        size: 40,
+        version: 1,
+        flags: 0x25,
+        kind: 0,
+        colour: 32,
+        parts: [0; 13],
+        depth: 24,
+        rest: [0; 4],
+        masks: [0; 3],
+    );
+    unsafe("Windows reads lists that end with 0, and structs of the size that they have") {
+        let trial: usize = create_window_ex_w(
+            0,
+            class,
+            class,
+            0,
+            0,
+            0,
+            8,
+            8,
+            0,
+            0,
+            program,
+            Ptr.null(),
+        );
+        let sheet: usize = get_dc(trial);
+        let _ = set_pixel_format(
+            sheet,
+            choose_pixel_format(sheet, Ptr.from(&form)),
+            Ptr.from(&form),
+        );
+        let first: usize = wgl_create_context(sheet);
+        if first == 0 or wgl_make_current(sheet, first) == 0 {
+            give_up("Windows has no OpenGL for this window.");
+        }
+        let (choose, create): (Ptr[Void], Ptr[Void]) = (
+            place_of("wglChoosePixelFormatARB"),
+            place_of("wglCreateContextAttribsARB"),
+        );
+        var number: Int = 0;
+        for samples in [4_i32, 0] {
+            // For windows, with OpenGL, two pictures, fast, 32 and 24 bits, and points that are taken several times.
+            let wanted: [Int; 19] = [
+                0x2001,
+                1,
+                0x2010,
+                1,
+                0x2011,
+                1,
+                0x2003,
+                0x2027,
+                0x2014,
+                24,
+                0x2022,
+                24,
+                0x2041,
+                samples > 0 ? 1 : 0,
+                0x2042,
+                samples,
+                0x2013,
+                0x202b,
+                0,
+            ];
+            var count: u32 = 0;
+            if number == 0 and not choose.is_null() {
+                let ask: Choose = find("wglChoosePixelFormatARB");
+                if ask(
+                    paper,
+                    Ptr.from(&wanted).cast[Int](),
+                    Ptr.null(),
+                    1,
+                    PtrMut.from(&mut number),
+                    PtrMut.from(&mut count),
+                ) == 0 or count == 0 {
+                    number = 0;
+                }
+            }
+        }
+        if number == 0 {
+            number = choose_pixel_format(paper, Ptr.from(&form));
+        }
+        let _ = set_pixel_format(paper, number, Ptr.from(&form));
+        var context: usize = 0;
+        if not create.is_null() {
+            let make: Create = find("wglCreateContextAttribsARB");
+            // Version 3.3, without what is older.
+            let wanted: [Int; 7] = [0x2091, 3, 0x2092, 3, 0x9126, 1, 0];
+            context = make(paper, 0, Ptr.from(&wanted).cast[Int]());
+        }
+        if context == 0 {
+            context = wgl_create_context(paper);
+        }
+        if context == 0 or wgl_make_current(paper, context) == 0 {
+            give_up("Windows gives no OpenGL 3.3 for this window.");
+        }
+        let _ = wgl_delete_context(first);
+        let _ = destroy_window(trial);
+        // One picture for each one of the screen.
+        if not place_of("wglSwapIntervalEXT").is_null() {
+            let pace: Pace = find("wglSwapIntervalEXT");
+            let _ = pace(1);
+        }
+        let gl: Functions = Functions(
+            create_shader: find("glCreateShader"),
+            shader_source: find("glShaderSource"),
+            compile_shader: find("glCompileShader"),
+            get_shaderiv: find("glGetShaderiv"),
+            get_shader_info_log: find("glGetShaderInfoLog"),
+            create_program: find("glCreateProgram"),
+            attach_shader: find("glAttachShader"),
+            link_program: find("glLinkProgram"),
+            get_programiv: find("glGetProgramiv"),
+            get_program_info_log: find("glGetProgramInfoLog"),
+            use_program: find("glUseProgram"),
+            get_uniform_location: find("glGetUniformLocation"),
+            uniform1i: find("glUniform1i"),
+            uniform1fv: find("glUniform1fv"),
+            uniform2fv: find("glUniform2fv"),
+            uniform3fv: find("glUniform3fv"),
+            uniform4fv: find("glUniform4fv"),
+            uniform_matrix4fv: find("glUniformMatrix4fv"),
+            active_texture: find("glActiveTexture"),
+            gen_vertex_arrays: find("glGenVertexArrays"),
+            bind_vertex_array: find("glBindVertexArray"),
+            gen_buffers: find("glGenBuffers"),
+            bind_buffer: find("glBindBuffer"),
+            buffer_data: find("glBufferData"),
+            enable_vertex_attrib_array: find("glEnableVertexAttribArray"),
+            vertex_attrib_pointer: find("glVertexAttribPointer"),
+            vertex_attrib_divisor: find("glVertexAttribDivisor"),
+            draw_arrays_instanced: find("glDrawArraysInstanced"),
+            gen_framebuffers: find("glGenFramebuffers"),
+            bind_framebuffer: find("glBindFramebuffer"),
+            framebuffer_texture2_d: find("glFramebufferTexture2D"),
+            check_framebuffer_status: find("glCheckFramebufferStatus"),
+            gen_renderbuffers: find("glGenRenderbuffers"),
+            bind_renderbuffer: find("glBindRenderbuffer"),
+            renderbuffer_storage: find("glRenderbufferStorage"),
+            framebuffer_renderbuffer: find("glFramebufferRenderbuffer"),
+        );
+        KNOWN = Option.some(
+            Known(
+                gl: gl,
+                paper: paper,
+                shaders: Vec.new(),
+                meshes: Vec.new(),
+                textures: Vec.new(),
+                targets: Vec.new(),
+            ),
+        );
+        // Smooth edges, if the window has them.
+        gl_enable(0x809d);
+    }
+}
+
+/// Shows the picture that is ready.
+internal fn show() effects [io, trap] {
+    let k: static &mut Known = known();
+    unsafe("this only shows what was drawn") {
+        let _ = swap_buffers(k.paper);
+    }
+}
+
+fn at[ref T](list: &mut Vec[T], number: u32, what: str) -> &mut T in list {
+    return list.get_mut(usize.from(number).wrapping_sub(1)) orelse trap(
+        "there is no such picture, mesh, shader or target",
+    );
+}
+
+unsafe fn text(from: Ptr[u8], count: usize) effects [alloc, trap] -> String
+    safety "so many bytes can be read there"
+{
+    unsafe("the caller promises it") {
+        return String.from_utf8_lossy(Span[u8].from_raw(from, count));
+    }
+}
+
+@export("page_shader")
+extern "c" fn shader(
+    vertex: Ptr[u8],
+    vertex_size: usize,
+    fragment: Ptr[u8],
+    fragment_size: usize,
+) effects [alloc, io, trap] -> u32 {
+    let k: static &mut Known = known();
+    unsafe("the package gives two texts, and OpenGL writes no more than there is room for") {
+        let program: u32 = k.gl.create_program();
+        for (kind, from, bytes) in [
+            (0x8b31_u32, vertex, vertex_size),
+            (0x8b30, fragment, fragment_size),
+        ] {
+            let part: u32 = k.gl.create_shader(kind);
+            let whole: String = String.format(f"#version 330 core\n#line 1\n{text(from, bytes)}\0");
+            let start: Ptr[u8] = whole.as_bytes().ptr();
+            k.gl.shader_source(part, 1, Ptr.from(&start), Ptr.null());
+            k.gl.compile_shader(part);
+            var fine: Int = 0;
+            k.gl.get_shaderiv(part, 0x8b81, PtrMut.from(&mut fine));
+            if fine == 0 {
+                var why: Vec[u8] = Vec.filled(4000, 0);
+                k.gl.get_shader_info_log(part, 4000, PtrMut.null(), why.span_mut().ptr());
+                give_up(String.format(f"a shader has a mistake: {shown(why)}").as_str());
+            }
+            k.gl.attach_shader(program, part);
+        }
+        k.gl.link_program(program);
+        var fine: Int = 0;
+        k.gl.get_programiv(program, 0x8b82, PtrMut.from(&mut fine));
+        if fine == 0 {
+            var why: Vec[u8] = Vec.filled(4000, 0);
+            k.gl.get_program_info_log(program, 4000, PtrMut.null(), why.span_mut().ptr());
+            give_up(String.format(f"the shaders do not fit: {shown(why)}").as_str());
+        }
+        k.shaders.push((program, Vec.new()));
+        return u32.truncate(k.shaders.len());
+    }
+}
+
+/// What is in front of the first 0.
+fn shown(bytes: Vec[u8]) effects [alloc, trap] -> String {
+    let end: usize = bytes.iter().position(fn (b: &u8) -> bool {
+        return *b == 0;
+    }) orelse bytes.len();
+    return String.from_utf8_lossy(bytes.span()[0..end]);
+}
+
+/// The place of a number in a shader. OpenGL is asked once for each.
+unsafe fn place(number: u32, name: Ptr[u8], bytes: usize) effects [alloc, io, trap] -> Int
+    safety "the name has so many bytes"
+{
+    let k: static &mut Known = known();
+    unsafe("the caller promises it, and the text for OpenGL ends with 0") {
+        let wanted: String = text(name, bytes);
+        let (program, places): &mut (u32, Vec[(String, Int)]) = at(
+            &mut k.shaders,
+            number,
+            "shader",
+        );
+        k.gl.use_program(*program);
+        for (known_name, place) in places.iter() {
+            if known_name.as_str() == wanted.as_str() {
+                return *place;
+            }
+        }
+        let whole: String = String.format(f"{wanted}\0");
+        let place: Int = k.gl.get_uniform_location(*program, whole.as_bytes().ptr());
+        places.push((wanted, place));
+        return place;
+    }
+}
+
+@export("page_number")
+extern "c" fn number(
+    shader: u32,
+    name: Ptr[u8],
+    name_size: usize,
+    from: Ptr[f32],
+    count: usize,
+) effects [alloc, io, trap] {
+    unsafe("the package gives a name, and so many numbers") {
+        let to: Int = place(shader, name, name_size);
+        let k: static &mut Known = known();
+        match count {
+            1 => k.gl.uniform1fv(to, 1, from),
+            2 => k.gl.uniform2fv(to, 1, from),
+            3 => k.gl.uniform3fv(to, 1, from),
+            16 => k.gl.uniform_matrix4fv(to, 1, 0, from),
+            _ => k.gl.uniform4fv(to, Int.saturate(count / 4), from),
+        }
+    }
+}
+
+@export("page_sampler")
+extern "c" fn sampler(
+    shader: u32,
+    name: Ptr[u8],
+    name_size: usize,
+    unit: u32,
+    texture: u32,
+) effects [alloc, io, trap] {
+    unsafe("the package gives a name") {
+        let to: Int = place(shader, name, name_size);
+        let k: static &mut Known = known();
+        k.gl.uniform1i(to, Int.truncate(unit));
+        k.gl.active_texture(0x84c0_u32.wrapping_add(unit));
+        gl_bind_texture(0x0de1, at(&mut k.textures, texture, "texture").id);
+    }
+}
+
+@export("page_mesh")
+extern "c" fn mesh(
+    parts: Ptr[u8],
+    parts_size: usize,
+    each: Ptr[u8],
+    each_size: usize,
+) effects [alloc, io, trap] -> u32 {
+    let k: static &mut Known = known();
+    unsafe("the package gives two texts of digits, and OpenGL writes one or two numbers") {
+        var new: Mesh = Mesh(array: 0, buffers: [0, 0]);
+        k.gl.gen_vertex_arrays(1, PtrMut.from(&mut new.array));
+        k.gl.gen_buffers(2, PtrMut.from(&mut new.buffers).cast[u32]());
+        k.gl.bind_vertex_array(new.array);
+        var place: u32 = 0;
+        for (i, form) in [text(parts, parts_size), text(each, each_size)].iter().enumerate() {
+            var all: Int = 0;
+            for b in form.as_str().bytes() {
+                all += Int.from(b - b'0');
+            }
+            k.gl.bind_buffer(0x8892, new.buffers[i]);
+            var from: usize = 0;
+            for b in form.as_str().bytes() {
+                let many: Int = Int.from(b - b'0');
+                k.gl.enable_vertex_attrib_array(place);
+                k.gl.vertex_attrib_pointer(place, many, 0x1406, 0, 4 * all, from);
+                k.gl.vertex_attrib_divisor(place, u32.truncate(i));
+                place += 1;
+                from += 4 * usize.saturate(many);
+            }
+        }
+        k.meshes.push(new);
+        return u32.truncate(k.meshes.len());
+    }
+}
+
+@export("page_fill")
+extern "c" fn fill(mesh: u32, each: u32, from: Ptr[f32], count: usize) effects [io, trap] {
+    let k: static &mut Known = known();
+    unsafe("the package gives so many numbers") {
+        k.gl.bind_buffer(0x8892, at(&mut k.meshes, mesh, "mesh").buffers[usize.from(each)]);
+        k.gl.buffer_data(0x8892, isize.saturate(count * 4), from.cast[u8](), 0x88e8);
+    }
+}
+
+@export("page_texture")
+extern "c" fn texture(
+    width: u32,
+    height: u32,
+    kind: u32,
+    smooth: u32,
+    repeats: u32,
+) effects [alloc, io, trap] -> u32 {
+    let k: static &mut Known = known();
+    let (inner, form, of): (Int, u32, u32) = match kind {
+        0 => (0x8058, 0x1908, 0x1401),
+        1 => (0x8229, 0x1903, 0x1401),
+        2 => (0x881a, 0x1908, 0x140b),
+        _ => (0x81a6, 0x1902, 0x1405),
+    };
+    var new: Texture = Texture(
+        id: 0,
+        width: Int.saturate(width),
+        height: Int.saturate(height),
+        form: form,
+        of: of,
+        kind: kind,
+    );
+    unsafe("OpenGL writes one number, and gets no bytes yet") {
+        gl_gen_textures(1, PtrMut.from(&mut new.id));
+        gl_bind_texture(0x0de1, new.id);
+        gl_tex_image2_d(0x0de1, 0, inner, new.width, new.height, 0, form, of, Ptr.null());
+        let near: Int = smooth != 0 and kind != 3 ? 0x2601 : 0x2600;
+        let edge: Int = repeats != 0 ? 0x2901 : 0x812f;
+        for (what, how) in [(0x2801_u32, near), (0x2800, near), (0x2802, edge), (0x2803, edge)] {
+            gl_tex_parameteri(0x0de1, what, how);
+        }
+    }
+    k.textures.push(new);
+    return u32.truncate(k.textures.len());
+}
+
+@export("page_paint")
+extern "c" fn paint(
+    texture: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    from: Ptr[u8],
+    bytes: usize,
+) effects [io, trap] {
+    let k: static &mut Known = known();
+    let t: &mut Texture = at(&mut k.textures, texture, "texture");
+    if u64.from(width) * u64.from(height) * (t.kind == 1 ? 1 : 4) > u64.from(bytes) {
+        trap("a texture gets fewer bytes than it has points");
+    }
+    unsafe("there are enough bytes") {
+        gl_bind_texture(0x0de1, t.id);
+        gl_pixel_storei(0x0cf5, 1);
+        gl_tex_sub_image2_d(
+            0x0de1,
+            0,
+            Int.saturate(x),
+            Int.saturate(y),
+            Int.saturate(width),
+            Int.saturate(height),
+            t.form,
+            t.of,
+            from,
+        );
+    }
+}
+
+@export("page_target")
+extern "c" fn target(texture: u32, depth: u32) effects [alloc, io, trap] -> u32 {
+    let k: static &mut Known = known();
+    let t: &mut Texture = at(&mut k.textures, texture, "texture");
+    var new: Target = Target(id: 0, width: t.width, height: t.height);
+    unsafe("OpenGL writes one number at a time") {
+        k.gl.gen_framebuffers(1, PtrMut.from(&mut new.id));
+        k.gl.bind_framebuffer(0x8d40, new.id);
+        k.gl.framebuffer_texture2_d(0x8d40, t.kind == 3 ? 0x8d00 : 0x8ce0, 0x0de1, t.id, 0);
+        if depth != 0 and t.kind != 3 {
+            var own: u32 = 0;
+            k.gl.gen_renderbuffers(1, PtrMut.from(&mut own));
+            k.gl.bind_renderbuffer(0x8d41, own);
+            k.gl.renderbuffer_storage(0x8d41, 0x81a6, t.width, t.height);
+            k.gl.framebuffer_renderbuffer(0x8d40, 0x8d00, 0x8d41, own);
+        }
+        if k.gl.check_framebuffer_status(0x8d40) != 0x8cd5 {
+            trap("this graphics card cannot draw to such a texture");
+        }
+    }
+    k.targets.push(new);
+    return u32.truncate(k.targets.len());
+}
+
+@export("page_draw_to")
+extern "c" fn draw_to(target: u32) effects [io, trap] {
+    let k: static &mut Known = known();
+    unsafe("this takes numbers only") {
+        if target == 0 {
+            k.gl.bind_framebuffer(0x8d40, 0);
+            gl_viewport(0, 0, Int.saturate(size().0), Int.saturate(size().1));
+        } else {
+            let t: &mut Target = at(&mut k.targets, target, "target");
+            k.gl.bind_framebuffer(0x8d40, t.id);
+            gl_viewport(0, 0, t.width, t.height);
+        }
+    }
+}
+
+@export("page_clear")
+extern "c" fn clear(red: f32, green: f32, blue: f32, alpha: f32) effects [io] {
+    unsafe("this takes numbers only") {
+        gl_depth_mask(1);
+        gl_clear_color(red, green, blue, alpha);
+        gl_clear(0x4100);
+    }
+}
+
+@export("page_rules")
+extern "c" fn rules(depth: u32, blend: u32, front: u32) effects [io] {
+    unsafe("this takes numbers only") {
+        for (what, on) in [(0x0b71_u32, depth), (0x0be2, blend), (0x0b44, front)] {
+            if on != 0 {
+                gl_enable(what);
+            } else {
+                gl_disable(what);
+            }
+        }
+        // What lets something shine through does not hide what is drawn later.
+        gl_depth_mask(blend == 0 ? 1 : 0);
+        gl_blend_func(0x0302, blend == 2 ? 1 : 0x0303);
+    }
+}
+
+@export("page_draw")
+extern "c" fn draw(mesh: u32, shader: u32, first: u32, count: u32, times: u32) effects [io, trap] {
+    let k: static &mut Known = known();
+    unsafe("this takes numbers only, and OpenGL draws nothing behind the end of what it has") {
+        k.gl.use_program(at(&mut k.shaders, shader, "shader").0);
+        k.gl.bind_vertex_array(at(&mut k.meshes, mesh, "mesh").array);
+        k.gl.draw_arrays_instanced(
+            4,
+            Int.saturate(first),
+            Int.saturate(count),
+            Int.saturate(times),
+        );
+    }
+}

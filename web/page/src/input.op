@@ -75,8 +75,14 @@ pub enum Key {
 
 const COUNT: usize = 67;
 
-/// What has happened. Bit 0: it is down. Bit 1: it went down since the last picture. Bit 2: it went up.
+/// What has happened. Bit 0: it is down. Bit 1: it went down since the last picture. Bit 2: it went up. Bit 3: it is held, and the
+/// system repeats it as it does in a text.
 static var KEYS: [u8; COUNT] = [0; COUNT];
+
+/// The characters that were typed since the last picture, and how many they are.
+static var TYPED: [u32; 1024] = [0; 1024];
+
+static var TYPED_COUNT: usize = 0;
 
 static var MOUSE: Mouse = Mouse(x: 0.0, y: 0.0, across: 0.0, down: 0.0, wheel: 0.0);
 
@@ -116,6 +122,22 @@ pub fn was_pressed(key: Key) effects [] -> bool {
     return (state(key) & 2) != 0;
 }
 
+/// Whether it was pressed, or is held long enough to be repeated: for keys that move a cursor or remove characters.
+pub fn was_repeated(key: Key) effects [] -> bool {
+    return (state(key) & 10) != 0;
+}
+
+/// What was typed or pasted since the last picture, with the characters of the keyboard that the player has. A line break is `\n`.
+pub fn typed() effects [alloc, trap] -> String {
+    var out: String = String.new();
+    unsafe("the program has one thread, and the borrow ends here") {
+        for c in TYPED.span()[0..TYPED_COUNT.min(1024)] {
+            out.push(char.try_from(*c) orelse continue);
+        }
+    }
+    return out;
+}
+
 pub fn was_released(key: Key) effects [] -> bool {
     return (state(key) & 4) != 0;
 }
@@ -134,14 +156,15 @@ pub fn sticks() effects [] -> [f64; 4] {
 }
 
 /// The page calls this when something happens. `kind` is 0 for something that is pressed or, with 0 in `x`, no longer; 1 for
-/// the mouse, with its place; 2 for how far it has moved; 3 for its wheel; and 4 for a stick.
+/// the mouse, with its place; 2 for how far it has moved; 3 for its wheel; 4 for a stick; 5 for a character; and 6 for a key that is
+/// repeated.
 @export("page_event")
 extern "c" fn event(kind: u32, number: u32, x: f64, y: f64) effects [] {
     unsafe("the page calls one function at a time, and the borrows end here") {
         match kind {
             0 => {
                 let key: &mut u8 = KEYS.span_mut().get_mut(usize.from(number)) orelse return;
-                *key = x != 0.0 ? *key | 3 : (*key & 2) | 4;
+                *key = x != 0.0 ? *key | 3 : (*key & 10) | 4;
             }
             1 => {
                 MOUSE.x = x;
@@ -153,6 +176,13 @@ extern "c" fn event(kind: u32, number: u32, x: f64, y: f64) effects [] {
             }
             3 => {
                 MOUSE.wheel += x;
+            }
+            5 => {
+                *(TYPED.span_mut().get_mut(TYPED_COUNT) orelse return) = number;
+                TYPED_COUNT = TYPED_COUNT.wrapping_add(1);
+            }
+            6 => {
+                *(KEYS.span_mut().get_mut(usize.from(number)) orelse return) |= 8;
             }
             _ => {
                 *(STICKS.span_mut().get_mut(usize.from(number)) orelse return) = x;
@@ -168,6 +198,7 @@ extern "c" fn done() effects [] {
         for key in KEYS.span_mut() {
             *key &= 1;
         }
+        TYPED_COUNT = 0;
         MOUSE.across = 0.0;
         MOUSE.down = 0.0;
         MOUSE.wheel = 0.0;

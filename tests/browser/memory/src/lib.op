@@ -55,7 +55,7 @@ impl Program for Test {
         );
         let m: input.Mouse = input.mouse();
         page.log(
-            f"{self.count} after {seconds}: {down} {pressed} {released}, the mouse at {m.x} {m.y} went {m.across}, the last key {input.is_down(Key.pad_right)}",
+            f"{self.count} after {seconds}: {down} {pressed} {released}, the mouse at {m.x} {m.y} went {m.across}, the last key {input.is_down(Key.pad_right)}, typed {input.typed()}{input.was_repeated(Key.space) ? " again" : ""}",
         );
         if self.count == 4 {
             let list: Vec[u32] = Vec.new();

@@ -399,7 +399,12 @@ return facts(r, true);
 }) orelse String.new();
 let a = &f.attributes;
 let hosted: bool = u.m.target.hosted();
-var attributes: String = String.from(hosted ? "nounwind uwtable \"probe-stack\"=\"inline-asm\"" : "nounwind");
+let value: static str = match hosted {
+true if u.m.target.is_windows() => "nounwind uwtable",
+true => "nounwind uwtable \"probe-stack\"=\"inline-asm\"",
+false => "nounwind",
+};
+var attributes: String = String.from(value);
 var holds2: bool = not hosted;
 if not holds2 {
 var list2: Vec[&Inst] = Vec.new();

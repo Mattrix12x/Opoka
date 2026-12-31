@@ -171,10 +171,10 @@ fn the_package_for_pages_works() {
     let place = Place::new("page");
     let out = place.name("memory.wasm");
     let want = "0 numbers are wrong\nnothing is kept\nżaba 42\nmemory is used again\n\
-        1 after 0.25: true true false, the mouse at 30.0 40.0 went 11.0, the last key false\n\
-        2 after 0.25: false false true, the mouse at 30.0 40.0 went 0.0, the last key true\n\
-        3 after 0.25: false false false, the mouse at 30.0 40.0 went 0.0, the last key true\n\
-        4 after 0.25: false false false, the mouse at 30.0 40.0 went 0.0, the last key true\n\
+        1 after 0.25: true true false, the mouse at 30.0 40.0 went 11.0, the last key false, typed  again\n\
+        2 after 0.25: false false true, the mouse at 30.0 40.0 went 0.0, the last key true, typed \n\
+        3 after 0.25: false false false, the mouse at 30.0 40.0 went 0.0, the last key true, typed ż🐍\n\
+        4 after 0.25: true true false, the mouse at 30.0 40.0 went 0.0, the last key true, typed  again\n\
         index out of bounds at alloc.vec:";
     for way in [&[][..], &["--release"]] {
         assert_eq!(opc(&[&["build", "--shared", "--target", "wasm64-none", "-o", &out], way, &["browser/memory"]].concat()), (0, String::new()));

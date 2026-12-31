@@ -85,7 +85,7 @@ too late. The history before the first publication is not here; [CHANGELOG.md](C
 | [compiler/](compiler/) | The Rust workspace: the compiler, the protocol server and `opc` |
 | [stdlib/](stdlib/) | The library in Opoka: `core`, `alloc`, `std`, and the packages `json`, `parse`, `compress`, `crypto` and `unicode` |
 | [examples/](examples/) | Programs that run, with what they write |
-| [web/](web/) | For programs in a browser: the package `page`, its side in JavaScript, and `make.py`, which makes one HTML file |
+| [web/](web/) | For programs with pictures and sound, in a browser or in a window: the package `page`, its two other sides (`host.js`, `page_windows`), and `make.py`, which makes one HTML file or one `.exe` |
 | [tests/](tests/) | Tests in Opoka, and tools that compare Opoka with Rust |
 | [benchmarks/](benchmarks/) | Kernels in Opoka and C, and a search for better decisions of the optimiser |
 | [selfhost/](selfhost/) | The compiler in Opoka, which compiles itself ([docs/SELFHOSTING.md](docs/SELFHOSTING.md)) |
@@ -115,6 +115,7 @@ opc lsp                                # the language server for editors
 opc emit examples/hello.op             # the program as LIR, close to the machine; --mir shows its graphs
 opc build --target aarch64-linux -o hello examples/hello.op   # for another machine; `opc targets` lists them
 opc build --shared --target wasm64-none -o NAME.wasm FILE...   # a module for a page in a browser
+opc build --target x86_64-windows -o hello.exe FILE...   # for Windows, also from Linux; `--window` for programs without a console
 opc build --shared -o libname.so FILE...   # a library for C programs; also --archive and --object
 opc bind zlib.h -o zlib.op             # declarations from a C header (needs Clang); then `opc run main.op zlib.op -l z`
 opc header FILE... -o name.h           # a C header for what the files export
@@ -123,8 +124,8 @@ opc guide                              # the language in a few pages, enough to 
 opc serve                              # the AI Interaction Protocol on standard input and output
 ```
 
-On Windows, in PowerShell, one line at a time. There is no native code yet, so no `build`, `--native` or
-`--release`; `emit --release` should work, but nobody has tried it:
+On Windows, in PowerShell, one line at a time. `build`, `--native` and `--release` need LLVM there (`clang` and `lld-link`); so far they have
+only been tried on Linux with `--target x86_64-windows`:
 
 ```powershell
 cd compiler

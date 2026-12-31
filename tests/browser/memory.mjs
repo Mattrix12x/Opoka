@@ -30,8 +30,9 @@ try {
     const space = KEYS.indexOf("Space");
     frame([0, space, 1, 0], [1, 0, 30, 40], [2, 0, 5, 0], [2, 0, 6, 0]);
     frame([0, space, 0, 0], [0, KEYS.length - 1, 1, 0], [0, 4000000000, 1, 0], [4, 99, 1, 0]);
-    frame();
-    frame();
+    // "ż", what is no character, and one more; then a key that is held.
+    frame([5, 0x17c, 0, 0], [5, 0xd800, 0, 0], [5, 0x1f40d, 0, 0]);
+    frame([0, space, 1, 0], [6, space, 0, 0], [6, 4000000000, 0, 0]);
 } catch (e) {
     console.log(e.message);
 }

@@ -23,7 +23,7 @@ real program, it has run on one kind of real processor, and its safety is tested
 | Backends | **Usable** | LLVM and Cranelift give the same results in every test, on x86-64 and on an emulated ARM. No ARM hardware has been used |
 | Standard library | **Usable** | All 20 topics of the directive are there. No TLS and HTTP; the cryptography has not been reviewed by anybody else |
 | Tools | **Usable** | Formatter, lints, packages, tests, measurements, documentation and a language server, in one program. The language server has never met a real editor, and there is no central place for packages |
-| Platforms | **Not ready** | Linux on x86-64 is good. ARM is emulated only. On Windows, programs run in the interpreter and not as machine code. macOS has never been tried |
+| Platforms | **Not ready** | Linux on x86-64 is good. ARM is emulated only. Programs for Windows are made since 2026-12-31 and tested in Wine. macOS has never been tried |
 | Documentation | **Ready** | A guide that teaches agents the language, whose programs are tests; specification, decisions with reasons, limits. All links and all files that it names are there |
 | Speed | **Ready** | As fast as Rust and C over 17 programs, with all checks (2026-12-27). Building again after a small change takes twice as long as in Rust |
 | Tests | **Usable** | 96.5 % of the compiler's lines are reached, and random programs are compared with Rust, GCC and Clang. All of it was written by the author of the compiler, and the parts that this review found broken were covered too |
@@ -80,7 +80,7 @@ Only what is missing or different is listed. Everything else that the directive 
 | 4 Compiler | — |
 | 5 Intermediate representation | — |
 | 6 Optimisation | Loops are not exchanged, nor data laid out again for caches. Vectors for loops, registers and the choice of instructions are LLVM's and Cranelift's |
-| 7 Targets | RISC-V was tried with a patch and is not part of the compiler. WebAssembly has 64-bit addresses only, so it does not run in Safari. No 32-bit addresses. No machine code on Windows and macOS |
+| 7 Targets | RISC-V was tried with a patch and is not part of the compiler. WebAssembly has 64-bit addresses only, so it does not run in Safari. No 32-bit addresses. Programs for Windows have no sockets. No machine code on macOS |
 | 8 Other languages | No `va_list`, no `long double`, no vectors as arguments, no headers of C++ |
 | 9 Library | No TLS, HTTP, LZ4, large whole numbers; tasks do not wait for sockets by themselves |
 | 10 Tools | One program instead of a directory `toolchain/`. Packages have no central place, workspaces or signatures |
@@ -99,13 +99,13 @@ The directive wants to know when the language can carry "serious downstream syst
 
 1. **Real use.** One program of some thousand lines that somebody needs, written by agents and used for weeks. Everything so far that was used for real
    (the translated compiler, the answers of agents) found mistakes that no test had found.
-2. **Real machines.** ARM hardware, and a PC that starts from it without a system. The emulator is known to be wrong in one place ([TARGETS.md](TARGETS.md), §9).
+2. **Real machines.** ARM hardware, and a PC that starts from it without a system. The emulator is known to be wrong in one place ([TARGETS.md](TARGETS.md), §11).
 3. **The rules for aliasing** (UNS-6), written precisely and checked by the interpreter. A kernel is mostly unsafe code, and this was the
    one kind of mistake in it that nothing found. *Done on the same day: TD-188.*
 4. **Closures that can be kept** in a list without a trait for each kind (`dyn Fn`). It is the most natural thing that Opoka refuses.
 5. **A second pair of eyes** on ownership and on cryptography: a model in Lean or Rocq, or a person who knows such systems.
 6. **A promise about versions.** Rules change almost every day. Before others build on it, a version has to stay.
-7. **Machine code on Windows**.
+7. **Machine code on Windows**. *Done on 2026-12-31: TD-194.*
 8. **E2**, to know whether the reason for all of this holds.
 
 Nothing on this list says that the design is wrong. The first two cost no new code at all.

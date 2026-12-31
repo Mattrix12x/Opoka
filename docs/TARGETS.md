@@ -2,7 +2,7 @@
 
 What Opoka programs can run on, what `opc` makes for each machine, and how to run a program where no
 operating system is. The rules of the language are in chapters 10 and 11 of the specification. Why things
-are as they are is in `TECHNICAL_DECISIONS.md`, TD-095 to TD-106.
+are as they are is in `TECHNICAL_DECISIONS.md`, TD-095 to TD-106 and TD-192 to TD-194.
 
 ## 1. The machines
 
@@ -17,12 +17,13 @@ compiler runs on.
 | `aarch64-none` | the same on 64-bit ARM | yes | on QEMU's machine `virt` |
 | `wasm64-none` | WebAssembly: pages in a browser, and other hosts (§9) | yes, with LLVM | in Node 22 |
 | `x86_64-kernel`, `aarch64-kernel` | code that is part of a kernel (§5) | yes | on both machines, and in Linux 6.8 |
-| `…-macos`, `…-windows` | | no: programs are checked and interpreted | |
+| `x86_64-windows` | programs for Windows 10 and 11 (§10) | yes, with LLVM | in Wine 9 |
+| `…-macos`, `aarch64-windows` | | no: programs are checked and interpreted | |
 
 No ARM hardware was at hand. Everything about ARM has been seen in an emulator only.
 
-Both ways to machine code, Cranelift and LLVM, make it for each of the six targets with registers. Cranelift does not write
-WebAssembly. The same tests run
+Both ways to machine code, Cranelift and LLVM, make it for the six targets with registers that are Linux or no system at all. Cranelift does not write
+WebAssembly, and nothing for Windows. The same tests run
 everywhere: 112 tests of the language and the library in each of three ways (as it is, optimised by Cranelift,
 optimised by LLVM), for both Linux targets and both targets without a system. `tests/tools/behaviour.py`
 compares random functions made of all operations with the interpreter of LIR, also for `aarch64-linux`.
@@ -37,13 +38,13 @@ A program can ask what it is for: `@cfg(os("none"))`, `@cfg(arch("aarch64"))`, `
 | `opc build` | an executable; without a system, an ELF file that a loader or an emulator starts (§3) |
 | `opc build --object` | an object file |
 | `opc build --archive` | a static library, `.a` |
-| `opc build --shared` | a library that programs load, `.so`; only with an operating system. For `wasm64-none`, a module that a page loads, `.wasm` |
+| `opc build --shared` | a library that programs load, `.so`; only with an operating system. For `wasm64-none`, a module that a page loads, `.wasm`; for Windows, a `.dll` |
 
 An object file and a library have what the program exports (`@export`, ATT-6), and show nothing else to a
 linker. Two Opoka libraries in one program do not disturb each other, even if both contain the same modules.
 `tests/ffi/library/` has two libraries and a C program that uses them.
 
-Files that end with `.o`, `.a` and `.s` can stand among the modules on the command line. They become part of
+Files that end with `.o`, `.a` and `.s`, and for Windows with `.obj`, `.lib` and `.dll`, can stand among the modules on the command line. They become part of
 what is made:
 
 ```sh
@@ -260,6 +261,8 @@ and with Clang for five ARM processors that QEMU can be.
 | `CC` | the same for the machine that the compiler runs on; otherwise `cc` |
 | `OPC_CLANG` | the Clang that compiles LLVM IR; otherwise `clang`. Version 16 or later |
 | `OPC_RUNNER` | what runs a program that this machine cannot run, with options |
+| `OPC_LLD` | LLVM's linker for Windows; otherwise `lld-link` |
+| `OPC_DLLS` | where the DLLs of Windows or of Wine are (§10) |
 
 For another machine, `opc` looks for GNU's compiler (`aarch64-linux-gnu-gcc`), and then for a `clang` with `ld.lld`.
 The programs of the tests are linked with both. Programs for another Linux run in `qemu-aarch64` without further options.
@@ -362,7 +365,50 @@ OPC_RUNNER="node --experimental-wasm-memory64 tests/browser/host.mjs" \
 `compiler/crates/opoka-driver/tests/browser.rs` runs all tests of the language in `tests/run` there, as they are and optimised, and
 compares how values travel to C with what Clang does.
 
-## 10. An error in QEMU
+## 10. Windows
+
+```sh
+opc build --target x86_64-windows --release -o hello.exe hello.op
+```
+
+makes a program that needs nothing else: no installer, no C library, no files of a compiler. A small one has 6 KB. It needs `clang` with LLVM's
+linker `lld-link`, and none of Microsoft's tools. All of this was done on Linux; `opc build` on Windows itself was not tried yet.
+
+- **What `std` asks a system for** is written in Opoka too, on top of `kernel32.dll` and `bcrypt.dll`: `stdlib/std/src/windows.op`. It gives the functions of
+  POSIX that `std.sys` calls, and `opc` adds those that a program uses. So files, directories, threads, locks, tasks, time and
+  random numbers are the same as on Linux. Texts are UTF-8 for the program and UTF-16 for Windows.
+- **DLLs** are asked for by name: `-l user32`, `link = ["user32"]` in `opoka.toml`, or the file itself, `opc build … main.op other.dll`. `opc` looks into the DLL
+  and makes the library that a linker wants. On Linux it looks into those of Wine; `OPC_DLLS` names other directories, separated as in `PATH`. A `NAME.lib` in a directory
+  of `-L` comes first.
+- `--window` makes a program that gets no console. If it traps and nobody can see its messages, a box shows the last of them.
+- `--stack SIZE` says how large the stack of `main` is, and 8 MiB otherwise.
+- `--shared` makes a DLL, and `--archive` a `.lib` for programs that are linked with it.
+- `opc run` and `opc test` start `wine` on Linux, or what `OPC_RUNNER` names.
+
+Structs of 1, 2, 4 or 8 bytes travel to C as a number and all others by their address, as Clang does it for `x86_64-pc-windows-msvc`.
+
+### Programs with a window
+
+A program that uses `web/page` (§9) becomes a program for Windows without a change. `web/page_windows` is then the other side: a window, OpenGL 3.3, sound,
+keys, the mouse, gamepads, and kept data in `%APPDATA%`. F11, or Alt and Enter, makes it as large as the screen.
+
+```sh
+python3 web/make.py --windows --opc compiler/target/release/opc web/waves waves.exe
+```
+
+`page.HAS_WINDOW` says where a program is, `page.close()` ends it, and `page.fill_screen` does what F11 does. `opc.live` works there too.
+
+### What is not there
+
+- `std.net`: every call fails, because Windows has sockets of its own kind.
+- Cranelift, `--debug` and assembly files. ARM.
+- Unwinding: a debugger does not see which function has called which.
+- A signature, so Windows warns about a program that comes from the internet.
+
+`compiler/crates/opoka-driver/tests/windows.rs` runs the examples, `tests/run` and `tests/hosted` in Wine, as they are and optimised, compares values with Clang's code, and
+opens a window. Wine is not Windows: what has been seen on Windows itself stands in `PROJECT_STATUS.md`.
+
+## 11. An error in QEMU
 
 `tests/native/threads.op` has a test for sequentially consistent accesses: two threads each store to one place and read the
 other one, and at least one of them must see the other's store. In `qemu-aarch64` 8.2.2 this fails for code that LLVM

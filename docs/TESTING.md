@@ -189,7 +189,7 @@ After the rules for static data and for stores had changed (TD-184), the campaig
 
 ## 9. What this does not show
 
-- ARM has been seen only in an emulator, and machine code on Windows not at all.
+- ARM has been seen only in an emulator, and programs for Windows are tested in Wine, which is not Windows.
 - The interpreter knows no assembly and few functions of the system, so programs with them are not watched for what is undefined.
 - Programs at random have no `unsafe` code, and use a small part of the library. Threads are tested with programs written by hand.
 - Whoever wrote the compiler wrote the tests. Second opinions from other compilers and libraries are there because of that.
