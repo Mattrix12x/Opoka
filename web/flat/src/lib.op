@@ -1,0 +1,388 @@
+//! Flat drawing over a picture: text, boxes, lines and pictures, for menus and everything else that somebody reads. Places are in points
+//! from the left upper corner. What is drawn later covers what was drawn before.
+//!
+//!     let sheet: Sheet = Sheet.new(flat.MONO) orelse trap("the font is damaged");
+//!     sheet.begin(width, height);
+//!     sheet.block(20.0, 20.0, 300.0, 60.0, 12.0, [0.0, 0.0, 0.0, 0.7]);
+//!     sheet.text(36.0, 34.0, 24.0, [1.0, 1.0, 1.0, 1.0], "Hello");
+//!     sheet.end();
+
+use alloc.map.HashMap;
+use core.build;
+use flat.font.Font;
+use flat.font.Letter;
+use page.picture;
+use page.picture.Blend;
+use page.picture.Kind;
+use page.picture.Mesh;
+use page.picture.Shader;
+use page.picture.Texture;
+
+/// JetBrains Mono, whose letters are all equally wide. It has the letters of Latin alphabets, arrows, and lines for tables. Its licence is
+/// the SIL Open Font License, in `fonts/OFL.txt`.
+pub const MONO: static Span[u8] = build.embed("fonts/JetBrainsMono-Regular.ttf");
+
+const VERTEX: static Span[u8] = build.embed("shaders/flat.vert");
+
+const FRAGMENT: static Span[u8] = build.embed("shaders/flat.frag");
+
+/// Red, green, blue and how much it covers, from 0 to 1.
+pub type Colour = [f32; 4];
+
+/// The letters that were drawn are kept in a texture of so many points in each direction.
+const SIDE: usize = 1024;
+
+/// What a corner is made of: its place, its place in a texture, a colour and a shape.
+const NUMBERS: usize = 12;
+
+/// Where a letter is in the texture.
+@derive(Copy, Clone)
+struct Slot {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    left: i32,
+    top: i32,
+}
+
+/// Collects what is drawn, and draws it all at once.
+pub struct Sheet {
+    fonts: Vec[Font],
+    /// The font for what is written from now on.
+    pub font: usize,
+    shader: Shader,
+    mesh: Mesh,
+    letters: Texture,
+    image: Option[Texture],
+    corners: Vec[f32],
+    slots: HashMap[(u32, u32), Slot],
+    /// Where the next letter goes, and how high the row of letters is.
+    next: (usize, usize),
+    row: usize,
+    size: (f32, f32),
+    inside: [f32; 4],
+}
+
+impl Sheet {
+    /// `none` if the bytes are no TrueType font.
+    pub fn new(font: static Span[u8]) effects [alloc, io, trap] -> Option[Sheet] {
+        let first: Font = Font.read(font) orelse return Option.none;
+        var fonts: Vec[Font] = Vec.new();
+        fonts.push(first);
+        return Option.some(
+            Sheet(
+                fonts: fonts,
+                font: 0,
+                shader: Shader.new(VERTEX, FRAGMENT),
+                mesh: Mesh.new("2244", ""),
+                letters: Texture.new(
+                    u32.truncate(SIDE),
+                    u32.truncate(SIDE),
+                    Kind.grey,
+                    false,
+                    false,
+                ),
+                image: Option.none,
+                corners: Vec.new(),
+                slots: HashMap.new(),
+                next: (0, 0),
+                row: 0,
+                size: (1.0, 1.0),
+                inside: [0.0; 4],
+            ),
+        );
+    }
+
+    /// Adds a font, and gives the number for `font`.
+    pub fn add_font(&mut self, font: static Span[u8]) effects [alloc, trap] -> Option[usize] {
+        let more: Font = Font.read(font) orelse return Option.none;
+        self.fonts.push(more);
+        return Option.some(self.fonts.len() - 1);
+    }
+
+    /// Begins to draw to what is so many points wide and high.
+    pub fn begin(&mut self, width: f32, height: f32) effects [] {
+        self.corners.clear();
+        self.size = (width.max(1.0), height.max(1.0));
+        self.inside = [0.0, 0.0, width, height];
+    }
+
+    /// Draws what was collected. Afterwards, `picture.rules` have to be given again.
+    pub fn end(&mut self) effects [io, trap] {
+        self.flush();
+    }
+
+    /// From now on, only what is inside of this box can be seen.
+    pub fn clip(&mut self, x: f32, y: f32, width: f32, height: f32) effects [io, trap] {
+        self.flush();
+        self.inside = [x, y, x + width, y + height];
+    }
+
+    /// Everything can be seen again.
+    pub fn unclip(&mut self) effects [io, trap] {
+        self.clip(0.0, 0.0, self.size.0, self.size.1);
+    }
+
+    fn flush(&mut self) effects [io, trap] {
+        if self.corners.is_empty() {
+            return;
+        }
+        picture.rules(false, Blend.mix, false);
+        self.mesh.fill(self.corners.span());
+        self.shader.set("size", [self.size.0, self.size.1].span());
+        self.shader.set("inside", self.inside.span());
+        self.shader.set_texture("letters", 0, self.letters);
+        self.shader.set_texture("image", 1, self.image orelse self.letters);
+        self.mesh.draw(self.shader, 0, u32.truncate(self.corners.len() / NUMBERS));
+        self.corners.clear();
+    }
+
+    /// Two triangles. `from` and `to` are the corners in a texture or around the middle.
+    fn put(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        from: (f32, f32),
+        to: (f32, f32),
+        colour: Colour,
+        shape: [f32; 4],
+    ) effects [alloc, trap] {
+        for (right, down) in [
+            (false, false),
+            (true, false),
+            (true, true),
+            (false, false),
+            (true, true),
+            (false, true),
+        ] {
+            self.corners.extend(
+                [
+                    right ? x + width : x,
+                    down ? y + height : y,
+                    right ? to.0 : from.0,
+                    down ? to.1 : from.1,
+                ],
+            );
+            self.corners.extend(colour);
+            self.corners.extend(shape);
+        }
+    }
+
+    /// Where a letter is in the texture. If it is new, it is drawn there.
+    fn slot(&mut self, font: Font, letter: u32, size: f32) effects [alloc, io, trap] -> Slot {
+        // Sizes that differ by less than a quarter of a point look the same.
+        let quarter: u32 = u32.saturate((size * 4.0).round()).clamp(1, 8000);
+        let key: (u32, u32) = (letter, quarter * 256 + u32.truncate(self.font));
+        match self.slots.get(key) {
+            Option.some(known) => {
+                return *known;
+            }
+            Option.none => {
+            }
+        }
+        let new: Letter = font.draw(letter, f32.round_from(quarter) / 4.0);
+        if new.width == 0 or new.width >= SIDE or new.height >= SIDE {
+            let none: Slot = Slot(x: 0, y: 0, width: 0, height: 0, left: 0, top: 0);
+            self.slots.insert(key, none);
+            return none;
+        }
+        if self.next.0 + new.width + 1 > SIDE {
+            self.next = (0, self.next.1 + self.row + 1);
+            self.row = 0;
+        }
+        if self.next.1 + new.height + 1 > SIDE {
+            // There is no room: what was collected is drawn, and then all letters are forgotten.
+            self.flush();
+            self.slots.clear();
+            self.next = (0, 0);
+            self.row = 0;
+        }
+        let slot: Slot = Slot(
+            x: self.next.0,
+            y: self.next.1,
+            width: new.width,
+            height: new.height,
+            left: new.left,
+            top: new.top,
+        );
+        self.letters.paint(
+            u32.truncate(slot.x),
+            u32.truncate(slot.y),
+            u32.truncate(slot.width),
+            u32.truncate(slot.height),
+            new.points.span(),
+        );
+        self.slots.insert(key, slot);
+        self.next.0 += new.width + 1;
+        self.row = self.row.max(new.height);
+        return slot;
+    }
+
+    /// Writes one line, whose upper left corner is at a place, and says how wide it is.
+    @discardable
+    pub fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        size: f32,
+        colour: Colour,
+        text: str,
+    ) effects [alloc, io, trap] -> f32 {
+        let font: Font = self.fonts[self.font];
+        let line: f32 = (y + font.ascent(size)).round();
+        var pen: f32 = x;
+        for c in text.chars() {
+            let letter: u32 = font.letter(c);
+            let s: Slot = self.slot(font, letter, size);
+            if s.width > 0 {
+                // Each point of the letter falls on one of the picture, so it stays sharp.
+                let (left, top): (f32, f32) = (
+                    pen.round() + f32.round_from(s.left),
+                    line + f32.round_from(s.top),
+                );
+                let whole: f32 = f32.round_from(SIDE);
+                let from: (f32, f32) = (f32.round_from(s.x) / whole, f32.round_from(s.y) / whole);
+                let to: (f32, f32) = (
+                    f32.round_from(s.x + s.width) / whole,
+                    f32.round_from(s.y + s.height) / whole,
+                );
+                self.put(
+                    left,
+                    top,
+                    f32.round_from(s.width),
+                    f32.round_from(s.height),
+                    from,
+                    to,
+                    colour,
+                    [0.0, 0.0, 0.0, -1.0],
+                );
+            }
+            pen += font.advance(letter, size);
+        }
+        return pen - x;
+    }
+
+    /// How wide a line of text is.
+    pub fn width(&self, text: str, size: f32) -> f32 {
+        let font: &Font = &self.fonts[self.font];
+        var sum: f32 = 0.0;
+        for c in text.chars() {
+            sum += font.advance(font.letter(c), size);
+        }
+        return sum;
+    }
+
+    /// How far one line is from the next one.
+    pub fn line(&self, size: f32) -> f32 {
+        return self.fonts[self.font].line(size);
+    }
+
+    /// Writes a text in lines that are at most `room` wide, and says how high they are together. A line ends at a line break, and before
+    /// a word that does not fit.
+    @discardable
+    pub fn paragraph(
+        &mut self,
+        x: f32,
+        y: f32,
+        room: f32,
+        size: f32,
+        colour: Colour,
+        text: str,
+    ) effects [alloc, io, trap] -> f32 {
+        let high: f32 = self.line(size);
+        var down: f32 = 0.0;
+        for part in text.split('\n') {
+            var line: String = String.new();
+            for word in part.split(' ') {
+                let before: usize = line.len();
+                if before > 0 {
+                    line.push(' ');
+                }
+                line.push_str(word);
+                if before > 0 and self.width(line.as_str(), size) > room {
+                    line.truncate(before);
+                    self.text(x, y + down, size, colour, line.as_str());
+                    down += high;
+                    line = String.from(word);
+                }
+            }
+            self.text(x, y + down, size, colour, line.as_str());
+            down += high;
+        }
+        return down;
+    }
+
+    /// A box that is filled, with round corners if `radius` is more than 0.
+    pub fn block(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        colour: Colour,
+    ) effects [alloc, trap] {
+        self.shape(x, y, width, height, radius, 0.0, colour);
+    }
+
+    /// Only the edge of a box, `thick` points inside of it.
+    pub fn frame(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        thick: f32,
+        colour: Colour,
+    ) effects [alloc, trap] {
+        self.shape(x, y, width, height, radius, thick.max(0.01), colour);
+    }
+
+    fn shape(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        thick: f32,
+        colour: Colour,
+    ) effects [alloc, trap] {
+        if width <= 0.0 or height <= 0.0 {
+            return;
+        }
+        let (a, b): (f32, f32) = (width / 2.0, height / 2.0);
+        // One point more on each side has room for the smooth edge.
+        self.put(
+            x - 1.0,
+            y - 1.0,
+            width + 2.0,
+            height + 2.0,
+            (-a - 1.0, -b - 1.0),
+            (a + 1.0, b + 1.0),
+            colour,
+            [a, b, radius.clamp(0.0, a.min(b)), thick],
+        );
+    }
+
+    /// A picture. A colour other than white changes its colours.
+    pub fn image(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        texture: Texture,
+        colour: Colour,
+    ) effects [alloc, io, trap] {
+        if self.image != Option.some(texture) {
+            self.flush();
+            self.image = Option.some(texture);
+        }
+        self.put(x, y, width, height, (0.0, 0.0), (1.0, 1.0), colour, [0.0, 0.0, 0.0, -2.0]);
+    }
+}

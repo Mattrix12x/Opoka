@@ -1,5 +1,10 @@
 # Changelog
 
+## 2027-01-01: Text over a picture
+
+- **The package `web/flat`** draws text from TrueType fonts, boxes, lines and pictures over what `web/page` shows, in a browser and in a window.
+- Mended: `x.clamp(0.0, 1.0)`, `signum`, `rem_euclid` and `div_euclid`, which whole numbers have too, were unknown for `f32` and `f64`, if nothing else in the program came from `core.math`.
+
 ## 2026-12-31: Programs for Windows
 
 Decision: TD-194.

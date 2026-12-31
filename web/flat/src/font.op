@@ -1,0 +1,572 @@
+//! Letters from TrueType fonts: what a file says about them, and their shapes as points between 0 and 255. A file with mistakes gives
+//! wrong or empty letters, and does nothing worse.
+
+/// A font. The bytes are those of a `.ttf` file with outlines of the kind `glyf`, as `core.build.embed` gives them.
+@derive(Copy, Clone)
+pub struct Font {
+    data: static Span[u8],
+    /// Units for the height of a letter.
+    units: f32,
+    ascent: f32,
+    descent: f32,
+    gap: f32,
+    /// How many letters have a width of their own.
+    wide: usize,
+    long_places: bool,
+    glyf: usize,
+    loca: usize,
+    hmtx: usize,
+    map: usize,
+    map_kind: usize,
+}
+
+/// A letter as a picture: how far its left upper corner is from the place on the line, and the rows from the top.
+pub struct Letter {
+    pub left: i32,
+    pub top: i32,
+    pub width: usize,
+    pub height: usize,
+    pub points: Vec[u8],
+}
+
+/// A number of two bytes, the higher one first. Behind the end there are zeros.
+fn two(data: Span[u8], at: usize) effects [] -> usize {
+    let high: u8 = *(data.get(at) orelse return 0);
+    let low: u8 = *(data.get(at.wrapping_add(1)) orelse return 0);
+    return usize.from(u16.from_be_bytes([high, low]));
+}
+
+fn signed(data: Span[u8], at: usize) effects [] -> i32 {
+    return i32.from(i16.truncate(two(data, at)));
+}
+
+/// A number between -2 and 2.
+fn part(data: Span[u8], at: usize) effects [] -> f32 {
+    return number(data, at) / 16384.0;
+}
+
+fn number(data: Span[u8], at: usize) effects [] -> f32 {
+    return f32.round_from(signed(data, at));
+}
+
+fn four(data: Span[u8], at: usize) effects [] -> usize {
+    return two(data, at).wrapping_mul(0x1_0000).wrapping_add(two(data, at.wrapping_add(2)));
+}
+
+/// Where a part of the file begins.
+fn table(data: Span[u8], name: Span[u8]) -> Option[usize] {
+    for i in 0..two(data, 4) {
+        let entry: usize = 12 + 16 * i;
+        if entry + 16 <= data.len() and data[entry..entry + 4] == name {
+            let at: usize = four(data, entry + 8);
+            return at < data.len() ? Option.some(at) : Option.none;
+        }
+    }
+    return Option.none;
+}
+
+impl Font {
+    /// Reads what is needed for all letters. `none` if this is no such font.
+    pub fn read(data: static Span[u8]) -> Option[Font] {
+        let head: usize = table(data, b"head") orelse return Option.none;
+        let hhea: usize = table(data, b"hhea") orelse return Option.none;
+        let cmap: usize = table(data, b"cmap") orelse return Option.none;
+        let glyf: usize = table(data, b"glyf") orelse return Option.none;
+        let loca: usize = table(data, b"loca") orelse return Option.none;
+        let hmtx: usize = table(data, b"hmtx") orelse return Option.none;
+        let units: usize = two(data, head + 18);
+        if units == 0 {
+            return Option.none;
+        }
+        // The table with the most characters: 12 has all of them, and 4 those of 16 bits.
+        var map: usize = 0;
+        var map_kind: usize = 0;
+        for i in 0..two(data, cmap + 2) {
+            let at: usize = cmap + four(data, cmap + 8 + 8 * i);
+            let kind: usize = two(data, at);
+            if (kind == 4 or kind == 12) and kind > map_kind {
+                map = at;
+                map_kind = kind;
+            }
+        }
+        if map_kind == 0 {
+            return Option.none;
+        }
+        return Option.some(
+            Font(
+                data: data,
+                units: f32.round_from(units),
+                ascent: number(data, hhea + 4),
+                descent: number(data, hhea + 6),
+                gap: number(data, hhea + 8),
+                wide: two(data, hhea + 34).max(1),
+                long_places: two(data, head + 50) != 0,
+                glyf: glyf,
+                loca: loca,
+                hmtx: hmtx,
+                map: map,
+                map_kind: map_kind,
+            ),
+        );
+    }
+
+    /// The number of the letter for a character. 0 is the one for characters that the font does not have.
+    pub fn letter(&self, c: char) -> u32 {
+        let code: usize = usize.truncate(u32.from(c));
+        let d: Span[u8] = self.data;
+        if self.map_kind == 12 {
+            var low: usize = 0;
+            var high: usize = four(d, self.map + 12).min(d.len() / 12);
+            while low < high {
+                let middle: usize = (low + high) / 2;
+                let group: usize = self.map + 16 + 12 * middle;
+                if code < four(d, group) {
+                    high = middle;
+                } else if code > four(d, group + 4) {
+                    low = middle + 1;
+                } else {
+                    return u32.truncate(four(d, group + 8) + code - four(d, group));
+                }
+            }
+            return 0;
+        }
+        if code > 0xffff {
+            return 0;
+        }
+        let twice: usize = two(d, self.map + 6);
+        let ends: usize = self.map + 14;
+        for i in 0..twice / 2 {
+            if code > two(d, ends + 2 * i) {
+                continue;
+            }
+            let start: usize = two(d, ends + 2 + twice + 2 * i);
+            if code < start {
+                return 0;
+            }
+            let delta: usize = two(d, ends + 2 + 2 * twice + 2 * i);
+            let range: usize = ends + 2 + 3 * twice + 2 * i;
+            let offset: usize = two(d, range);
+            if offset == 0 {
+                return u32.truncate((code + delta) & 0xffff);
+            }
+            let found: usize = two(d, range + offset + 2 * (code - start));
+            return found == 0 ? 0 : u32.truncate((found + delta) & 0xffff);
+        }
+        return 0;
+    }
+
+    /// How far the next letter is, for letters of a size.
+    pub fn advance(&self, letter: u32, size: f32) -> f32 {
+        let i: usize = usize.from(letter).min(self.wide - 1);
+        return f32.round_from(two(self.data, self.hmtx + 4 * i)) * size / self.units;
+    }
+
+    /// How far the line that letters stand on is from the top of a line of text.
+    pub fn ascent(&self, size: f32) effects [] -> f32 {
+        return self.ascent * size / self.units;
+    }
+
+    /// How far one line of text is from the next one.
+    pub fn line(&self, size: f32) effects [] -> f32 {
+        return (self.ascent - self.descent + self.gap) * size / self.units;
+    }
+
+    /// Where a letter is in the file, and where it ends.
+    fn place(&self, letter: usize) -> (usize, usize) {
+        let d: Span[u8] = self.data;
+        if self.long_places {
+            return (
+                self.glyf + four(d, self.loca + 4 * letter),
+                self.glyf + four(d, self.loca + 4 * letter + 4),
+            );
+        }
+        return (
+            self.glyf + 2 * two(d, self.loca + 2 * letter),
+            self.glyf + 2 * two(d, self.loca + 2 * letter + 2),
+        );
+    }
+
+    /// The shape of a letter. A space has no points.
+    pub fn draw(&self, letter: u32, size: f32) effects [alloc, trap] -> Letter {
+        var lines: Vec[[f32; 4]] = Vec.new();
+        let scale: f32 = size / self.units;
+        self.outline(letter, [scale, 0.0, 0.0, scale, 0.0, 0.0], 0, &mut lines);
+        var left: f32 = 1.0e9;
+        var top: f32 = 1.0e9;
+        var right: f32 = -1.0e9;
+        var bottom: f32 = -1.0e9;
+        for l in &lines {
+            left = left.min(l[0]).min(l[2]);
+            right = right.max(l[0]).max(l[2]);
+            top = top.min(l[1]).min(l[3]);
+            bottom = bottom.max(l[1]).max(l[3]);
+        }
+        if lines.is_empty() or right - left > 2000.0 or bottom - top > 2000.0 {
+            return Letter(left: 0, top: 0, width: 0, height: 0, points: Vec.new());
+        }
+        let (x, y): (f32, f32) = (left.floor(), top.floor());
+        let width: usize = usize.saturate((right - x).ceil()).max(1);
+        let height: usize = usize.saturate((bottom - y).ceil()).max(1);
+        // Each line adds to the points how much of them lies to the right of it, and the sum from the left is what is inside.
+        var cover: Vec[f32] = Vec.filled((width + 2) * height, 0.0);
+        for l in &lines {
+            add_line(&mut cover, width + 2, height, [l[0] - x, l[1] - y, l[2] - x, l[3] - y]);
+        }
+        var points: Vec[u8] = Vec.new();
+        for row in 0..height {
+            var sum: f32 = 0.0;
+            for i in 0..width {
+                sum += cover[row * (width + 2) + i];
+                points.push(u8.saturate(sum.abs().min(1.0) * 255.0 + 0.5));
+            }
+        }
+        return Letter(
+            left: i32.saturate(x),
+            top: i32.saturate(y),
+            width: width,
+            height: height,
+            points: points,
+        );
+    }
+
+    /// Adds the lines around a letter, with y downwards. `turn` moves its points: a letter can consist of others.
+    fn outline(
+        &self,
+        letter: u32,
+        turn: [f32; 6],
+        depth: u32,
+        lines: &mut Vec[[f32; 4]],
+    ) effects [alloc, trap] {
+        let d: Span[u8] = self.data;
+        let (start, end): (usize, usize) = self.place(usize.from(letter));
+        if start + 10 > end or end > d.len() or depth > 3 {
+            return;
+        }
+        let count: i32 = signed(d, start);
+        if count < 0 {
+            self.parts(start + 10, turn, depth, lines);
+            return;
+        }
+        let contours: usize = usize.saturate(count);
+        var at: usize = start + 10 + 2 * contours;
+        if contours == 0 or at > end {
+            return;
+        }
+        let total: usize = two(d, at - 2) + 1;
+        at += 2 + two(d, at);
+        var flags: Vec[u8] = Vec.new();
+        while flags.len() < total {
+            let flag: u8 = *(d.get(at) orelse return);
+            at += 1;
+            flags.push(flag);
+            if (flag & 8) != 0 {
+                let again: u8 = *(d.get(at) orelse return);
+                at += 1;
+                for _ in 0..again {
+                    flags.push(flag);
+                }
+            }
+        }
+        var places: [Vec[f32]; 2] = [Vec.new(), Vec.new()];
+        for (axis, (short, same)) in [(2_u8, 16_u8), (4, 32)].iter().enumerate() {
+            var now: i32 = 0;
+            for flag in flags.span()[0..total] {
+                if (*flag & *short) != 0 {
+                    let step: i32 = i32.from(*(d.get(at) orelse return));
+                    at += 1;
+                    now += (*flag & *same) != 0 ? step : -step;
+                } else if (*flag & *same) == 0 {
+                    now += signed(d, at);
+                    at += 2;
+                }
+                places[axis].push(f32.round_from(now));
+            }
+        }
+        var first: usize = 0;
+        for i in 0..contours {
+            let last: usize = two(d, start + 10 + 2 * i);
+            if last >= total or last < first {
+                return;
+            }
+            let n: usize = last - first + 1;
+            let shape: Outline = Outline(
+                across: &places[0],
+                down: &places[1],
+                flags: &flags,
+                first: first,
+                count: n,
+                turn: turn,
+            );
+            // It begins at a point on the outline. Between two points beside it, there is one on it in the middle.
+            var from: usize = 0;
+            var pen: (f32, f32) = (0.0, 0.0);
+            var is_found: bool = false;
+            for k in 0..n {
+                let p: (f32, f32, bool) = shape.point(k);
+                if p.2 {
+                    from = k;
+                    pen = (p.0, p.1);
+                    is_found = true;
+                    break;
+                }
+            }
+            if not is_found {
+                let (a, b): ((f32, f32, bool), (f32, f32, bool)) = (
+                    shape.point(0),
+                    shape.point(n - 1),
+                );
+                pen = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                // Halfway to the first point, so all of them are still to come.
+                from = n - 1;
+            }
+            let start_of: (f32, f32) = pen;
+            var beside: Option[(f32, f32)] = Option.none;
+            for k in 1..n + 1 {
+                let p: (f32, f32, bool) = shape.point(from + k);
+                match beside {
+                    Option.some(c) => {
+                        let to: (f32, f32) = p.2 ? (p.0, p.1) : (
+                            (c.0 + p.0) / 2.0,
+                            (c.1 + p.1) / 2.0,
+                        );
+                        curve(pen, c, to, lines);
+                        pen = to;
+                        beside = p.2 ? Option.none : Option.some((p.0, p.1));
+                    }
+                    Option.none => {
+                        if p.2 {
+                            lines.push([pen.0, pen.1, p.0, p.1]);
+                            pen = (p.0, p.1);
+                        } else {
+                            beside = Option.some((p.0, p.1));
+                        }
+                    }
+                }
+            }
+            // The last curve ends where the outline has begun.
+            match beside {
+                Option.some(c) => {
+                    curve(pen, c, start_of, lines);
+                }
+                Option.none => {
+                }
+            }
+            first = last + 1;
+        }
+    }
+
+    /// Adds the letters that a letter consists of, such as `z` and a dot for `ż`.
+    fn parts(
+        &self,
+        from: usize,
+        turn: [f32; 6],
+        depth: u32,
+        lines: &mut Vec[[f32; 4]],
+    ) effects [alloc, trap] {
+        let d: Span[u8] = self.data;
+        var at: usize = from;
+        for _ in 0..32 {
+            let flags: usize = two(d, at);
+            let letter: u32 = u32.truncate(two(d, at + 2));
+            at += 4;
+            var x: i32 = 0;
+            var y: i32 = 0;
+            if (flags & 1) != 0 {
+                x = signed(d, at);
+                y = signed(d, at + 2);
+                at += 4;
+            } else {
+                let both: usize = two(d, at);
+                x = i32.from(i8.truncate(both >> 8));
+                y = i32.from(i8.truncate(both));
+                at += 2;
+            }
+            // Numbers of points instead of a distance are not used by fonts of today.
+            if (flags & 2) == 0 {
+                x = 0;
+                y = 0;
+            }
+            var own: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+            if (flags & 8) != 0 {
+                own = [part(d, at), 0.0, 0.0, part(d, at)];
+                at += 2;
+            } else if (flags & 0x40) != 0 {
+                own = [part(d, at), 0.0, 0.0, part(d, at + 2)];
+                at += 4;
+            } else if (flags & 0x80) != 0 {
+                own = [part(d, at), part(d, at + 2), part(d, at + 4), part(d, at + 6)];
+                at += 8;
+            }
+            let (dx, dy): (f32, f32) = (f32.round_from(x), f32.round_from(y));
+            self.outline(
+                letter,
+                [
+                    turn[0] * own[0] + turn[2] * own[1],
+                    turn[1] * own[0] + turn[3] * own[1],
+                    turn[0] * own[2] + turn[2] * own[3],
+                    turn[1] * own[2] + turn[3] * own[3],
+                    turn[0] * dx + turn[2] * dy + turn[4],
+                    turn[1] * dx + turn[3] * dy + turn[5],
+                ],
+                depth + 1,
+                lines,
+            );
+            if (flags & 0x20) == 0 {
+                return;
+            }
+        }
+    }
+}
+
+/// One line around a letter.
+ref struct Outline {
+    across: &Vec[f32],
+    down: &Vec[f32],
+    flags: &Vec[u8],
+    first: usize,
+    count: usize,
+    turn: [f32; 6],
+}
+
+impl Outline {
+    /// A point of it, with y downwards, and whether it is on the line or beside it.
+    fn point(&self, k: usize) -> (f32, f32, bool) {
+        let j: usize = self.first + k % self.count;
+        let (x, y): (f32, f32) = (self.across[j], self.down[j]);
+        let t: &[f32; 6] = &self.turn;
+        return (
+            t[0] * x + t[2] * y + t[4],
+            -(t[1] * x + t[3] * y + t[5]),
+            (self.flags[j] & 1) != 0,
+        );
+    }
+}
+
+/// Adds a curve as lines that nobody can tell from it: they are less than a fortieth of a point away.
+fn curve(
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    lines: &mut Vec[[f32; 4]],
+) effects [alloc, trap] {
+    let (x, y): (f32, f32) = (a.0 - 2.0 * b.0 + c.0, a.1 - 2.0 * b.1 + c.1);
+    let count: u32 = u32.saturate(((x * x + y * y).sqrt() * 12.0).sqrt().ceil()).clamp(1, 32);
+    var from: (f32, f32) = a;
+    for i in 1..count + 1 {
+        let t: f32 = f32.round_from(i) / f32.round_from(count);
+        let s: f32 = 1.0 - t;
+        let to: (f32, f32) = (
+            s * s * a.0 + 2.0 * s * t * b.0 + t * t * c.0,
+            s * s * a.1 + 2.0 * s * t * b.1 + t * t * c.1,
+        );
+        lines.push([from.0, from.1, to.0, to.1]);
+        from = to;
+    }
+}
+
+/// Adds how much of each point lies to the right of a line. `row` numbers belong to a row, two more than the picture is wide.
+fn add_line(cover: &mut Vec[f32], row: usize, height: usize, line: [f32; 4]) {
+    let (xa, ya, xb, yb): (f32, f32, f32, f32) = (line[0], line[1], line[2], line[3]);
+    if ya == yb {
+        return;
+    }
+    let sign: f32 = ya < yb ? 1.0 : -1.0;
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = ya < yb ? (xa, ya, xb, yb) : (xb, yb, xa, ya);
+    let slope: f32 = (x1 - x0) / (y1 - y0);
+    var x: f32 = x0;
+    for y in usize.saturate(y0)..height.min(usize.saturate(y1.ceil())) {
+        let top: f32 = f32.round_from(y);
+        let part: f32 = (top + 1.0).min(y1) - top.max(y0);
+        let next: f32 = x + slope * part;
+        let much: f32 = part * sign;
+        let (l, r): (f32, f32) = x < next ? (x, next) : (next, x);
+        let first: usize = usize.saturate(l).min(row - 2);
+        let end: usize = usize.saturate(r.ceil()).min(row - 1);
+        let start: usize = y * row;
+        if end <= first + 1 {
+            // It stays in one point.
+            let right: f32 = (x + next) / 2.0 - f32.round_from(first);
+            cover[start + first] += much * (1.0 - right);
+            cover[start + first + 1] += much * right;
+        } else {
+            // It goes through several. A point gets how much of it is behind the line, less what the ones before it have got.
+            var before: f32 = 0.0;
+            for i in first..end {
+                let edge: f32 = f32.round_from(i + 1);
+                let (from, to): (f32, f32) = ((edge - 1.0).max(l), edge.min(r));
+                let sum: f32 = ((from + to) / 2.0 - l) / (r - l) * (to - from) + (edge - to);
+                cover[start + i] += much * (sum - before);
+                before = sum;
+            }
+            cover[start + end] += much * (1.0 - before);
+        }
+        x = next;
+    }
+}
+
+@test
+fn letters_have_their_places() effects [alloc, trap] {
+    let font: Font = Font.read(flat_mono()) orelse trap("the font is there");
+    // All letters of this font are 0.6 of its size wide.
+    for c in "iW ż→".chars() {
+        assert(font.letter(c) != 0 and (font.advance(font.letter(c), 20.0) - 12.0).abs() < 0.001);
+    }
+    assert(font.letter('中') == 0);
+    // The full block fills what it covers, and a space nothing.
+    let full: Letter = font.draw(font.letter('█'), 40.0);
+    assert(full.width >= 24 and full.height >= 40 and full.points[full.width * 20 + 12] == 255);
+    assert(font.draw(font.letter(' '), 40.0).points.is_empty());
+    // An `l` is taller than an `x`, a `ż` is a `z` with a dot, and a `g` goes below the line.
+    let (l, x, z, dotted, g): (Letter, Letter, Letter, Letter, Letter) = (
+        font.draw(font.letter('l'), 40.0),
+        font.draw(font.letter('x'), 40.0),
+        font.draw(font.letter('z'), 40.0),
+        font.draw(font.letter('ż'), 40.0),
+        font.draw(font.letter('g'), 40.0),
+    );
+    assert(l.top < x.top and dotted.top < z.top and dotted.width == z.width);
+    assert(g.top + i32.saturate(g.height) > 5 and x.top + i32.saturate(x.height) <= 1);
+}
+
+/// The hole of an `o` is empty: lines around it run the other way.
+@test
+fn holes_are_empty() effects [alloc, trap] {
+    let font: Font = Font.read(flat_mono()) orelse trap("the font is there");
+    let o: Letter = font.draw(font.letter('o'), 60.0);
+    let middle: usize = o.width * (o.height / 2);
+    assert(
+        o.points[middle + o.width / 2] == 0 and o.points[middle + 3] == 255 and o.points[
+            middle + o.width - 4,
+        ] == 255,
+    );
+}
+
+@test
+fn damaged_files_do_nothing_worse_than_wrong_letters() effects [alloc, trap] {
+    assert(Font.read(b"no font").is_none() and Font.read(b"").is_none());
+    var seed: u32 = 7;
+    for round in 0..60_usize {
+        // Fonts stay for ever, so this copy does too.
+        var bytes: Box[[u8; 40000]] = Box.new([0_u8; 40000]);
+        let size: usize = flat_mono().len();
+        for (to, from) in bytes.iter_mut().zip(flat_mono()) {
+            *to = *from;
+        }
+        for _ in 0..40 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // The first rounds change the tables that say where everything is.
+            let at: usize = usize.from(seed >> 8) % (round < 30 ? 400 : size);
+            bytes[at] = u8.truncate(seed);
+        }
+        let kept: static &[u8; 40000] = bytes.leak();
+        let font: Font = Font.read(kept.span()[0..size]) orelse continue;
+        for c in "Ag%ż8".chars() {
+            let l: Letter = font.draw(font.letter(c), 20.0);
+            assert(l.points.len() == l.width * l.height);
+        }
+    }
+}
+
+fn flat_mono() effects [] -> static Span[u8] {
+    return core.build.embed("fonts/JetBrainsMono-Regular.ttf");
+}

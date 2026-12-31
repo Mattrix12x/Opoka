@@ -58,17 +58,17 @@ const ALWAYS: [&str; 25] = [
 /// their names after a point.
 const ON_CALL: [&str; 2] = ["core.math", "core.whole"];
 
-/// The public names in the modules `ON_CALL`, and which module that is.
-fn on_call() -> &'static HashMap<String, usize> {
-    static NAMES: OnceLock<HashMap<String, usize>> = OnceLock::new();
+/// The public names in the modules `ON_CALL`, and which modules have them: `clamp` is there for whole numbers and for others.
+fn on_call() -> &'static HashMap<String, Vec<usize>> {
+    static NAMES: OnceLock<HashMap<String, Vec<usize>>> = OnceLock::new();
     NAMES.get_or_init(|| {
-        let mut names: HashMap<String, usize> = HashMap::new();
+        let mut names: HashMap<String, Vec<usize>> = HashMap::new();
         for path in ON_CALL {
             let i = place(path).expect("a module of the library");
             for line in MODULES[i].1.lines() {
                 let line = line.trim_start();
                 if let Some(rest) = line.strip_prefix("pub fn ").or(line.strip_prefix("pub const ")) {
-                    names.insert(rest[..word(rest)].to_string(), i);
+                    names.entry(rest[..word(rest)].to_string()).or_default().push(i);
                 }
             }
         }
@@ -141,8 +141,8 @@ fn named(text: &str, found: &mut dyn FnMut(Option<usize>)) {
     let called = on_call();
     for (at, _) in text.match_indices('.') {
         let rest = &text[at + 1..];
-        if let Some(i) = called.get(&rest[..word(rest)]) {
-            found(Some(*i));
+        if let Some(modules) = called.get(&rest[..word(rest)]) {
+            modules.iter().for_each(|i| found(Some(*i)));
         }
     }
     // Derived code names the module, which comes after this.
@@ -174,6 +174,9 @@ mod tests {
         // A path that leads nowhere can mean anything.
         assert_eq!(names(&["use std.collections.HashMap;"]).len(), MODULES.len());
         assert_eq!(names(&[]).len(), MODULES.len());
+        // Whole numbers have a `clamp`, and others have one in another module.
+        let both = names(&["fn f(x: f32) -> f32 { return x.clamp(0.0, 1.0); }"]);
+        assert!(both.contains(&"core.math") && both.contains(&"core.whole"), "{both:?}");
     }
 
     #[test]
