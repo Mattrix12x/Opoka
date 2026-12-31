@@ -625,6 +625,7 @@ let (from, d) = p0;
 return (((*from) < at2) and (d == decl)) and d.is_some();
 });
 };
+let reading: Cell[usize] = Cell[usize].new(READING);
 for e in &parsed.lex_errors {
 let decl2: Option[String] = around(decls2.span(), e.offset).map(fn (x: &Decl) -> String {
 return x.path.clone();
@@ -633,7 +634,7 @@ if behind(open.span(), e.offset, &decl2) {
 continue;
 }
 let unfinished: bool = (e.rule is "LEX-15" | "LEX-17") and e.message.starts_with("unterminated");
-let field: Vec[Fix] = repair_lexical(text2, &parsed, e);
+let field: Vec[Fix] = repair_lexical(text2, &parsed, e, &reading);
 let rest: Diagnostic = lexical(e);
 out.push(Diagnostic(code: rest.code, severity: rest.severity, message: rest.message, start: rest.start, end: rest.end, found: rest.found, expected: rest.expected, hint: rest.hint, decl: rest.decl, node: rest.node, fixes: field));
 if unfinished {
@@ -5051,7 +5052,9 @@ pub fn review(title: String, replace2: Vec[Replacement]) effects [alloc, trap] -
 return Fix(title: title, grade: Grade.review, replace: replace2);
 }
 
-pub fn repair_lexical(text2: str, parsed: &ParserParsed, e: &LexError) effects [alloc, trap] -> Vec[Fix] {
+pub const READING: usize = 1 << 18;
+
+pub fn repair_lexical(text2: str, parsed: &ParserParsed, e: &LexError, reading: &Cell[usize]) effects [alloc, trap] -> Vec[Fix] {
 let i: usize = parsed.tokens.partition_point(fn [e] (t: &LexerToken) -> bool {
 return t.start < e.offset;
 });
@@ -5210,7 +5213,7 @@ break;
 }
 return found.into_iter().filter(fn (x3: &Fix) -> bool {
 return x3.is_ordered();
-}).filter(fn [text2] (f2: &Fix) -> bool {
+}).filter(fn [text2, reading] (f2: &Fix) -> bool {
 let (first, last): (usize, usize) = (f2.replace[0].start, f2.replace.last().map(fn (r: &Replacement) -> usize {
 return r.end;
 }) orelse 0);
@@ -5220,6 +5223,10 @@ return n3 + 1;
 let to: usize = text2[last..text2.len()].find('\n').map(fn [last] (n4: usize) -> usize {
 return last + n4;
 }) orelse text2.len();
+let left: usize = reading.get().checked_sub(to - from) orelse {
+return false;
+};
+reading.set(left);
 let moved2: Vec[Replacement] = f2.replace.iter().map(fn [from] (r2: &Replacement) -> Replacement {
 return repair_replace(r2.start - from, r2.end - from, r2.text.clone());
 }).collect[Vec[Replacement]]();

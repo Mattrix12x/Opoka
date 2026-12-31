@@ -9,7 +9,7 @@ TD-183 ([TECHNICAL_DECISIONS.md](TECHNICAL_DECISIONS.md)).
 |---|---|
 | `compiler/crates` | The compiler in Rust: the source of everything, the reference, and the way back |
 | `compiler/port` | The tool that writes Opoka from these sources; `by-hand/` has the functions that it does not translate |
-| `selfhost/src` | One module for each crate, generated, and `support.op` and `main.op`, written by hand |
+| `selfhost/src` | One module for each crate, generated, and `support.op`, `main.op` and `live.op`, written by hand |
 | `selfhost/data` | What the compiler carries in itself: the tables of the grammar, the texts of messages, the library |
 | `selfhost/bootstrap.sh` | Lets the compiler compile itself, and compares the stages |
 | `compiler/port/compare` | Compares both compilers |

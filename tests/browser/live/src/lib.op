@@ -1,0 +1,118 @@
+//! Runs texts in Opoka inside of a module for a page, right ones and wrong ones, and writes what comes out.
+
+use opc.live;
+use opc.live.Live;
+use opc.live.Rule;
+use opc.live.Stopped;
+
+const RULES: [Rule; 2] = [Rule(name: "gravity", numbers: 1), Rule(name: "push", numbers: 2)];
+
+const PUSH: static str = "fn push(x: f64, y: f64) -> f64 {\n    return x - y;\n}\n";
+
+/// What somebody could write for `gravity`, and what it is about.
+const TEXTS: [(static str, static str); 10] = [
+    (
+        "a formula",
+        "fn gravity(height: f64) -> f64 {\n    let base: f64 = 9.81;\n    return base / (1.0 + height * 0.1);\n}\n",
+    ),
+    (
+        "a loop, a list and mathematics",
+        "fn gravity(height: f64) effects [alloc, trap] -> f64 {\n    var all: Vec[f64] = Vec.new();\n    for i in 0..10_u32 {\n        all.push((height + f64.from(i)).sin());\n    }\n    return all.iter().sum();\n}\n",
+    ),
+    (
+        "a wrong name",
+        "fn gravity(height: f64) -> f64 {\n    let base: f64 = 9.81;\n    return bse;\n}\n",
+    ),
+    ("no function", "fn gravty(height: f64) -> f64 {\n    return 1.0;\n}\n"),
+    ("too many parameters", "fn gravity(height: f64, more: u32) -> f64 {\n    return height;\n}\n"),
+    (
+        "no end",
+        "fn gravity(height: f64) -> f64 {\n    var n: u32 = 0;\n    loop {\n        n = n.wrapping_add(1);\n        if n == 0 and height > 100.0 {\n            return 1.0;\n        }\n    }\n}\n",
+    ),
+    (
+        "behind the end of a list",
+        "fn gravity(height: f64) -> f64 {\n    let all: [f64; 2] = [1.0, 2.0];\n    return all[usize.saturate(height)];\n}\n",
+    ),
+    (
+        "text",
+        "use std.io;\n\nfn gravity(height: f64) effects [io, trap] -> f64 {\n    io.println(f\"height {height}\");\n    return 0.0;\n}\n",
+    ),
+    (
+        "a file",
+        "use std.fs;\n\nfn gravity(height: f64) effects [alloc, io, trap] -> f64 {\n    let text: String = fs.read_to_string(\"/etc/passwd\") catch _ => String.from(\"no\");\n    return f64.round_from(text.len());\n}\n",
+    ),
+    ("not a program", "}}} what is this ((\n"),
+];
+
+fn line(text: str) effects [alloc, trap] -> String {
+    return text.replace("\n", " | ");
+}
+
+fn show(world: &Live, x: f64) effects [alloc, io, trap] {
+    let called: live.Called = world.call("gravity", [x].span(), 200_000) catch why {
+        let shown: String = match why {
+            Stopped.unknown => String.from("nobody knows it"),
+            Stopped.too_long => String.from("it takes too long"),
+            Stopped.trapped(what) => what,
+            Stopped.outside(what) => String.format(f"it asks for {what}"),
+        };
+        page.log(f"  gravity({x}): {line(shown.as_str())}");
+        return;
+    };
+    page.log(f"  gravity({x}) = {called.value} {line(called.written.as_str())}");
+}
+
+@export("start")
+extern "c" fn start() effects [alloc, io, trap] {
+    for (what, text) in TEXTS {
+        page.log(f"{what}:");
+        let whole: String = String.format(f"{text}{PUSH}");
+        let world: Live = live.understand(whole.as_str(), RULES.span()) catch problems {
+            for p in &problems {
+                page.log(f"  {p.line}:{p.column} ({p.width}) {p.code} {p.message}");
+                match &p.fix {
+                    Option.some((title, after)) => {
+                        page.log(f"    fix: {title}: {line(after.as_str())}");
+                    }
+                    Option.none => {
+                    }
+                }
+            }
+            continue;
+        };
+        show(&world, 0.0);
+        show(&world, 10.0);
+        let pushed: live.Called = world.call("push", [5.0, 3.0].span(), 1000) catch _ => trap(
+            "it is only a difference",
+        );
+        assert(pushed.value == 2.0);
+        let _ = world.call("push", [5.0].span(), 1000) catch _ {
+            continue;
+        };
+        trap("one number is not enough for `push`");
+    }
+    // Whatever somebody writes, there is an answer.
+    for (open, close) in [
+        ("(", ")"),
+        ("[", "]"),
+        ("{", "}"),
+        ("-", ""),
+        ("&", ""),
+        ("if true {", "}"),
+        ("f(", ")"),
+        ("1 + ", ""),
+        ("Vec[", "]"),
+        ("!", ""),
+        ("1a ", ""),
+    ] {
+        for depth in [30, 200, 1000, 20_000_usize] {
+            let text: String = String.format(
+                f"fn gravity(height: f64) -> f64 {{\n    return {open.repeat(depth)}1.0{close.repeat(depth)};\n}}\n{PUSH}",
+            );
+            let _ = live.understand(text.as_str(), RULES.span()) catch _ {
+                continue;
+            };
+        }
+    }
+    page.log("nothing is too deep");
+}

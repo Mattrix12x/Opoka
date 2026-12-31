@@ -188,6 +188,24 @@ fn the_package_for_pages_works() {
     assert_eq!((status, said.as_str()), (0, ""));
 }
 
+/// The compiler in Opoka runs inside of a module (`opc.live`), with the stack that a browser has: texts are checked and run, and no text ends
+/// it.
+#[test]
+fn opoka_runs_inside_of_a_page() {
+    if !is_there() {
+        return;
+    }
+    let place = Place::new("live");
+    let out = place.name("live.wasm");
+    assert_eq!(opc(&["build", "--shared", "--target", "wasm64-none", "--release", "--stack", "33554432", "-o", &out, "browser/live"]), (0, String::new()));
+    let script = node("live.mjs");
+    let mut words = script.split(' ');
+    let done = Command::new(words.next().expect("node")).args(words).arg(&out).output().expect("node runs");
+    let said = String::from_utf8([done.stdout, done.stderr].concat()).expect("UTF-8");
+    let want = std::fs::read_to_string(root().join("tests/browser/live.txt")).expect("there");
+    assert_eq!(said, want);
+}
+
 #[test]
 fn what_webassembly_does_not_have_is_refused() {
     let place = Place::new("refused");

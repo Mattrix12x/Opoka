@@ -1,10 +1,52 @@
 //# use
+core.spin.SpinGuard
+core.spin.SpinLock
 opc.library.needed
 opc.syntax.select
 opc.syntax.expand
 opc.tree.kept
 
 //# with_program
+/// The parts of modules of the library that a build has, by the module and the build. They stay for ever, so a program that checks many
+/// texts makes them once.
+static SELECTED: SpinLock[BTreeMap[String, (static &Node, Option[static &Node])]] = SpinLock.new(BTreeMap.new());
+
+fn selected(path: str, tree: static &Node, derived: Option[static &Node], build2: &Build) effects [alloc, trap] -> (static &Node, Option[static &Node]) {
+    var name: String = String.format(f"{path} {build2.target.name} {build2.test}");
+    for f in build2.features.iter() {
+        name.write(f" {f}");
+    }
+    match SELECTED.try_lock() {
+        Option.some(known) => {
+            match known.get(&name) {
+                Option.some(found) => { return *found; }
+                Option.none => {}
+            }
+        }
+        Option.none => {}
+    }
+    var out: (static &Node, Option[static &Node]) = (tree, derived);
+    match select(tree, build2) {
+        Option.some(s) => {
+            let own: static &Node = kept(&s);
+            out = (own, Option.none);
+            match expand(own) {
+                Option.some(d) => { out.1 = Option.some(kept(&d)); }
+                Option.none => {}
+            }
+        }
+        Option.none => {}
+    }
+    match SELECTED.try_lock() {
+        Option.some(guard) => {
+            var known: SpinGuard[BTreeMap[String, (static &Node, Option[static &Node])]] = guard;
+            known.insert(name, out);
+        }
+        Option.none => {}
+    }
+    return out;
+}
+
 /// Runs `work` on a program made of the library and the modules given, as a build includes them. The trees stay for ever.
 pub fn with_program[T, F: FnOnce(&Program) effects [alloc, trap] -> T](modules: static Span[Input], build2: &Build, work: F) effects [alloc, trap] -> T {
     let texts: Vec[static str] = modules.iter().map(fn (m: &Input) -> static str {
@@ -16,19 +58,7 @@ pub fn with_program[T, F: FnOnce(&Program) effects [alloc, trap] -> T](modules: 
         if not (build2.target.hosted() or not m.needs_a_system()) or modules.iter().any(fn [m] (own: &Input) -> bool { return own.path == m.path; }) {
             continue;
         }
-        var tree: static &Node = &m.tree;
-        var derived: Option[static &Node] = m.derived.as_ref();
-        match select(tree, build2) {
-            Option.some(s) => {
-                tree = kept(&s);
-                derived = Option.none;
-                match expand(tree) {
-                    Option.some(d) => { derived = Option.some(kept(&d)); }
-                    Option.none => {}
-                }
-            }
-            Option.none => {}
-        }
+        let (tree, derived): (static &Node, Option[static &Node]) = selected(m.path, &m.tree, m.derived.as_ref(), build2);
         sources.push(CxSource(path: m.path, text: m.text, tree: tree, derived: derived, library: true));
     }
     for m in modules {

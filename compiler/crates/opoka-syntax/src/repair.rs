@@ -44,8 +44,11 @@ fn review(title: impl Into<String>, replace: Vec<Replacement>) -> Fix {
 
 // ---- lexical errors ----
 
+/// How many characters are read again to try fixes for lexical errors. A long line with thousands of errors gets fixes for the first ones.
+pub const READING: usize = 1 << 18;
+
 /// Fixes for a lexical error. Each leaves fewer lexical errors than there were.
-pub fn lexical(text: &str, parsed: &Parsed, e: &LexError) -> Vec<Fix> {
+pub fn lexical(text: &str, parsed: &Parsed, e: &LexError, reading: &Cell<usize>) -> Vec<Fix> {
     let i = parsed.tokens.partition_point(|t| t.start < e.offset);
     let (start, end) = (e.offset, e.end);
     let at = &text[start..end];
@@ -117,6 +120,8 @@ pub fn lexical(text: &str, parsed: &Parsed, e: &LexError) -> Vec<Fix> {
         let (first, last) = (f.replace[0].start, f.replace.last().map_or(0, |r| r.end));
         let from = text[..first].rfind('\n').map_or(0, |n| n + 1);
         let to = text[last..].find('\n').map_or(text.len(), |n| last + n);
+        let Some(left) = reading.get().checked_sub(to - from) else { return false };
+        reading.set(left);
         let moved = f.replace.iter().map(|r| replace(r.start - from, r.end - from, r.text.clone())).collect();
         let fixed = Fix { replace: moved, ..f.clone() }.apply(&text[from..to]);
         let end = fixed.len() - (to - last); // of the change

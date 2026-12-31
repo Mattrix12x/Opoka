@@ -215,6 +215,7 @@ are never deleted. A reversed decision is marked *Superseded by TD-nnn*.
 | TD-190 | Constants count as literals for effects | Accepted; extends EFF-5 |
 | TD-191 | The language is called Opoka | Accepted; carries out TD-048 |
 | TD-192 | WebAssembly with 64-bit addresses is a target | Accepted; changes TD-106 |
+| TD-193 | Programs can check and run Opoka with the compiler in Opoka | Accepted |
 
 ---
 
@@ -2832,3 +2833,14 @@ right.
 *`wasi`*: an interface for programs outside of browsers.
 **Evidence.** All tests in `tests/run` pass in Node 22, as they are and optimised, and so do the programs of `tests/freestanding`. Structs, unions and numbers of 128 bits travel to and from Clang's code (`tests/browser/values.op`).
 **Consequences.** + Programs run on every system that has a new Chrome, Edge or Firefox. − Not in Safari, until it has 64-bit addresses. − No threads: they need memory that several workers share. The support functions grew by five for numbers of 128 bits.
+
+### TD-193: Programs can check and run Opoka with the compiler in Opoka
+
+**Status:** Accepted.
+**Context.** A program may let its users write rules for it, such as formulas. That needs a language, a checker and something that runs it safely. Opoka has all three, written in Opoka, and only the command line of that compiler uses a system.
+**Decision.** `selfhost/src/live.op`. A text becomes LIR for `x86_64-linux`, whatever the program runs on, and the interpreter of LIR runs it. That one checks every access to memory, counts steps, and asks a trait for everything outside, where only memory and text for the output are. Numbers go in and one comes
+out.
+**Alternatives.** *The interpreter of graphs*: it borrows the checked program, so a program could not keep it. *WebAssembly for the text too*: much faster, and possible later, since LIR is the input for that as well.
+**Evidence.** `tests/browser/live`: ten texts, right and wrong ones, and eleven kinds of nonsense up to 16 KiB, with the stack of a browser. Three mistakes came out: each check kept 3 MB of the library for ever, a call of a C function with more parameters than its declaration names stopped the
+interpreter of LIR, and fixes for thousands of errors on one line took minutes.
+**Consequences.** + The compiler in Opoka has a use of its own. − The first check takes half a second, because the library is read then. − Each text stays in memory.

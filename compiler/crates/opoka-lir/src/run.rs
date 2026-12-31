@@ -232,7 +232,9 @@ impl<'m, 'o> Machine<'m, 'o> {
                     }
                 };
                 let of = &self.m.functions[f.index()].signature;
-                if !s.fits(of) {
+                let named = |s: &Signature| s.named.and_then(|n| s.params.get(..n as usize)).map(|p| Signature { params: p.to_vec(), ..s.clone() });
+                let same = s.fits(of) || named(s).is_some_and(|a| named(of).is_some_and(|b| a.fits(&b)));
+                if !same {
                     return Err(here(format!("`{}` is called as if it had other types", self.m.functions[f.index()].name)));
                 }
                 if let Some(results) = self.enter(&mut frames, f, args, s).map_err(|e| if let Stop::Undefined(e) = e { here(e) } else { e })? {
@@ -343,7 +345,8 @@ impl<'m, 'o> Machine<'m, 'o> {
     fn enter(&mut self, frames: &mut Vec<Frame>, f: Func, args: Vec<Bits>, s: &Signature) -> Answer<Option<Vec<Bits>>> {
         let function = &self.m.functions[f.index()];
         for (i, v) in args.iter().enumerate() {
-            for p in [&s.params[i], &function.signature.params[i]] {
+            // What a function of C takes beyond what it names is only in the signature of the call.
+            for p in [s.params.get(i), function.signature.params.get(i)].into_iter().flatten() {
                 self.holds(p, *v).map_err(|e| Stop::Undefined(format!("the argument {i} of `{}`: {e}", function.name)))?;
             }
         }

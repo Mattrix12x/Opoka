@@ -2,7 +2,7 @@
 """Makes one HTML file of a program that uses the package `page`. It has everything in it, so a double click starts it, and
 it can be put on any web server.
 
-    python3 web/make.py [--opc PATH] [--title TEXT] [--fast] PACKAGE [OUT.html]
+    python3 web/make.py [--opc PATH] [--title TEXT] [--fast] [--stack BYTES] PACKAGE [OUT.html]
 
 PACKAGE is a directory with an `opoka.toml`. `--fast` leaves out the optimiser.
 """
@@ -23,6 +23,7 @@ def main():
     p.add_argument("--opc", default="opc")
     p.add_argument("--title")
     p.add_argument("--fast", action="store_true")
+    p.add_argument("--stack", type=int, default=1 << 20, help="bytes for the stack; a program with `opc.live` needs 33554432")
     p.add_argument("package", type=pathlib.Path)
     p.add_argument("out", nargs="?", type=pathlib.Path)
     a = p.parse_args()
@@ -31,7 +32,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         module = pathlib.Path(d) / "program.wasm"
         way = [] if a.fast else ["--release"]
-        done = subprocess.run([a.opc, "build", "--shared", "--target", "wasm64-none", *way, "-o", str(module), str(a.package)])
+        done = subprocess.run([a.opc, "build", "--shared", "--target", "wasm64-none", *way, "--stack", str(a.stack), "-o", str(module), str(a.package)])
         if done.returncode:
             sys.exit(done.returncode)
         program = module.read_bytes()

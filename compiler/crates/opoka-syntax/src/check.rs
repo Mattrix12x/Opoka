@@ -47,13 +47,14 @@ pub fn check_for(module: &str, text: &str, target: &Build) -> Checked {
     // Behind a text without an end, the rest of the declaration is read as something else than what it is.
     let mut open: Vec<(usize, Option<String>)> = Vec::new();
     let behind = |open: &[(usize, Option<String>)], at: usize, decl: &Option<String>| open.iter().any(|(from, d)| *from < at && d == decl && d.is_some());
+    let reading = std::cell::Cell::new(repair::READING);
     for e in &parsed.lex_errors {
         let decl = around(&decls, e.offset).map(|x| x.path.clone());
         if behind(&open, e.offset, &decl) {
             continue;
         }
         let unfinished = matches!(e.rule, "LEX-15" | "LEX-17") && e.message.starts_with("unterminated");
-        out.push(Diagnostic { fixes: repair::lexical(text, &parsed, e), ..lexical(e) });
+        out.push(Diagnostic { fixes: repair::lexical(text, &parsed, e, &reading), ..lexical(e) });
         if unfinished {
             open.push((e.offset, decl));
         }

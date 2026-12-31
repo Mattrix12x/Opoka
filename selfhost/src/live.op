@@ -1,0 +1,334 @@
+//! Opoka inside of a program: a text that somebody has written while the program runs is checked, and its functions are
+//! called. The text cannot touch the program. It has memory of its own, it has no files and no network, and whoever calls it
+//! says how many steps it may take.
+//!
+//!     let rules: [Rule; 1] = [Rule(name: "gravity", numbers: 1)];
+//!     let world: Live = live.understand(text, rules.span()) catch problems => { .. };
+//!     let called: Called = world.call("gravity", [2.5].span(), 100_000) catch why => { .. };
+
+use alloc.btree.BTreeMap;
+use opc.diag;
+use opc.diag.Diagnostic;
+use opc.lir;
+use opc.lir.Module;
+use opc.lower;
+use opc.mir;
+use opc.opt;
+use opc.query;
+use opc.syntax;
+use opc.target;
+use opc.tree;
+use opc.types;
+
+/// A function that the text has to have, because the program calls it. It takes so many numbers, all of the type `f64`, and
+/// gives one.
+@derive(Copy, Clone)
+pub struct Rule {
+    pub name: static str,
+    pub numbers: usize,
+}
+
+/// Something that is wrong with a text.
+@derive(Clone)
+pub struct Problem {
+    /// Where it is, counted from 1. A problem without a place is about the whole text, and has 0 here.
+    pub line: usize,
+    pub column: usize,
+    /// How many characters it is about.
+    pub width: usize,
+    /// The rule of the specification.
+    pub code: String,
+    pub message: String,
+    pub hint: Option[String],
+    /// What a fix does, and the text after it.
+    pub fix: Option[(String, String)],
+    /// All of it as the compiler writes it on a terminal.
+    pub shown: String,
+}
+
+/// Why a call has no result.
+@derive(Clone, PartialEq)
+pub enum Stopped {
+    /// No rule has this name, or it takes another number of numbers.
+    unknown,
+    /// It has taken all its steps.
+    too_long,
+    /// It has trapped, and this is what it says about it.
+    trapped(String),
+    /// It has asked for something that it does not have here, such as a file.
+    outside(String),
+}
+
+/// What a call gives.
+@derive(Clone)
+pub struct Called {
+    pub value: f64,
+    /// What it has written with `io.print`.
+    pub written: String,
+}
+
+/// A text that can be run.
+pub struct Live {
+    module: Module,
+    rules: Vec[(Rule, usize)],
+}
+
+const NAME: static str = "world";
+
+/// The longest text that is looked at, in bytes, and the most problems that are shown. With them, whatever somebody writes gets
+/// an answer soon.
+pub const LONGEST: usize = 1 << 14;
+
+const MOST_PROBLEMS: usize = 20;
+
+fn text_for_ever(text: String) effects [alloc, trap] -> static str {
+    let kept: static &String = Box.new(text).leak();
+    return kept.as_str();
+}
+
+/// How a function has to begin, for those who have to write it.
+pub fn form_of(rule: Rule) effects [alloc, trap] -> String {
+    let names: static str = "abcdefghijklmnopqrstuvwxyz";
+    var out: String = String.format(f"fn {rule.name}(");
+    for i in 0..rule.numbers {
+        out.write(f"{i == 0 ? "" : ", "}{names[i % 26..i % 26 + 1]}: f64");
+    }
+    out.push_str(") -> f64");
+    return out;
+}
+
+/// The text, and behind it a function for each rule that the program can call.
+fn with_doors(text: str, rules: Span[Rule]) effects [alloc, trap] -> String {
+    var out: String = String.from(text);
+    for rule in rules {
+        out.write(
+            f"\n@export(\u{22}live_{rule.name}\u{22})\nextern \u{22}c\u{22} fn live_{rule.name}(",
+        );
+        for i in 0..rule.numbers {
+            out.write(f"{i == 0 ? "" : ", "}x{i}: f64");
+        }
+        out.write(f") effects [alloc, io, trap] -> f64 {{\n    return {rule.name}(");
+        for i in 0..rule.numbers {
+            out.write(f"{i == 0 ? "" : ", "}x{i}");
+        }
+        out.push_str(");\n}\n");
+    }
+    return out;
+}
+
+/// The first characters of what a program has written to one of its two outputs.
+fn written(c: &lir.C, to: i32) effects [alloc, trap] -> String {
+    var out: String = String.new();
+    for (where, bytes) in &c.output {
+        if *where == to {
+            out.push_str(String.from_utf8_lossy(bytes.span()).as_str());
+        }
+    }
+    return out;
+}
+
+/// What is wrong, as somebody sees it who does not know that something stands behind the text.
+fn problem(
+    d: &Diagnostic,
+    whole: str,
+    own: usize,
+    lines: &diag.DiagLines,
+    rules: Span[Rule],
+) effects [alloc, trap] -> Problem {
+    if d.start >= own {
+        // What the program calls is not there, or not as it should be.
+        let rule: &Rule = rules.iter().find(fn [d, whole] (r: & &Rule) -> bool {
+            return behind(whole, d.start).contains(String.format(f"live_{r.name}(").as_str());
+        }) orelse &rules[0];
+        let message: String = String.format(
+            f"the program calls `{rule.name}`, and needs it as `{form_of(*rule)}`",
+        );
+        let shown: String = String.format(f"error[{d.code}]: {message}\n");
+        return Problem(
+            line: 0,
+            column: 0,
+            width: 0,
+            code: String.from(d.code),
+            message: message,
+            hint: Option.none,
+            fix: Option.none,
+            shown: shown,
+        );
+    }
+    let (line, column): (usize, usize) = lines.position(d.start);
+    let end: usize = d.end.min(own);
+    var fix: Option[(String, String)] = Option.none;
+    match d.fixes.first() {
+        Option.some(f) => {
+            var text: String = f.apply(whole);
+            // What stands behind the text is as long as before.
+            text.truncate(text.len().saturating_sub(whole.len() - own));
+            fix = Option.some((f.title.clone(), text));
+        }
+        Option.none => {
+        }
+    }
+    return Problem(
+        line: line,
+        column: column,
+        width: whole[d.start..end.max(d.start)].chars().take_while(fn (c: &char) -> bool {
+            return *c != '\n';
+        }).count().max(1),
+        code: String.from(d.code),
+        message: d.message.clone(),
+        hint: d.hint.clone(),
+        fix: fix,
+        shown: diag.human(d, NAME, lines),
+    );
+}
+
+/// A problem that has no place.
+fn whole_text(message: String) effects [alloc, trap] -> Vec[Problem] {
+    let shown: String = String.format(f"error: {message}\n");
+    var out: Vec[Problem] = Vec.new();
+    out.push(
+        Problem(
+            line: 0,
+            column: 0,
+            width: 0,
+            code: String.new(),
+            message: message,
+            hint: Option.none,
+            fix: Option.none,
+            shown: shown,
+        ),
+    );
+    return out;
+}
+
+/// The door that a place in the text behind belongs to: from its `extern` to its end.
+fn behind(whole: str, at: usize) effects [alloc, trap] -> str in whole {
+    let from: usize = whole[0..at].rfind("\n@export") orelse at;
+    let end: usize = whole[at..whole.len()].find("\n}") orelse whole.len() - at;
+    return whole[from..at + end];
+}
+
+/// Checks a text, and makes it ready to run. The text stays in memory for as long as the program runs.
+pub fn understand(text: str, rules: Span[Rule]) fails Vec[Problem] effects [alloc, trap] -> Live {
+    if text.len() > LONGEST {
+        fail whole_text(String.format(f"the text has {text.len()} bytes, and may have {LONGEST}"));
+    }
+    let whole: static str = text_for_ever(with_doors(text, rules));
+    let checked: syntax.Checked = syntax.check_check(NAME, whole);
+    var all: Vec[static types.Input] = Vec.new();
+    all.push(types.Input(path: NAME, text: whole, tree: tree.kept(&checked.tree)));
+    let inputs: static &Vec[static types.Input] = Box.new(all).leak();
+    // The rules of this machine, whatever the program itself runs on: it runs in the interpreter of LIR.
+    let machine: static &target.Target = target.Target.named("x86_64-linux") orelse trap(
+        "it is known",
+    );
+    let build: target.Build = target.Build.new(machine, false);
+    var found: query.QueryFound = query.query_check(inputs.span(), &build, fn (_m: str) -> bool {
+        return true;
+    });
+    var list: Vec[Diagnostic] = checked.diagnostics;
+    syntax.merge(NAME, inputs[0].tree, found.problems.remove(NAME) orelse Vec.new(), &mut list);
+    types.drop_explained(&mut list);
+    if list.len() > 0 {
+        let lines: diag.DiagLines = diag.DiagLines.new(whole);
+        var out: Vec[Problem] = Vec.new();
+        for d in list.iter().take(MOST_PROBLEMS) {
+            let p: Problem = problem(d, whole, text.len(), &lines, rules);
+            if not out.iter().any(fn [&p] (x: &Problem) -> bool {
+                return x.line == p.line and x.column == p.column and x.message == p.message;
+            }) {
+                out.push(p);
+            }
+        }
+        fail out;
+    }
+    var files: BTreeMap[String, String] = BTreeMap.new();
+    files.insert(String.from(NAME), String.from(NAME));
+    let made: Result[Module, String] = query.query_with_program(
+        inputs.span(),
+        &build,
+        fn [&files] (program: &types.Program) effects [alloc, trap] -> Result[Module, String] {
+            let layouts: mir.Layouts = mir.Layouts.new(&*program.cx);
+            let job: lower.Job = lower.Job(
+                start: lower.Start.exports,
+                files: &files,
+                graphs: Option.none,
+                variables: false,
+            );
+            var module: Module = lower.unit_lower(program, &layouts, job).get() catch e {
+                return Result.err(e.message);
+            };
+            var options: opt.Options = opt.usual_options();
+            opt.optimise(&mut module, &mut options).get() catch e {
+                return Result.err(e);
+            };
+            return Result.ok(module);
+        },
+    );
+    match made {
+        Result.err(message) => {
+            fail whole_text(message);
+        }
+        Result.ok(module) => {
+            var known: Vec[(Rule, usize)] = Vec.new();
+            for rule in rules {
+                let name: String = String.format(f"live_{rule.name}");
+                let at: usize = module.functions.iter().position(
+                    fn [&name] (f: &lir.Function) -> bool {
+                        return f.name.as_str() == name.as_str() and f.is_defined();
+                    },
+                ) orelse trap("it was made");
+                known.push((*rule, at));
+            }
+            return Live(module: module, rules: known);
+        }
+    }
+}
+
+impl Live {
+    /// Calls the function of a rule. Nothing stays from one call to the next. `steps` says how many instructions it may take;
+    /// a second has some ten millions.
+    pub fn call(
+        &self,
+        name: str,
+        numbers: Span[f64],
+        steps: u64,
+    ) fails Stopped effects [alloc, trap] -> Called {
+        let (rule, at): &(Rule, usize) = self.rules.iter().find(
+            fn [name] (r: & &(Rule, usize)) -> bool {
+                return r.0.name == name;
+            },
+        ) orelse fail Stopped.unknown;
+        if rule.numbers != numbers.len() {
+            fail Stopped.unknown;
+        }
+        let given: Vec[lir.Bits] = numbers.iter().map(fn (x: &f64) -> lir.Bits {
+            return u128.from(x.to_bits());
+        }).collect[Vec[lir.Bits]]();
+        var world: lir.C = lir.C.default();
+        var machine: lir.Machine = lir.Machine.new(&self.module, &mut world);
+        machine.steps = steps;
+        let done: lir.Answer[Vec[lir.Bits]] = machine.call(
+            lir.Func(n0: u32.truncate(*at)),
+            given.span(),
+        );
+        match done {
+            Result.ok(out) => {
+                return Called(
+                    value: f64.from_bits(u64.truncate(out[0])),
+                    written: written(&world, 1),
+                );
+            }
+            Result.err(stop) => {
+                let why: Stopped = match stop {
+                    lir.Stop.too_long => Stopped.too_long,
+                    lir.Stop.unsupported(what) => Stopped.outside(what),
+                    lir.Stop.undefined(what) => Stopped.trapped(what),
+                    lir.Stop.trap_ => Stopped.trapped(written(&world, 2)),
+                    lir.Stop.ended(_) => Stopped.trapped(written(&world, 2)),
+                };
+                fail why;
+            }
+        }
+    }
+}

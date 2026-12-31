@@ -2,11 +2,13 @@
 
 ## 2026-12-31: Programs run in browsers
 
-Decision: TD-192.
+Decisions: TD-192, TD-193.
 
 - **`--target wasm64-none`** makes WebAssembly with 64-bit addresses. `opc build --shared` makes a module that a page loads: the page calls what it exports and gives it the functions that it asks for. It runs in Chrome, Edge and Firefox (`docs/TARGETS.md`, §9).
 - All tests of the language pass there, as they are and optimised, and values travel to and from C by the rules of Clang.
 - **The package `web/page`** gives such programs pictures through WebGL 2, sound, keys, the mouse, gamepads, kept data and a heap, without `unsafe` code of their own. `web/make.py` makes one HTML file of a program. `web/waves` shows it.
+- **Opoka inside of a program**: `opc.live` of the compiler in Opoka checks a text and runs its functions, also in a page (`docs/TARGETS.md`, §9).
+- Mended: the interpreter of LIR takes calls of C functions with more parameters than they name; thousands of lexical errors on one line no longer take minutes.
 - `@cfg(arch("wasm64"))` replaces `wasm32`, which the compiler never had.
 
 ## 2026-12-28: The aliasing rules, and a kernel

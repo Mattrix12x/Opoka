@@ -289,6 +289,9 @@ pub const ARCH: static str = "x86_64";
 @cfg(arch("aarch64"))
 pub const ARCH: static str = "aarch64";
 
+@cfg(arch("wasm64"))
+pub const ARCH: static str = "wasm64";
+
 @cfg(os("linux"))
 pub const OS: static str = "linux";
 

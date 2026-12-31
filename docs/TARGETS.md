@@ -332,6 +332,21 @@ python3 web/make.py --opc compiler/target/release/opc web/waves waves.html
 
 makes one HTML file with everything in it, which starts with a double click. If the program traps, the page shows why and where.
 
+### Opoka inside of a program
+
+The compiler in Opoka is a package that other programs can use. Its module `opc.live` checks a text that somebody writes while the
+program runs, says what is wrong with it, and calls its functions:
+
+```
+let rules: [Rule; 1] = [Rule(name: "gravity", numbers: 1)];
+let world: Live = live.understand(text, rules.span()) catch problems => { .. };
+let called: Called = world.call("gravity", [2.5].span(), 100_000) catch why => { .. };
+```
+
+The text has memory of its own, no files and no network, and only so many steps, so it cannot disturb the program. In a page, an
+edit takes some 5 ms after the first one, and a small function a quarter of a microsecond (Node 22, 2026-12-31). The program
+grows by 12 MB, or 3.4 MB as a server sends it, and needs a stack of 32 MiB: `--stack 33554432`. `tests/browser/live` shows it.
+
 ### What is not there
 
 There are no threads, no assembly and no interrupts. Vectors (`core.simd`) become those of WebAssembly.

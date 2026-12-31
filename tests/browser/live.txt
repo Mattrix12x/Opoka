@@ -1,0 +1,29 @@
+a formula:
+  gravity(0.0) = 9.81 
+  gravity(10.0) = 4.905 
+a loop, a list and mathematics:
+  gravity(0.0) = 1.9552094821073802 
+  gravity(10.0) = -1.8699328484152256 
+a wrong name:
+  3:12 (3) MOD-8 nothing named `bse` is declared, imported or in the prelude
+    fix: write `base`: fn gravity(height: f64) -> f64 { |     let base: f64 = 9.81; |     return base; | } | fn push(x: f64, y: f64) -> f64 { |     return x - y; | } | 
+no function:
+  0:0 (0) MOD-8 the program calls `gravity`, and needs it as `fn gravity(a: f64) -> f64`
+too many parameters:
+  0:0 (0) SYN-12 the program calls `gravity`, and needs it as `fn gravity(a: f64) -> f64`
+no end:
+  gravity(0.0): it takes too long
+  gravity(10.0): it takes too long
+behind the end of a list:
+  gravity(0.0) = 1.0 
+  gravity(10.0): trap: index out of bounds |   at world:3:12 | 
+text:
+  gravity(0.0) = 0.0 height 0.0 | 
+  gravity(10.0) = 0.0 height 10.0 | 
+a file:
+  gravity(0.0): it asks for the function `open`
+  gravity(10.0): it asks for the function `open`
+not a program:
+  1:1 (1) SYN-1 unexpected '}'; expected an item or EOF
+  0:0 (0) MOD-8 the program calls `gravity`, and needs it as `fn gravity(a: f64) -> f64`
+nothing is too deep

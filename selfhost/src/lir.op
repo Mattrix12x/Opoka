@@ -4915,28 +4915,49 @@ value3 = (Func(n0: u32.truncate((got2.get() catch e5 => return Result.err(e5)) /
 }
 let (f4, s4) = value3;
 let of = &self.m.functions[f4.index()].signature;
-if not s4.fits(of) {
+let named2 = fn (s5: &Signature) -> Option[Signature] {
+var got3: Option[Span[Param]];
+match s5.named {
+Option.some(x5) => {
+got3 = support.part(s5.params.span(), 0_usize..usize.from(x5));
+}
+Option.none => {
+got3 = Option.none;
+}
+}
+return got3.map(fn [s5] (p3: Span[Param]) -> Signature {
+let field: Vec[Param] = p3.to_vec();
+let rest: Signature = s5.clone();
+return Signature(c: rest.c, params: field, named: rest.named, results: rest.results, may: rest.may);
+});
+};
+let same: bool = s4.fits(of) or named2(s4).is_some_and(fn [&named2, of] (a3: Signature) -> bool {
+return named2(of).is_some_and(fn [&a3] (b2: Signature) -> bool {
+return a3.fits(&b2);
+});
+});
+if not same {
 return Result.err(here2(String.format(f"`{self.m.functions[f4.index()].name}` is called as if it had other types")));
 }
-var got3: Result[Option[Vec[u128]], Stop];
+var got4: Result[Option[Vec[u128]], Stop];
 match self.enter(&mut frames, f4, args3, s4) {
-Result.ok(x5) => {
-got3 = Result.ok(x5);
+Result.ok(x6) => {
+got4 = Result.ok(x6);
 }
-Result.err(e6) => {
+Result.err(e7) => {
 var value4: Stop;
-match e6 {
-Stop.undefined(e7) => {
-value4 = here2(e7);
+match e7 {
+Stop.undefined(e8) => {
+value4 = here2(e8);
 }
 _ => {
-value4 = e6;
+value4 = e7;
 }
 }
-got3 = Result.err(value4);
+got4 = Result.err(value4);
 }
 }
-match (got3.get() catch e8 => return Result.err(e8)) {
+match (got4.get() catch e9 => return Result.err(e9)) {
 Option.some(results3) => {
 give(self.m, (frames.last_mut() orelse trap("the caller")), results3);
 }
@@ -4949,43 +4970,43 @@ _ => {
 }
 }
 var out: [Bits; 2] = [0; 2];
-let wrong2 = fn [&here2] (e9: String) -> Stop {
-return here2(e9);
+let wrong2 = fn [&here2] (e10: String) -> Stop {
+return here2(e10);
 };
 match &inst.op {
 Op.func(f5) => {
 out[0] = address_of(*f5);
 }
-Op.address(a3) => {
-out[0] = u128.from(base(a3));
+Op.address(a4) => {
+out[0] = u128.from(base(a4));
 }
-Op.load(ty2, a4, access2) => {
-let at5: u64 = base(a4);
-var got4: Result[(), Stop];
+Op.load(ty2, a5, access2) => {
+let at5: u64 = base(a5);
+var got5: Result[(), Stop];
 match aligned(at5, access2.align) {
-Result.ok(x6) => {
-got4 = Result.ok(x6);
-}
-Result.err(e10) => {
-got4 = Result.err(wrong2(e10));
-}
-}
-(got4.get() catch e11 => return Result.err(e11));
-let n: u32 = (small(*ty2).get() catch e12 => return Result.err(e12));
-var got5: Result[u128, Stop];
-match access2.written ? self.memory.known(at5, n) : self.memory.number(at5, n) {
 Result.ok(x7) => {
 got5 = Result.ok(x7);
 }
-Result.err(e13) => {
-got5 = Result.err(wrong2(e13));
+Result.err(e11) => {
+got5 = Result.err(wrong2(e11));
 }
 }
-out[0] = (got5.get() catch e14 => return Result.err(e14));
+(got5.get() catch e12 => return Result.err(e12));
+let n: u32 = (small(*ty2).get() catch e13 => return Result.err(e13));
+var got6: Result[u128, Stop];
+match access2.written ? self.memory.known(at5, n) : self.memory.number(at5, n) {
+Result.ok(x8) => {
+got6 = Result.ok(x8);
+}
+Result.err(e14) => {
+got6 = Result.err(wrong2(e14));
+}
+}
+out[0] = (got6.get() catch e15 => return Result.err(e15));
 match access2.range {
-Option.some((x8, y)) => {
-if not (x8..=y).contains(&out[0]) {
-return Result.err(here2(String.format(f"a load gives {out[0]}, which is not from {x8} to {y}")));
+Option.some((x9, y)) => {
+if not (x9..=y).contains(&out[0]) {
+return Result.err(here2(String.format(f"a load gives {out[0]}, which is not from {x9} to {y}")));
 }
 }
 _ => {
@@ -4995,171 +5016,171 @@ if access2.volatile {
 self.seen.push((false, ty2.size(), out[0_usize]));
 }
 }
-Op.store(v7, a5, access3) => {
-let (at6, ty3): (u64, Type) = (base(a5), function2.ty(*v7));
-var got6: Result[(), Stop];
-match aligned(at6, access3.align) {
-Result.ok(x9) => {
-got6 = Result.ok(x9);
-}
-Result.err(e15) => {
-got6 = Result.err(wrong2(e15));
-}
-}
-(got6.get() catch e16 => return Result.err(e16));
-let v8: u128 = value(v7);
+Op.store(v7, a6, access3) => {
+let (at6, ty3): (u64, Type) = (base(a6), function2.ty(*v7));
 var got7: Result[(), Stop];
-match self.memory.set(at6, (small(ty3).get() catch e17 => return Result.err(e17)), v8) {
+match aligned(at6, access3.align) {
 Result.ok(x10) => {
 got7 = Result.ok(x10);
 }
-Result.err(e18) => {
-got7 = Result.err(wrong2(e18));
+Result.err(e16) => {
+got7 = Result.err(wrong2(e16));
 }
 }
-(got7.get() catch e19 => return Result.err(e19));
+(got7.get() catch e17 => return Result.err(e17));
+let v8: u128 = value(v7);
+var got8: Result[(), Stop];
+match self.memory.set(at6, (small(ty3).get() catch e18 => return Result.err(e18)), v8) {
+Result.ok(x11) => {
+got8 = Result.ok(x11);
+}
+Result.err(e19) => {
+got8 = Result.err(wrong2(e19));
+}
+}
+(got8.get() catch e20 => return Result.err(e20));
 if access3.volatile {
 self.seen.push((true, ty3.size(), v8));
 }
 }
 Op.copy(to, from, bytes: bytes2, align, overlap) => {
 let (to2, from2, n2): (u64, u64, u64) = (u64.truncate(value(to)), u64.truncate(value(from)), u64.truncate(value(bytes2)));
-var got8: Result[(), String];
+var got9: Result[(), String];
 match aligned(to2, *align) {
 Result.ok(_) => {
-got8 = aligned(from2, *align);
-}
-Result.err(e20) => {
-got8 = Result.err(e20);
-}
-}
-var got9: Result[(), Stop];
-match got8 {
-Result.ok(x12) => {
-got9 = Result.ok(x12);
+got9 = aligned(from2, *align);
 }
 Result.err(e21) => {
-got9 = Result.err(wrong2(e21));
+got9 = Result.err(e21);
 }
-}
-(got9.get() catch e22 => return Result.err(e22));
-if (not (*overlap)) and (n2 > 0) and (to2 < from2.saturating_add(n2)) and (from2 < to2.saturating_add(n2)) {
-return Result.err(here2(String.from("`copy` has ranges that overlap")));
 }
 var got10: Result[(), Stop];
-match self.memory.copy(to2, from2, n2) {
+match got9 {
 Result.ok(x13) => {
 got10 = Result.ok(x13);
 }
-Result.err(e23) => {
-got10 = Result.err(wrong2(e23));
+Result.err(e22) => {
+got10 = Result.err(wrong2(e22));
 }
 }
-(got10.get() catch e24 => return Result.err(e24));
+(got10.get() catch e23 => return Result.err(e23));
+if (not (*overlap)) and (n2 > 0) and (to2 < from2.saturating_add(n2)) and (from2 < to2.saturating_add(n2)) {
+return Result.err(here2(String.from("`copy` has ranges that overlap")));
 }
-Op.fill(to: to3, byte, bytes: bytes3, align: align2) => {
-let (to4, n3): (u64, u64) = (u64.truncate(value(to3)), u64.truncate(value(bytes3)));
 var got11: Result[(), Stop];
-match aligned(to4, *align2) {
+match self.memory.copy(to2, from2, n2) {
 Result.ok(x14) => {
 got11 = Result.ok(x14);
 }
-Result.err(e25) => {
-got11 = Result.err(wrong2(e25));
+Result.err(e24) => {
+got11 = Result.err(wrong2(e24));
 }
 }
-(got11.get() catch e26 => return Result.err(e26));
-if n3 > 0 {
-var got12: Result[(u64, usize), Stop];
-match self.memory.find(to4, n3) {
+(got11.get() catch e25 => return Result.err(e25));
+}
+Op.fill(to: to3, byte, bytes: bytes3, align: align2) => {
+let (to4, n3): (u64, u64) = (u64.truncate(value(to3)), u64.truncate(value(bytes3)));
+var got12: Result[(), Stop];
+match aligned(to4, *align2) {
 Result.ok(x15) => {
 got12 = Result.ok(x15);
 }
-Result.err(e27) => {
-got12 = Result.err(wrong2(e27));
+Result.err(e26) => {
+got12 = Result.err(wrong2(e26));
 }
 }
-let _ = (got12.get() catch e28 => return Result.err(e28));
-}
-var got13: Result[(), Stop];
-match self.memory.write(to4, Vec[u8].filled(usize.truncate(n3), u8.truncate(value(byte))).span()) {
+(got12.get() catch e27 => return Result.err(e27));
+if n3 > 0 {
+var got13: Result[(u64, usize), Stop];
+match self.memory.find(to4, n3) {
 Result.ok(x16) => {
 got13 = Result.ok(x16);
 }
-Result.err(e29) => {
-got13 = Result.err(wrong2(e29));
+Result.err(e28) => {
+got13 = Result.err(wrong2(e28));
 }
 }
-(got13.get() catch e30 => return Result.err(e30));
+let _ = (got13.get() catch e29 => return Result.err(e29));
 }
-Op.atomic_load(ty4, a6, _) => {
-let at7: u64 = base(a6);
 var got14: Result[(), Stop];
-match aligned(at7, ty4.size()) {
+match self.memory.write(to4, Vec[u8].filled(usize.truncate(n3), u8.truncate(value(byte))).span()) {
 Result.ok(x17) => {
 got14 = Result.ok(x17);
 }
-Result.err(e31) => {
-got14 = Result.err(wrong2(e31));
+Result.err(e30) => {
+got14 = Result.err(wrong2(e30));
 }
 }
-(got14.get() catch e32 => return Result.err(e32));
-var got15: Result[u128, Stop];
-match self.memory.known(at7, ty4.size()) {
+(got14.get() catch e31 => return Result.err(e31));
+}
+Op.atomic_load(ty4, a7, _) => {
+let at7: u64 = base(a7);
+var got15: Result[(), Stop];
+match aligned(at7, ty4.size()) {
 Result.ok(x18) => {
 got15 = Result.ok(x18);
 }
-Result.err(e33) => {
-got15 = Result.err(wrong2(e33));
+Result.err(e32) => {
+got15 = Result.err(wrong2(e32));
 }
 }
-out[0] = (got15.get() catch e34 => return Result.err(e34));
-}
-Op.atomic_store(v9, a7, _) => {
-let (at8, ty5): (u64, Type) = (base(a7), function2.ty(*v9));
-var got16: Result[(), Stop];
-match aligned(at8, ty5.size()) {
+(got15.get() catch e33 => return Result.err(e33));
+var got16: Result[u128, Stop];
+match self.memory.known(at7, ty4.size()) {
 Result.ok(x19) => {
 got16 = Result.ok(x19);
 }
-Result.err(e35) => {
-got16 = Result.err(wrong2(e35));
+Result.err(e34) => {
+got16 = Result.err(wrong2(e34));
 }
 }
-(got16.get() catch e36 => return Result.err(e36));
+out[0] = (got16.get() catch e35 => return Result.err(e35));
+}
+Op.atomic_store(v9, a8, _) => {
+let (at8, ty5): (u64, Type) = (base(a8), function2.ty(*v9));
 var got17: Result[(), Stop];
-match self.memory.set(at8, ty5.size(), value(v9)) {
+match aligned(at8, ty5.size()) {
 Result.ok(x20) => {
 got17 = Result.ok(x20);
 }
-Result.err(e37) => {
-got17 = Result.err(wrong2(e37));
+Result.err(e36) => {
+got17 = Result.err(wrong2(e36));
 }
 }
-(got17.get() catch e38 => return Result.err(e38));
-}
-Op.atomic_update(how, a8, v10, _) => {
-let (at9, ty6, v11): (u64, Type, u128) = (base(a8), function2.ty(*v10), value(v10));
+(got17.get() catch e37 => return Result.err(e37));
 var got18: Result[(), Stop];
-match aligned(at9, ty6.size()) {
+match self.memory.set(at8, ty5.size(), value(v9)) {
 Result.ok(x21) => {
 got18 = Result.ok(x21);
 }
-Result.err(e39) => {
-got18 = Result.err(wrong2(e39));
+Result.err(e38) => {
+got18 = Result.err(wrong2(e38));
 }
 }
-(got18.get() catch e40 => return Result.err(e40));
-var got19: Result[u128, Stop];
-match self.memory.known(at9, ty6.size()) {
+(got18.get() catch e39 => return Result.err(e39));
+}
+Op.atomic_update(how, a9, v10, _) => {
+let (at9, ty6, v11): (u64, Type, u128) = (base(a9), function2.ty(*v10), value(v10));
+var got19: Result[(), Stop];
+match aligned(at9, ty6.size()) {
 Result.ok(x22) => {
 got19 = Result.ok(x22);
 }
-Result.err(e41) => {
-got19 = Result.err(wrong2(e41));
+Result.err(e40) => {
+got19 = Result.err(wrong2(e40));
 }
 }
-let old: u128 = (got19.get() catch e42 => return Result.err(e42));
+(got19.get() catch e41 => return Result.err(e41));
+var got20: Result[u128, Stop];
+match self.memory.known(at9, ty6.size()) {
+Result.ok(x23) => {
+got20 = Result.ok(x23);
+}
+Result.err(e42) => {
+got20 = Result.err(wrong2(e42));
+}
+}
+let old: u128 = (got20.get() catch e43 => return Result.err(e43));
 let op2: Option[Binary] = match how {
 Update.swap => Option.none,
 Update.add => Option.some(Binary.add),
@@ -5175,52 +5196,52 @@ Update.max_unsigned => Option.some(Binary.max_unsigned),
 let new: u128 = op2.map(fn [ty6, old, v11] (op3: Binary) -> u128 {
 return (binary(op3, ty6, old, v11) orelse trap("it is always defined"));
 }) orelse v11;
-var got20: Result[(), Stop];
-match self.memory.set(at9, ty6.size(), new) {
-Result.ok(x23) => {
-got20 = Result.ok(x23);
-}
-Result.err(e43) => {
-got20 = Result.err(wrong2(e43));
-}
-}
-(got20.get() catch e44 => return Result.err(e44));
-out[0] = old;
-}
-Op.atomic_exchange(a9, expected, new2, _, _) => {
-let (at10, ty7): (u64, Type) = (base(a9), function2.ty(*new2));
 var got21: Result[(), Stop];
-match aligned(at10, ty7.size()) {
+match self.memory.set(at9, ty6.size(), new) {
 Result.ok(x24) => {
 got21 = Result.ok(x24);
 }
-Result.err(e45) => {
-got21 = Result.err(wrong2(e45));
+Result.err(e44) => {
+got21 = Result.err(wrong2(e44));
 }
 }
-(got21.get() catch e46 => return Result.err(e46));
-var got22: Result[u128, Stop];
-match self.memory.known(at10, ty7.size()) {
+(got21.get() catch e45 => return Result.err(e45));
+out[0] = old;
+}
+Op.atomic_exchange(a10, expected, new2, _, _) => {
+let (at10, ty7): (u64, Type) = (base(a10), function2.ty(*new2));
+var got22: Result[(), Stop];
+match aligned(at10, ty7.size()) {
 Result.ok(x25) => {
 got22 = Result.ok(x25);
 }
-Result.err(e47) => {
-got22 = Result.err(wrong2(e47));
+Result.err(e46) => {
+got22 = Result.err(wrong2(e46));
 }
 }
-out[0] = (got22.get() catch e48 => return Result.err(e48));
-if out[0] == value(expected) {
-let new3: u128 = value(new2);
-var got23: Result[(), Stop];
-match self.memory.set(at10, ty7.size(), new3) {
+(got22.get() catch e47 => return Result.err(e47));
+var got23: Result[u128, Stop];
+match self.memory.known(at10, ty7.size()) {
 Result.ok(x26) => {
 got23 = Result.ok(x26);
 }
-Result.err(e49) => {
-got23 = Result.err(wrong2(e49));
+Result.err(e48) => {
+got23 = Result.err(wrong2(e48));
 }
 }
-(got23.get() catch e50 => return Result.err(e50));
+out[0] = (got23.get() catch e49 => return Result.err(e49));
+if out[0] == value(expected) {
+let new3: u128 = value(new2);
+var got24: Result[(), Stop];
+match self.memory.set(at10, ty7.size(), new3) {
+Result.ok(x27) => {
+got24 = Result.ok(x27);
+}
+Result.err(e50) => {
+got24 = Result.err(wrong2(e50));
+}
+}
+(got24.get() catch e51 => return Result.err(e51));
 }
 }
 Op.fence(_, _) | Op.pause => {
@@ -5241,21 +5262,21 @@ return Result.err(Stop.unsupported(String.format(f"a value of type {t4.shown()}"
 _ => {
 }
 }
-var got24: Result[(u128, Option[u128]), Stop];
+var got25: Result[(u128, Option[u128]), Stop];
 match evaluate(op4, fn [function2] (v12: LirValue) -> Type {
 return function2.ty(v12);
 }, fn [&value] (v13: LirValue) -> Option[u128] {
 return Option.some(value(&v13));
 }) {
-Option.some(x27) => {
-got24 = Result.ok(x27);
+Option.some(x28) => {
+got25 = Result.ok(x28);
 }
 Option.none => {
-got24 = Result.err(here2(String.from("a division by zero, or whose result does not fit")));
+got25 = Result.err(here2(String.from("a division by zero, or whose result does not fit")));
 }
 }
-let (a10, b2): (u128, Option[u128]) = (got24.get() catch e52 => return Result.err(e52));
-out = [a10, b2 orelse 0];
+let (a11, b3): (u128, Option[u128]) = (got25.get() catch e53 => return Result.err(e53));
+out = [a11, b3 orelse 0];
 }
 }
 for (r2, v14) in inst.results.iter().zip(out.into_iter()) {
@@ -5268,11 +5289,21 @@ frame2.inst += 1;
 pub fn enter(&mut self, frames: &mut Vec[Frame], f: Func, args: Vec[Bits], s: &Signature) effects [alloc, trap] -> Answer[Option[Vec[Bits]]] {
 let function2 = &self.m.functions[f.index()];
 for (i, v) in args.iter().enumerate() {
-for p in [&s.params[i], &function2.signature.params[i]] {
+var list2: Vec[&Param] = Vec.new();
+for x in [s.params.get(i), function2.signature.params.get(i)].into_iter() {
+match x {
+Option.some(x2) => {
+list2.push(x2);
+}
+Option.none => {
+}
+}
+}
+for p in list2.into_iter() {
 var got: Result[(), Stop];
 match self.holds(p, *v) {
-Result.ok(x) => {
-got = Result.ok(x);
+Result.ok(x3) => {
+got = Result.ok(x3);
 }
 Result.err(e) => {
 got = Result.err(Stop.undefined(String.format(f"the argument {i} of `{function2.name}`: {e}")));
@@ -5284,8 +5315,8 @@ got = Result.err(Stop.undefined(String.format(f"the argument {i} of `{function2.
 if not function2.is_defined() {
 var got2: Result[Option[Vec[u128]], Stop];
 match self.outside.call(function2.name.as_str(), args.span(), &mut self.memory) {
-Result.ok(x2) => {
-got2 = Result.ok(Option.some(x2));
+Result.ok(x4) => {
+got2 = Result.ok(Option.some(x4));
 }
 Result.err(e3) => {
 got2 = Result.err(e3);
@@ -5296,20 +5327,20 @@ return got2;
 if frames.len() >= DEPTH {
 return Result.err(Stop.too_long);
 }
-var list2: Vec[u64] = Vec.new();
-for x3 in function2.slots.iter() {
-list2.push(self.memory.allocate(u64.from(x3.size), u64.from(x3.align)));
+var list3: Vec[u64] = Vec.new();
+for x5 in function2.slots.iter() {
+list3.push(self.memory.allocate(u64.from(x5.size), u64.from(x5.align)));
 }
-var slots2: Vec[u64] = list2;
+var slots2: Vec[u64] = list3;
 var values: Vec[u128] = Vec[u128].filled(function2.values.len(), 0);
-for ((p2, x4), v_) in function2.blocks[0].params.iter().zip(function2.signature.params.iter()).zip(args.into_iter()) {
+for ((p2, x6), v_) in function2.blocks[0].params.iter().zip(function2.signature.params.iter()).zip(args.into_iter()) {
 var v2: u128 = v_;
-if x4.facts.passing == Passing.copy {
-let own: u64 = self.memory.allocate(x4.facts.bytes, u64.from(x4.facts.align));
+if x6.facts.passing == Passing.copy {
+let own: u64 = self.memory.allocate(x6.facts.bytes, u64.from(x6.facts.align));
 var got3: Result[(), Stop];
-match self.memory.copy(own, u64.truncate(v2), x4.facts.bytes) {
-Result.ok(x5) => {
-got3 = Result.ok(x5);
+match self.memory.copy(own, u64.truncate(v2), x6.facts.bytes) {
+Result.ok(x7) => {
+got3 = Result.ok(x7);
 }
 Result.err(e4) => {
 got3 = Result.err(Stop.undefined(String.format(f"an argument of `{function2.name}`: {e4}")));
