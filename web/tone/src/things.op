@@ -1,0 +1,281 @@
+//! What things sound like: some are hit, and others blow or fall.
+
+use tone.Chance;
+use tone.Clip;
+use tone.Filter;
+use tone.Pass;
+use tone.count;
+
+/// What something is made of.
+@derive(Copy, Clone, PartialEq)
+pub enum Stuff {
+    wood,
+    metal,
+    glass,
+    stone,
+    /// A box or a barrel with nothing in it.
+    hollow,
+    /// Cloth, sand, a body.
+    soft,
+}
+
+/// Something is hit. `size` is about its length in metres, and `hard` from 0 to 1 how fast and with what. Another `seed` is another place on it, so the same thing
+/// does not sound the same each time.
+pub fn hit(stuff: Stuff, size: f32, hard: f32, seed: u32) effects [alloc, trap] -> Clip {
+    var chance: Chance = Chance.new(seed);
+    // How a bar swings: its tones are no harmonies. Then the lowest one for a metre, how long it is heard, and how much faster the higher ones go.
+    let bar: [f32; 7] = [1.0, 2.76, 5.40, 8.93, 13.3, 18.6, 24.8];
+    let box: [f32; 7] = [1.0, 1.58, 2.24, 2.92, 3.47, 4.15, 5.13];
+    let (tones, base, long, loss, noise): (&[f32; 7], f32, f32, f32, f32) = match stuff {
+        Stuff.wood => (&bar, 190.0, 0.16, 0.9, 0.25),
+        Stuff.metal => (&bar, 260.0, 1.9, 0.25, 0.08),
+        Stuff.glass => (&bar, 620.0, 0.9, 0.35, 0.05),
+        Stuff.stone => (&box, 420.0, 0.06, 0.6, 0.6),
+        Stuff.hollow => (&box, 95.0, 0.28, 0.8, 0.2),
+        Stuff.soft => (&box, 70.0, 0.09, 1.3, 0.5),
+    };
+    let strong: f32 = hard.max(0.05).min(1.0);
+    let lowest: f32 = base / size.max(0.05).sqrt() * chance.between(0.97, 1.03);
+    let length: f32 = long * size.max(0.05).powf(0.3);
+    var out: Vec[f32] = Vec.filled(count(length * 2.0 + 0.1), 0.0);
+    for (i, ratio) in tones.iter().enumerate() {
+        let f: f32 = lowest * *ratio * chance.between(0.99, 1.01);
+        if f > 16000.0 {
+            continue;
+        }
+        let order: f32 = f32.round_from(i);
+        // A hard hit wakes the high tones.
+        let much: f32 = chance.between(0.4, 1.0) * (-order * (1.25 - strong)).exp();
+        let end: f32 = length / (1.0 + loss * order);
+        let step: f32 = 2.0 * f32.PI * f / 48000.0;
+        for (k, to) in out.iter_mut().enumerate() {
+            let t: f32 = f32.round_from(k);
+            *to += (t * step % (2.0 * f32.PI)).sin() * much * (-t / 48000.0 * 4.0 / end).exp();
+        }
+    }
+    // The touch itself.
+    var near: Filter = Filter.new(800.0 + 5000.0 * strong * (stuff == Stuff.soft ? 0.1 : 1.0), 0.7);
+    for (k, to) in out.iter_mut().enumerate() {
+        let t: f32 = f32.round_from(k) / 48000.0;
+        *to += near.next(chance.next(), Pass.low) * noise * (-t * 180.0).exp() * 2.5;
+    }
+    var clip: Clip = Clip.from(out);
+    clip.level(0.25 + 0.65 * strong);
+    clip.fade(0.0005, 0.02);
+    return clip;
+}
+
+/// Air that goes by: something is thrown, or a door opens.
+pub fn whoosh(seconds: f32, high: f32, seed: u32) effects [alloc, trap] -> Clip {
+    var c: Clip = noise(seconds, seed);
+    c.sweep(Pass.near, 1.6, fn [seconds, high] (t: f32) -> f32 {
+        return high * (0.25 + (t / seconds * f32.PI).sin());
+    });
+    shape(&mut c, fn [seconds] (t: f32) -> f32 {
+        let s: f32 = (t / seconds * f32.PI).sin().max(0.0);
+        return s * s;
+    });
+    c.level(0.7);
+    return c;
+}
+
+/// Wind, for a loop: it gets stronger and weaker, and whistles a little. `strong` is from 0 to 1.
+pub fn wind(seconds: f32, strong: f32, seed: u32) effects [alloc, trap] -> Clip {
+    let more: f32 = (seconds * 0.2).min(3.0);
+    var c: Clip = noise(seconds + more, seed);
+    let much: f32 = strong.max(0.0).min(1.0);
+    let phase: f32 = f32.round_from(seed % 97);
+    c.sweep(Pass.low, 0.9, fn [much, phase] (t: f32) -> f32 {
+        return 180.0 + 900.0 * much * gusts(t, phase);
+    });
+    var high: Clip = noise(seconds + more, seed.wrapping_add(7));
+    high.sweep(Pass.near, 9.0, fn [much, phase] (t: f32) -> f32 {
+        return 420.0 + 700.0 * much * gusts(t + 0.4, phase);
+    });
+    shape(&mut high, fn [phase] (t: f32) -> f32 {
+        let g: f32 = gusts(t, phase);
+        return g * g;
+    });
+    c.add(&high, 0.0, 0.5 * much, 0.0);
+    shape(&mut c, fn [phase] (t: f32) -> f32 {
+        return 0.45 + 0.55 * gusts(t, phase);
+    });
+    c.filter(Pass.high, 40.0, 0.7);
+    c.looped(more);
+    c.level(0.3 + 0.5 * much);
+    return c;
+}
+
+/// How strong the wind is at some moment, from 0 to 1.
+fn gusts(t: f32, phase: f32) -> f32 {
+    return 0.5 + 0.22 * (t * 0.61 + phase).sin() + 0.17 * (t * 1.37 + phase * 2.0).sin() + 0.11 * (t * 2.93 + phase * 3.0).sin();
+}
+
+/// Rain, for a loop: `thick` is from 0, some drops, to 1, a wall of water.
+pub fn rain(seconds: f32, thick: f32, seed: u32) effects [alloc, trap] -> Clip {
+    let more: f32 = (seconds * 0.2).min(1.0);
+    var c: Clip = noise(seconds + more, seed);
+    c.filter(Pass.high, 1800.0, 0.7);
+    c.filter(Pass.low, 9000.0, 0.7);
+    let much: f32 = thick.max(0.0).min(1.0);
+    c.louder(0.05 + 0.25 * much);
+    var chance: Chance = Chance.new(seed.wrapping_add(3));
+    for _ in 0..u32.saturate((seconds + more) * (25.0 + 120.0 * much)) {
+        let from: usize = usize.saturate(chance.between(0.0, (seconds + more - 0.06) * 48000.0));
+        let (f, loud): (f32, f32) = (chance.between(1400.0, 5200.0), chance.between(0.02, 0.16));
+        let (l, r): (f32, f32) = tone.sides(chance.next() * 0.9);
+        for k in 0..1400_usize {
+            let t: f32 = f32.round_from(k) / 48000.0;
+            // A drop makes a bubble, whose tone goes up.
+            let x: f32 = (2.0 * f32.PI * f * t * (1.0 + t * 9.0)).sin() * (-t * 190.0).exp() * loud * (t * 4000.0).min(
+                1.0,
+            );
+            c.left[from + k] += x * l;
+            c.right[from + k] += x * r;
+        }
+    }
+    c.looped(more);
+    c.level(0.25 + 0.4 * much);
+    return c;
+}
+
+/// A deep noise without a beginning or an end, for a loop: machines, or something large and far away.
+pub fn rumble(seconds: f32, frequency: f32, seed: u32) effects [alloc, trap] -> Clip {
+    let more: f32 = (seconds * 0.2).min(2.0);
+    var c: Clip = noise(seconds + more, seed);
+    c.filter(Pass.low, frequency, 0.9);
+    c.filter(Pass.low, frequency * 1.5, 0.7);
+    c.filter(Pass.high, 18.0, 0.7);
+    c.looped(more);
+    c.level(0.8);
+    return c;
+}
+
+/// Noise that is another one on each side, so that it is everywhere around.
+pub fn noise(seconds: f32, seed: u32) effects [alloc, trap] -> Clip {
+    var c: Clip = Clip.silence(seconds);
+    var a: Chance = Chance.new(seed);
+    var b: Chance = Chance.new(seed ^ 0x5555);
+    for (l, r) in c.left.iter_mut().zip(c.right.iter_mut()) {
+        *l = a.next();
+        *r = b.next();
+    }
+    return c;
+}
+
+/// Makes it as loud at each second as a function says.
+pub fn shape[F: Fn(f32) effects [E] -> f32, effect E](c: &mut Clip, loud: F) effects [trap, E] {
+    for (i, (l, r)) in c.left.iter_mut().zip(c.right.iter_mut()).enumerate() {
+        let g: f32 = loud(f32.round_from(i) / 48000.0);
+        *l *= g;
+        *r *= g;
+    }
+}
+
+/// A drum with a skin: its tone falls, and it has a click at the beginning.
+pub fn drum(frequency: f32, seconds: f32, click: f32) effects [alloc, trap] -> Clip {
+    var out: Vec[f32] = Vec.new();
+    var phase: f32 = 0.0;
+    for i in 0..count(seconds) {
+        let t: f32 = f32.round_from(i) / 48000.0;
+        phase += frequency * (1.0 + 2.6 * (-t * 32.0).exp()) / 48000.0;
+        phase -= phase.floor();
+        out.push(
+            (phase * 2.0 * f32.PI).sin() * (-t * 5.0 / seconds).exp() + (t * 9000.0).sin() * (-t * 400.0).exp() * click,
+        );
+    }
+    var c: Clip = Clip.from(out);
+    c.drive(1.6);
+    c.level(0.9);
+    c.fade(0.001, 0.02);
+    return c;
+}
+
+/// A drum with springs below it.
+pub fn snare(seed: u32) effects [alloc, trap] -> Clip {
+    var c: Clip = noise(0.22, seed);
+    c.filter(Pass.high, 1500.0, 0.7);
+    shape(&mut c, fn (t: f32) -> f32 {
+        return (-t * 20.0).exp() * 0.5;
+    });
+    c.add(&drum(185.0, 0.14, 0.3), 0.0, 0.7, 0.0);
+    c.level(0.85);
+    c.fade(0.0005, 0.02);
+    return c;
+}
+
+/// Two metal plates: closed for 0.06 seconds, and open for 0.4.
+pub fn hat(seconds: f32, seed: u32) effects [alloc, trap] -> Clip {
+    var c: Clip = noise(seconds, seed);
+    c.filter(Pass.high, 7000.0, 0.9);
+    shape(&mut c, fn [seconds] (t: f32) -> f32 {
+        return (-t * 5.0 / seconds).exp();
+    });
+    c.level(0.5);
+    c.fade(0.0005, 0.01);
+    return c;
+}
+
+/// A short tone for buttons: `up` is 1 for yes, 0 for a plain one and -1 for no.
+pub fn button(up: f32) effects [alloc, trap] -> Clip {
+    var out: Vec[f32] = Vec.new();
+    var phase: f32 = 0.0;
+    for i in 0..count(0.11) {
+        let t: f32 = f32.round_from(i) / 48000.0;
+        phase += 620.0 * (t > 0.045 ? (up * 7.0 / 12.0).exp2() : 1.0) / 48000.0;
+        out.push((phase * 2.0 * f32.PI).sin() * (-t * 28.0).exp() * 0.5);
+    }
+    var c: Clip = Clip.from(out);
+    c.fade(0.002, 0.02);
+    return c;
+}
+
+@test
+fn stuff_sounds_as_long_as_it_should() effects [alloc, trap] {
+    let energy: fn(&Clip, f32) -> f32 = after;
+    for stuff in [Stuff.wood, Stuff.metal, Stuff.glass, Stuff.stone, Stuff.hollow, Stuff.soft] {
+        let (gentle, strong): (Clip, Clip) = (hit(stuff, 0.5, 0.2, 1), hit(stuff, 0.5, 1.0, 1));
+        assert(
+            gentle.peak() < strong.peak() and strong.peak() < 0.95 and strong.left[0].abs() < 0.05,
+        );
+        assert(
+            hit(stuff, 0.5, 1.0, 1).left == strong.left and hit(
+                stuff,
+                0.5,
+                1.0,
+                2,
+            ).left != strong.left,
+        );
+    }
+    // After a fifth of a second, metal still rings and wood does not.
+    assert(
+        energy(&hit(Stuff.metal, 0.5, 0.8, 1), 0.2) > 0.05 and energy(
+            &hit(Stuff.wood, 0.5, 0.8, 1),
+            0.2,
+        ) < 0.01,
+    );
+}
+
+/// The largest number in a fiftieth of a second.
+fn after(c: &Clip, second: f32) -> f32 {
+    return c.left.span()[count(second)..count(second) + 960].iter().fold(
+        0.0,
+        fn (m: f32, x: &f32) -> f32 {
+            return m.max(x.abs());
+        },
+    );
+}
+
+@test
+fn loops_go_on_where_they_end() effects [alloc, trap] {
+    for c in [wind(3.0, 0.7, 1), rain(2.0, 0.5, 1), rumble(2.0, 90.0, 1)] {
+        let n: usize = c.left.len();
+        // The step over the edge is not larger than the largest one inside.
+        var most: f32 = 0.0;
+        for i in 1..n {
+            most = most.max((c.left[i] - c.left[i - 1]).abs());
+        }
+        assert((c.left[0] - c.left[n - 1]).abs() <= most and c.peak() < 0.9 and c.peak() > 0.2);
+        assert(c.left != c.right);
+    }
+}

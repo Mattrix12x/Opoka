@@ -186,7 +186,7 @@ fn a_program_has_a_window() {
         return;
     }
     assert_eq!(opc(&["test", "--target", "x86_64-windows", "../web/page_windows"]), (0, "test page_windows.sound.a_voice_is_as_loud_as_in_a_browser ... ok\n1 passed, 0 failed\n".into()));
-    for (package, count) in [("../web/solid", 12), ("../web/flat", 3)] {
+    for (package, count) in [("../web/solid", 12), ("../web/flat", 3), ("../web/tone", 10)] {
         let (status, text) = opc(&["test", "--release", "--target", "x86_64-windows", package]);
         assert!(status == 0 && text.ends_with(&format!("\n{count} passed, 0 failed\n")), "{text}");
     }

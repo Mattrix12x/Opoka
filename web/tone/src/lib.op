@@ -1,0 +1,407 @@
+//! Sounds and music out of calculations: no files, and nobody else's work. A `Clip` is a sound with two sides, 48,000 numbers a second for each.
+//! `tone.synth` has instruments, `tone.things` what things sound like that are hit or that blow, and `tone.music` turns lines of text into
+//! melodies. What is made with the same numbers is the same each time.
+//!
+//!     var song: Clip = Clip.silence(0.0);
+//!     song.add(&Patch.bell().play(pitch("A4"), 0.5, 0.8), 0.0, 1.0, -0.3);
+//!     song.room(2.0, 0.3);
+//!     let sound: Sound = Sound.new(song.numbers().span(), 2, tone.RATE);
+
+/// So many numbers make a second.
+pub const RATE: u32 = 48000;
+
+const SECOND: f32 = 48000.0;
+
+/// A sound. Its numbers go from -1 to 1; more is cut off when it is played.
+@derive(Clone)
+pub struct Clip {
+    pub left: Vec[f32],
+    pub right: Vec[f32],
+}
+
+/// What a filter lets through.
+@derive(Copy, Clone, PartialEq)
+pub enum Pass {
+    low,
+    high,
+    /// What is near.
+    near,
+}
+
+/// How many numbers belong to a time.
+pub fn count(seconds: f32) effects [] -> usize {
+    return usize.saturate(seconds * SECOND + 0.5);
+}
+
+/// Numbers that look as if they came by chance, from -1 to 1. The same seed gives the same ones.
+@derive(Copy, Clone)
+pub struct Chance {
+    state: u32,
+}
+
+impl Chance {
+    pub fn new(seed: u32) effects [] -> Chance {
+        return Chance(state: seed.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995);
+    }
+
+    pub fn next(&mut self) effects [] -> f32 {
+        self.state = self.state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        // The higher bits are better ones.
+        let mixed: u32 = (self.state ^ self.state.wrapping_shr(15)).wrapping_mul(0x2c1b_3c6d);
+        return f32.round_from(mixed.wrapping_shr(8)) / 8_388_608.0 - 1.0;
+    }
+
+    /// From one number to another.
+    pub fn between(&mut self, low: f32, high: f32) effects [] -> f32 {
+        return low + (high - low) * (self.next() * 0.5 + 0.5);
+    }
+}
+
+/// A filter that stays calm when its frequency moves.
+@derive(Copy, Clone)
+pub struct Filter {
+    a: f32,
+    b: f32,
+    g: f32,
+    k: f32,
+}
+
+impl Filter {
+    /// `sharp` is 0.7 for a plain filter; more makes what is near the frequency louder.
+    pub fn new(frequency: f32, sharp: f32) effects [] -> Filter {
+        var f: Filter = Filter(a: 0.0, b: 0.0, g: 0.0, k: 1.0);
+        f.tune(frequency, sharp);
+        return f;
+    }
+
+    pub fn tune(&mut self, frequency: f32, sharp: f32) effects [] {
+        let limited: f32 = frequency.max(5.0).min(SECOND * 0.45);
+        self.g = (f32.PI * limited / SECOND).tan();
+        self.k = 1.0 / sharp.max(0.1);
+    }
+
+    pub fn next(&mut self, x: f32, pass: Pass) effects [] -> f32 {
+        let a1: f32 = 1.0 / (1.0 + self.g * (self.g + self.k));
+        let v3: f32 = x - self.b;
+        let v1: f32 = a1 * self.a + self.g * a1 * v3;
+        let v2: f32 = self.b + self.g * v1;
+        self.a = 2.0 * v1 - self.a;
+        self.b = 2.0 * v2 - self.b;
+        match pass {
+            Pass.low => {
+                return v2;
+            }
+            Pass.high => {
+                return x - self.k * v1 - v2;
+            }
+            Pass.near => {
+                return v1 * self.k;
+            }
+        }
+    }
+}
+
+/// How loud the two sides are for something between -1, left, and 1, right.
+pub fn sides(side: f32) effects [] -> (f32, f32) {
+    let (s, c): (f32, f32) = ((side.max(-1.0).min(1.0) + 1.0) * f32.PI / 4.0).sin_cos();
+    return (c * f32.SQRT_2, s * f32.SQRT_2);
+}
+
+impl Clip {
+    pub fn silence(seconds: f32) effects [alloc, trap] -> Clip {
+        return Clip(left: Vec.filled(count(seconds), 0.0), right: Vec.filled(count(seconds), 0.0));
+    }
+
+    /// A sound that is the same on both sides.
+    pub fn from(numbers: Vec[f32]) effects [alloc, trap] -> Clip {
+        return Clip(left: numbers.clone(), right: numbers);
+    }
+
+    pub fn seconds(&self) effects [] -> f32 {
+        return f32.round_from(self.left.len()) / SECOND;
+    }
+
+    /// Left, right, left: what `page.sound.Sound.new` takes for two channels.
+    pub fn numbers(&self) effects [alloc, trap] -> Vec[f32] {
+        var out: Vec[f32] = Vec.with_capacity(self.left.len() * 2);
+        for (l, r) in self.left.iter().zip(&self.right) {
+            out.push(*l);
+            out.push(*r);
+        }
+        return out;
+    }
+
+    /// Both sides together, for one channel. Things in the world sound better so: where they are decides about the sides.
+    pub fn middle(&self) effects [alloc, trap] -> Vec[f32] {
+        var out: Vec[f32] = Vec.with_capacity(self.left.len());
+        for (l, r) in self.left.iter().zip(&self.right) {
+            out.push((*l + *r) / 2.0);
+        }
+        return out;
+    }
+
+    /// Adds another sound from some second on, louder or softer and more to one side. This one gets longer if it has to.
+    pub fn add(&mut self, other: &Clip, second: f32, volume: f32, side: f32) effects [alloc, trap] {
+        let from: usize = count(second);
+        let end: usize = from + other.left.len();
+        if end > self.left.len() {
+            self.left.resize(end, 0.0);
+            self.right.resize(end, 0.0);
+        }
+        let (l, r): (f32, f32) = sides(side);
+        for (to, x) in self.left.span_mut()[from..end].iter_mut().zip(&other.left) {
+            *to += *x * volume * l;
+        }
+        for (to, x) in self.right.span_mut()[from..end].iter_mut().zip(&other.right) {
+            *to += *x * volume * r;
+        }
+    }
+
+    pub fn louder(&mut self, by: f32) {
+        for x in self.left.iter_mut().chain(self.right.iter_mut()) {
+            *x *= by;
+        }
+    }
+
+    /// The largest number in it.
+    pub fn peak(&self) -> f32 {
+        var most: f32 = 0.0;
+        for x in self.left.iter().chain(self.right.iter()) {
+            most = most.max(x.abs());
+        }
+        return most;
+    }
+
+    /// Makes it as loud as it can be for a largest number. Silence stays silent.
+    pub fn level(&mut self, most: f32) {
+        let now: f32 = self.peak();
+        if now > 1.0e-6 {
+            self.louder(most / now);
+        }
+    }
+
+    /// Lets it begin and end softly.
+    pub fn fade(&mut self, first: f32, last: f32) {
+        let (n, m): (f32, f32) = ((first * SECOND).max(1.0), (last * SECOND).max(1.0));
+        let all: usize = self.left.len();
+        for i in 0..all {
+            let from_start: f32 = f32.round_from(i) / n;
+            let from_end: f32 = f32.round_from(all - 1 - i) / m;
+            let much: f32 = from_start.min(from_end);
+            if much < 1.0 {
+                // A half wave has no corners, which would be heard.
+                let g: f32 = 0.5 - 0.5 * (much * f32.PI).cos();
+                self.left[i] *= g;
+                self.right[i] *= g;
+            }
+        }
+    }
+
+    /// Lets only some of it through.
+    pub fn filter(&mut self, pass: Pass, frequency: f32, sharp: f32) {
+        self.sweep(pass, sharp, fn [frequency] (_t: f32) -> f32 {
+            return frequency;
+        });
+    }
+
+    /// A filter whose frequency moves: `at` gives it for each second.
+    pub fn sweep[F: Fn(f32) effects [E] -> f32, effect E](
+        &mut self,
+        pass: Pass,
+        sharp: f32,
+        at: F,
+    ) effects [trap, E] {
+        var a: Filter = Filter.new(1000.0, sharp);
+        var b: Filter = Filter.new(1000.0, sharp);
+        for (i, (l, r)) in self.left.iter_mut().zip(self.right.iter_mut()).enumerate() {
+            if i % 32 == 0 {
+                let f: f32 = at(f32.round_from(i) / SECOND);
+                a.tune(f, sharp);
+                b.tune(f, sharp);
+            }
+            *l = a.next(*l, pass);
+            *r = b.next(*r, pass);
+        }
+    }
+
+    /// Bends the numbers as an amplifier does that is too loud. 1 is a little warmer, and 10 is broken.
+    pub fn drive(&mut self, much: f32) {
+        let whole: f32 = 1.0 / much.max(0.01).tanh();
+        for x in self.left.iter_mut().chain(self.right.iter_mut()) {
+            *x = (*x * much.max(0.01)).tanh() * whole;
+        }
+    }
+
+    /// Comes back again and again, each time on the other side and with less of the high tones. `again` is less than 1.
+    pub fn echo(&mut self, seconds: f32, again: f32, much: f32) effects [alloc, trap] {
+        let n: usize = count(seconds).max(1);
+        // Until a thousandth is left.
+        let more: f32 = seconds * (6.9 / -again.max(0.01).min(0.95).ln() + 1.0);
+        let all: usize = self.left.len() + count(more);
+        self.left.resize(all, 0.0);
+        self.right.resize(all, 0.0);
+        var line: [Vec[f32]; 2] = [Vec.filled(n, 0.0), Vec.filled(n, 0.0)];
+        var soft: [Filter; 2] = [Filter.new(3000.0, 0.7), Filter.new(3000.0, 0.7)];
+        for i in 0..all {
+            let k: usize = i % n;
+            let (l, r): (f32, f32) = (line[0][k], line[1][k]);
+            line[0][k] = soft[0].next(
+                (self.left[i] + self.right[i]) / 2.0 + r * again.min(0.95),
+                Pass.low,
+            );
+            line[1][k] = soft[1].next(l, Pass.low);
+            self.left[i] += l * much;
+            self.right[i] += r * much;
+        }
+    }
+
+    /// Puts it into a room, where it can be heard for so many seconds after its end. `much` is 0.1 for a small room and 0.5 for a cave.
+    pub fn room(&mut self, seconds: f32, much: f32) effects [alloc, trap] {
+        let all: usize = self.left.len() + count(seconds);
+        self.left.resize(all, 0.0);
+        self.right.resize(all, 0.0);
+        // Eight ways between walls, whose lengths have nothing in common. Each one leads into all others.
+        let lengths: [usize; 8] = [1433, 1601, 1867, 2053, 2251, 2399, 2617, 2797];
+        var lines: Vec[Vec[f32]] = Vec.new();
+        var keeps: [f32; 8] = [0.0; 8];
+        var dull: [f32; 8] = [0.0; 8];
+        for (i, n) in lengths.iter().enumerate() {
+            lines.push(Vec.filled(*n, 0.0));
+            keeps[i] = (-6.9 * f32.round_from(*n) / SECOND / seconds.max(0.05)).exp();
+        }
+        // Short all-pass filters make one knock into many before it gets there.
+        let spread: [usize; 4] = [113, 241, 389, 557];
+        var early: Vec[Vec[f32]] = Vec.new();
+        for n in spread.iter().chain(spread.iter()) {
+            early.push(Vec.filled(*n + early.len() * 7, 0.0));
+        }
+        for i in 0..all {
+            var ins: [f32; 2] = [self.left[i], self.right[i]];
+            for (k, e) in early.iter_mut().enumerate() {
+                let n: usize = e.len();
+                let old: f32 = e[i % n];
+                let x: f32 = ins[k / 4] + old * 0.6;
+                e[i % n] = x;
+                ins[k / 4] = old - x * 0.6;
+            }
+            var outs: [f32; 8] = [0.0; 8];
+            var sum: f32 = 0.0;
+            for k in 0..8_usize {
+                let x: f32 = lines[k][i % lengths[k]];
+                // Walls take more of the high tones.
+                dull[k] += (x - dull[k]) * 0.55;
+                outs[k] = dull[k] * keeps[k];
+                sum += outs[k];
+            }
+            for k in 0..8_usize {
+                lines[k][i % lengths[k]] = ins[k % 2] * 0.5 + outs[k] - sum / 4.0;
+            }
+            self.left[i] += (outs[0] + outs[2] - outs[4] + outs[6]) * much;
+            self.right[i] += (outs[1] - outs[3] + outs[5] + outs[7]) * much;
+        }
+    }
+
+    /// Makes it shorter by so many seconds, so that its end goes over into its beginning: then it can be repeated without a sign of where it
+    /// begins.
+    pub fn looped(&mut self, seconds: f32) {
+        let n: usize = count(seconds).min(self.left.len() / 2);
+        let stay: usize = self.left.len() - n;
+        for i in 0..n {
+            let (s, c): (f32, f32) = (f32.round_from(i) / f32.round_from(
+                n,
+            ) * f32.PI / 2.0).sin_cos();
+            self.left[i] = self.left[i] * s + self.left[stay + i] * c;
+            self.right[i] = self.right[i] * s + self.right[stay + i] * c;
+        }
+        self.left.truncate(stay);
+        self.right.truncate(stay);
+    }
+
+    pub fn reverse(&mut self) {
+        self.left.span_mut().reverse();
+        self.right.span_mut().reverse();
+    }
+}
+
+/// How much of a frequency there is in some numbers: 1 for a whole wave of it.
+internal fn much_of(numbers: Span[f32], frequency: f32) -> f32 {
+    var s: f64 = 0.0;
+    var c: f64 = 0.0;
+    let step: f64 = 2.0 * f64.PI * f64.from(frequency) / 48000.0;
+    for (i, x) in numbers.iter().enumerate() {
+        let (a, b): (f64, f64) = (step * f64.round_from(i)).sin_cos();
+        s += a * f64.from(*x);
+        c += b * f64.from(*x);
+    }
+    return f32.round_from((s * s + c * c).sqrt() * 2.0 / f64.round_from(numbers.len()));
+}
+
+fn wave(frequency: f32, seconds: f32) effects [alloc, trap] -> Clip {
+    var out: Vec[f32] = Vec.new();
+    for i in 0..count(seconds) {
+        out.push((2.0 * f32.PI * frequency * f32.round_from(i % 48000) / SECOND).sin());
+    }
+    return Clip.from(out);
+}
+
+@test
+fn filters_take_away_what_they_should() effects [alloc, trap] {
+    for (pass, low, high) in [(Pass.low, 1.0_f32, 0.01_f32), (Pass.high, 0.01, 1.0)] {
+        for (frequency, want) in [(100.0_f32, low), (10000.0, high)] {
+            var w: Clip = wave(frequency, 0.5);
+            w.filter(pass, 1000.0, 0.7);
+            let seen: f32 = much_of(w.left.span()[12000..24000], frequency);
+            assert((seen - want).abs() < 0.02);
+        }
+    }
+    var middle: Clip = wave(1000.0, 0.5);
+    middle.filter(Pass.near, 1000.0, 5.0);
+    assert((much_of(middle.left.span()[12000..24000], 1000.0) - 1.0).abs() < 0.02);
+}
+
+@test
+fn a_room_is_heard_as_long_as_it_says() effects [alloc, trap] {
+    var c: Clip = Clip.silence(0.01);
+    c.left[0] = 1.0;
+    c.right[0] = 1.0;
+    c.room(1.5, 1.0);
+    let loud: fn(&Clip, f32) -> f32 = loudness;
+    let (early, half, late): (f32, f32, f32) = (loud(&c, 0.1), loud(&c, 0.75), loud(&c, 1.4));
+    // It gets softer by 60 dB in the time that was asked for, or faster where the walls are soft.
+    assert(half < early * 0.1 and late < half * 0.1 and late > 0.0 and c.peak() <= 1.01);
+    assert((c.seconds() - 1.51).abs() < 0.001);
+}
+
+fn loudness(c: &Clip, second: f32) -> f32 {
+    var sum: f32 = 0.0;
+    for x in c.left.span()[count(second)..count(second) + 2400] {
+        sum += *x * *x;
+    }
+    return (sum / 2400.0).sqrt();
+}
+
+@test
+fn sounds_are_put_together() effects [alloc, trap] {
+    var c: Clip = Clip.silence(0.1);
+    c.add(&wave(480.0, 0.1), 0.05, 0.5, -1.0);
+    assert(
+        (c.seconds() - 0.15).abs() < 0.0001 and c.left[count(0.05) + 25].abs() > 0.69 and c.right[
+            count(0.05) + 25,
+        ].abs() < 0.0001,
+    );
+    c.level(0.8);
+    assert((c.peak() - 0.8).abs() < 0.0001 and c.numbers().len() == 2 * count(0.15));
+    // A loop goes on where it ends.
+    var l: Clip = wave(313.0, 1.0);
+    l.looped(0.2);
+    let n: usize = l.left.len();
+    assert(n == count(0.8) and (l.left[0] - l.left[n - 1]).abs() < 0.06);
+    var e: Clip = Clip.silence(0.01);
+    e.left[0] = 1.0;
+    e.echo(0.2, 0.5, 0.8);
+    assert(
+        e.left.span()[9600..9700].iter().fold(0.0, fn (m: f32, x: &f32) -> f32 {
+            return m.max(x.abs());
+        }) > 0.02,
+    );
+}

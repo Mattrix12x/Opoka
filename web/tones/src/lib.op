@@ -1,0 +1,401 @@
+//! A board with everything that `web/tone` can do. A click on a field plays it, and the keys from `a` to `k` are a piano.
+//!
+//!     python3 web/make.py --opc compiler/target/release/opc web/tones tones.html
+
+use alloc.map.HashMap;
+use flat.Sheet;
+use page.Program;
+use page.input;
+use page.input.Key;
+use page.picture;
+use page.sound.Sound;
+use page.sound.Voice;
+use tone.Clip;
+use tone.music.Song;
+use tone.music.pitch;
+use tone.synth.Patch;
+use tone.synth.pluck;
+use tone.things;
+use tone.things.Stuff;
+
+const NAMES: [static str; 28] = [
+    "pad",
+    "strings",
+    "bass",
+    "lead",
+    "keys",
+    "bell",
+    "flute",
+    "pluck",
+    "wood",
+    "metal",
+    "glass",
+    "stone",
+    "hollow",
+    "soft",
+    "wind",
+    "rain",
+    "rumble",
+    "whoosh",
+    "drum",
+    "snare",
+    "hat",
+    "yes",
+    "no",
+    "echo",
+    "small room",
+    "cave",
+    "broken",
+    "MUSIC",
+];
+
+/// The fields that go on until they are clicked again.
+const LOOPS: [usize; 4] = [14, 15, 16, 27];
+
+struct Board {
+    sheet: Sheet,
+    /// What was played already is kept.
+    made: HashMap[usize, Sound],
+    playing: [Option[Voice]; 28],
+    /// What the last clip looks like: the largest numbers in each of 400 parts.
+    shape: Vec[f32],
+    patch: usize,
+    count: u32,
+}
+
+fn patch(number: usize) effects [] -> Patch {
+    match number {
+        0 => {
+            return Patch.pad();
+        }
+        1 => {
+            return Patch.strings();
+        }
+        2 => {
+            return Patch.bass();
+        }
+        3 => {
+            return Patch.lead();
+        }
+        5 => {
+            return Patch.bell();
+        }
+        6 => {
+            return Patch.flute();
+        }
+        _ => {
+            return Patch.keys();
+        }
+    }
+}
+
+fn clip(number: usize, seed: u32) effects [alloc, trap] -> Clip {
+    match number {
+        0 => {
+            return patch(0).play(220.0, 2.0, 0.6);
+        }
+        1 => {
+            return patch(1).play(330.0, 1.2, 0.6);
+        }
+        2 => {
+            return patch(2).play(55.0, 0.6, 0.8);
+        }
+        3 => {
+            return patch(3).play(440.0, 0.4, 0.4);
+        }
+        4 => {
+            return patch(4).play(262.0, 1.0, 0.7);
+        }
+        5 => {
+            return patch(5).play(659.0, 1.0, 0.6);
+        }
+        6 => {
+            return patch(6).play(587.0, 0.9, 0.5);
+        }
+        7 => {
+            return pluck(196.0, 2.0, 0.5, 0.7);
+        }
+        8 => {
+            return things.hit(Stuff.wood, 0.5, 0.8, seed);
+        }
+        9 => {
+            return things.hit(Stuff.metal, 0.7, 0.8, seed);
+        }
+        10 => {
+            return things.hit(Stuff.glass, 0.3, 0.7, seed);
+        }
+        11 => {
+            return things.hit(Stuff.stone, 0.4, 0.9, seed);
+        }
+        12 => {
+            return things.hit(Stuff.hollow, 1.0, 0.8, seed);
+        }
+        13 => {
+            return things.hit(Stuff.soft, 0.8, 0.9, seed);
+        }
+        14 => {
+            return things.wind(16.0, 0.7, 5);
+        }
+        15 => {
+            return things.rain(6.0, 0.6, 5);
+        }
+        16 => {
+            return things.rumble(6.0, 90.0, 5);
+        }
+        17 => {
+            return things.whoosh(0.5, 1800.0, seed);
+        }
+        18 => {
+            return things.drum(52.0, 0.45, 0.4);
+        }
+        19 => {
+            return things.snare(seed);
+        }
+        20 => {
+            return things.hat(0.3, seed);
+        }
+        21 => {
+            return things.button(1.0);
+        }
+        22 => {
+            return things.button(-1.0);
+        }
+        23 => {
+            var c: Clip = pluck(294.0, 0.6, 0.3, 0.6);
+            c.echo(0.3, 0.6, 0.7);
+            return c;
+        }
+        24 => {
+            var c: Clip = things.hit(Stuff.wood, 0.5, 0.8, 1);
+            c.room(0.5, 0.25);
+            return c;
+        }
+        25 => {
+            var c: Clip = things.hit(Stuff.stone, 0.4, 0.9, 1);
+            c.room(4.0, 0.8);
+            return c;
+        }
+        26 => {
+            var c: Clip = patch(2).play(82.0, 1.0, 0.8);
+            c.drive(12.0);
+            c.filter(tone.Pass.low, 4000.0, 0.7);
+            c.level(0.5);
+            return c;
+        }
+        _ => {
+            return music();
+        }
+    }
+}
+
+/// Sixteen bars that repeat.
+fn music() effects [alloc, trap] -> Clip {
+    var s: Song = Song.new(92.0, 4.0);
+    let chords: static str = "A3+C4+E4+B4 - - - - - - - - - - - - - - - | F3+A3+C4+G4 - - - - - - - - - - - - - - - | C3+G3+E4+B4 - - - - - - - - - - - - - - - | G3+B3+D4+A4 - - - - - - - - - - - - - - -";
+    let low: static str = "A1 - - A1 . . E2 - A1 - . A1 - - G1 - | F1 - - F1 . . C2 - F1 - . F1 - - E1 - | C2 - - C2 . . G1 - C2 - . C2 - - B1 - | G1 - - G1 . . D2 - G1 - . G1 - - G#1 -";
+    let high: static str = "A4 . C5 . E5 . B4 . C5 . E5 . A5 . E5 . | F4 . A4 . C5 . G5 . E5 . C5 . A4 . C5 . | G4 . C5 . E5 . B5 . G5 . E5 . C5 . E5 . | G4 . B4 . D5 . A5 . G5 . D5 . B4 . D5 .";
+    let tune: static str = "E5 - - - - - C5 - B4 - - - A4 - - - | C5 - - - A4 - C5 - G4 - - - - - - - | E5 - - - - - G5 - B5 - - - A5 - G5 - | D5 - - - - - B4 - A4 - G4 - E4 - - -";
+    var strings: Vec[f32] = Vec.new();
+    for round in 0..4_u32 {
+        let from: u32 = round * 64;
+        s.line(&Patch.pad(), from, 0.13, 0.0, chords);
+        // The plucked one has no patch, so its words are read here.
+        for (i, name) in high.split(' ').filter(fn (w: &str) -> bool {
+            return *w != "|";
+        }).enumerate() {
+            let f: f32 = pitch(name) orelse continue;
+            let soft: f32 = 0.35 + 0.3 * f32.round_from(i % 3);
+            s.clip.add(
+                &pluck(f, 0.9, soft, 0.24),
+                s.at(from + u32.truncate(i)),
+                1.0,
+                i % 4 == 0 ? -0.5 : 0.5,
+            );
+        }
+        if round > 0 {
+            s.line(&Patch.bass(), from, 0.34, 0.0, low);
+        }
+        if round > 1 {
+            s.line(&Patch.flute(), from, 0.2, -0.15, tune);
+        }
+    }
+    s.clip.room(2.2, 0.16);
+    let (kick, snare, hat): (Clip, Clip, Clip) = (
+        things.drum(50.0, 0.4, 0.3),
+        things.snare(3),
+        things.hat(0.07, 3),
+    );
+    for bar in 4..16_u32 {
+        s.beat(&kick, bar * 16, 0.5, 0.0, "x..o..x.x..o....");
+        s.beat(&snare, bar * 16, 0.28, 0.1, "....x.......x..o");
+        s.beat(&hat, bar * 16, 0.16, -0.3, "x.o.x.oox.o.x.oo");
+    }
+    s.looped(256);
+    s.clip.level(0.85);
+    return s.clip;
+}
+
+impl Board {
+    fn play(&mut self, number: usize) effects [alloc, io, trap] {
+        match self.playing[number].take() {
+            Option.some(v) => {
+                v.stop(0.5);
+                return;
+            }
+            Option.none => {
+            }
+        }
+        self.count += 1;
+        // What is hit sounds a little different each time, in four ways.
+        let seed: u32 = self.count % 4;
+        let which: usize = number >= 8 and number < 14 ? 100 * usize.from(
+            seed + 1,
+        ) + number : number;
+        let sound: Sound = match self.made.get(which) {
+            Option.some(known) => *known,
+            Option.none => self.make(which, clip(number, seed)),
+        };
+        let repeats: bool = LOOPS.span().contains(&number);
+        let v: Voice = sound.play(0.8, 0.0, 1.0, repeats);
+        if repeats {
+            self.playing[number] = Option.some(v);
+        }
+        if number < 7 {
+            self.patch = number;
+        }
+    }
+
+    fn make(&mut self, which: usize, c: Clip) effects [alloc, io, trap] -> Sound {
+        self.look(&c);
+        let sound: Sound = Sound.new(c.numbers().span(), 2, tone.RATE);
+        let _ = self.made.insert(which, sound);
+        return sound;
+    }
+
+    fn look(&mut self, c: &Clip) effects [alloc, trap] {
+        self.shape.clear();
+        let each: usize = (c.left.len() / 400).max(1);
+        for part in c.left.span().chunks(each) {
+            self.shape.push(
+                part.iter().fold(0.0, fn (m: f32, x: &f32) -> f32 {
+                    return m.max(x.abs());
+                }),
+            );
+        }
+    }
+}
+
+impl Program for Board {
+    fn frame(&mut self, seconds: f64) effects [alloc, io, trap] {
+        let (w, h): (u32, u32) = page.size();
+        let (width, height): (f32, f32) = (f32.round_from(w), f32.round_from(h));
+        let mouse: input.Mouse = input.mouse();
+        let (x, y): (f32, f32) = (f32.round_from(mouse.x), f32.round_from(mouse.y));
+        let gap: f32 = 10.0;
+        let (wide, high): (f32, f32) = (
+            (width - 60.0 - 6.0 * gap) / 7.0,
+            ((height - 300.0) / 4.0 - gap).clamp(30.0, 110.0),
+        );
+        picture.SCREEN.begin();
+        picture.clear(0.06, 0.07, 0.10, 1.0);
+        var clicked: Option[usize] = Option.none;
+        self.sheet.begin(width, height);
+        self.sheet.text(
+            30.0,
+            22.0,
+            24.0,
+            [1.0, 1.0, 1.0, 1.0],
+            "Every sound here is calculated in Opoka",
+        );
+        self.sheet.text(
+            30.0,
+            56.0,
+            15.0,
+            [0.6, 0.7, 0.8, 1.0],
+            "click a field   a s d f g h j k: play the last instrument   wind, rain, rumble and music: click again to stop",
+        );
+        for (i, name) in NAMES.iter().enumerate() {
+            let (fx, fy): (f32, f32) = (
+                30.0 + f32.round_from(i % 7) * (wide + gap),
+                95.0 + f32.round_from(i / 7) * (high + gap),
+            );
+            let is_over: bool = x >= fx and x < fx + wide and y >= fy and y < fy + high;
+            let on: bool = self.playing[i].is_some();
+            let colour: flat.Colour = on ? [0.95, 0.55, 0.2, 1.0] : (is_over ? [
+                0.22,
+                0.34,
+                0.48,
+                1.0,
+            ] : [0.13, 0.18, 0.26, 1.0]);
+            self.sheet.block(fx, fy, wide, high, 9.0, colour);
+            let size: f32 = (wide / 8.0).clamp(11.0, 17.0);
+            let half: f32 = (wide - self.sheet.width(*name, size)) / 2.0;
+            self.sheet.text(
+                fx + half,
+                fy + high / 2.0 - self.sheet.line(size) / 2.0,
+                size,
+                [1.0, 1.0, 1.0, 0.95],
+                *name,
+            );
+            if is_over and input.was_pressed(Key.mouse_left) {
+                clicked = Option.some(i);
+            }
+        }
+        let middle: f32 = height - 105.0;
+        for (i, much) in self.shape.iter().enumerate() {
+            let size: f32 = (*much * 75.0).max(0.7);
+            self.sheet.block(
+                30.0 + f32.round_from(i) * (width - 60.0) / 400.0,
+                middle - size,
+                (width - 60.0) / 400.0 - 0.5,
+                size * 2.0,
+                0.0,
+                [0.3, 0.8, 0.9, 0.9],
+            );
+        }
+        self.sheet.end();
+        match clicked {
+            Option.some(i) => self.play(i),
+            Option.none => {
+            }
+        }
+        for (k, (key, name)) in [
+            (Key.a, "C4"),
+            (Key.s, "D4"),
+            (Key.d, "E4"),
+            (Key.f, "F4"),
+            (Key.g, "G4"),
+            (Key.h, "A4"),
+            (Key.j, "B4"),
+            (Key.k, "C5"),
+        ].iter().enumerate() {
+            if input.was_pressed(*key) {
+                let which: usize = 1000 + self.patch * 10 + k;
+                let sound: Sound = match self.made.get(which) {
+                    Option.some(known) => *known,
+                    Option.none => self.make(
+                        which,
+                        patch(self.patch).play(pitch(*name) orelse 440.0, 0.45, 0.5),
+                    ),
+                };
+                sound.play(0.8, 0.0, 1.0, false);
+            }
+        }
+    }
+}
+
+@export("start")
+extern "c" fn start() effects [alloc, io, trap] {
+    page.run(
+        Box.new(
+            Board(
+                sheet: Sheet.new(flat.MONO) orelse trap("the font is there"),
+                made: HashMap.new(),
+                playing: [Option.none; 28],
+                shape: Vec.new(),
+                patch: 4,
+                count: 0,
+            ),
+        ),
+    );
+}

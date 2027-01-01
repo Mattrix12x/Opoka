@@ -184,7 +184,7 @@ fn the_package_for_pages_works() {
         let said = String::from_utf8([done.stdout, done.stderr].concat()).expect("UTF-8");
         assert!(said.starts_with(want), "{way:?}\n{said}");
     }
-    for example in ["../web/waves", "../web/heap"] {
+    for example in ["../web/waves", "../web/heap", "../web/tones"] {
         let (status, said) = opc(&["build", "--shared", "--target", "wasm64-none", "--release", "-o", &out, example]);
         assert_eq!((status, said.as_str()), (0, ""));
     }
@@ -196,7 +196,7 @@ fn letters_and_solid_things_are_as_they_should_be() {
     if !is_there() {
         return;
     }
-    for (package, count) in [("../web/solid", 12), ("../web/flat", 3)] {
+    for (package, count) in [("../web/solid", 12), ("../web/flat", 3), ("../web/tone", 10)] {
         let done = Command::new(env!("CARGO_BIN_EXE_opc")).env("OPC_CACHE", "off").current_dir(root().join("tests")).args(["test", "--release", package]).output().expect("opc runs");
         let said = String::from_utf8_lossy(&done.stdout);
         assert!(done.status.success() && said.ends_with(&format!("\n{count} passed, 0 failed\n")), "{said}");

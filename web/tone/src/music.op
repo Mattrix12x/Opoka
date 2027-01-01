@@ -1,0 +1,183 @@
+//! Melodies from lines of text. Each word is one step: a note such as `C4`, `F#3` or `Eb5`, several at once as `C4+E4+G4`, `-` to hold on to what is
+//! there, and `.` for silence. `|` is only for the eyes.
+
+use alloc.map.HashMap;
+use tone.Clip;
+use tone.synth.Patch;
+
+/// How many waves in a second a note has: `A4` has 440. `none` if it is no note.
+pub fn pitch(name: str) -> Option[f32] {
+    var half: i32 = 0;
+    var octave: Option[i32] = Option.none;
+    for (i, c) in name.chars().enumerate() {
+        if i == 0 {
+            half = match c {
+                'C' => 0,
+                'D' => 2,
+                'E' => 4,
+                'F' => 5,
+                'G' => 7,
+                'A' => 9,
+                'B' => 11,
+                _ => {
+                    return Option.none;
+                }
+            };
+        } else if c == '#' and octave.is_none() {
+            half += 1;
+        } else if c == 'b' and octave.is_none() {
+            half -= 1;
+        } else {
+            let digit: u32 = c.to_digit(10) orelse return Option.none;
+            if octave.is_some() {
+                return Option.none;
+            }
+            octave = Option.some(i32.saturate(digit));
+        }
+    }
+    let up: i32 = octave orelse return Option.none;
+    return Option.some(440.0 * (f32.round_from(half - 9 + (up - 4) * 12) / 12.0).exp2());
+}
+
+/// A piece of music that is being put together.
+pub struct Song {
+    pub clip: Clip,
+    /// Seconds for one step.
+    pub step: f32,
+    /// Notes that were played already: a melody comes back to them, and playing one takes longer than adding it.
+    played: HashMap[(u32, u32, u32), Clip],
+}
+
+impl Song {
+    /// `beats` in a minute, and how many steps one has.
+    pub fn new(beats: f32, steps: f32) effects [] -> Song {
+        return Song(
+            clip: Clip(left: Vec.new(), right: Vec.new()),
+            step: 60.0 / beats / steps,
+            played: HashMap.new(),
+        );
+    }
+
+    /// Adds a melody from some step on, and says at which step it ends. What is no note is silent.
+    @discardable
+    pub fn line(
+        &mut self,
+        patch: &Patch,
+        from: u32,
+        loud: f32,
+        side: f32,
+        text: str,
+    ) effects [alloc, trap] -> u32 {
+        var words: Vec[str] = Vec.new();
+        for word in text.split(fn (c: char) -> bool {
+            return c == ' ' or c == '\n' or c == '|';
+        }) {
+            if not word.is_empty() {
+                words.push(word);
+            }
+        }
+        for (i, word) in words.iter().enumerate() {
+            if *word == "-" or *word == "." {
+                continue;
+            }
+            var steps: u32 = 1;
+            while words.get(i + usize.from(steps)) == Option.some(&"-") {
+                steps += 1;
+            }
+            let second: f32 = f32.round_from(from + u32.truncate(i)) * self.step;
+            for name in word.split('+') {
+                let f: f32 = pitch(name) orelse continue;
+                let key: (u32, u32, u32) = (patch.mark(), f.to_bits(), steps);
+                if not self.played.contains_key(key) {
+                    let _ = self.played.insert(
+                        key,
+                        patch.play(f, f32.round_from(steps) * self.step * 0.96, 1.0),
+                    );
+                }
+                self.clip.add(self.played.get(key) orelse continue, second, loud, side);
+            }
+        }
+        return from + u32.truncate(words.len());
+    }
+
+    /// Adds the same sound again and again: `x` is a loud one, `o` a soft one, and everything else none.
+    @discardable
+    pub fn beat(
+        &mut self,
+        sound: &Clip,
+        from: u32,
+        loud: f32,
+        side: f32,
+        text: str,
+    ) effects [alloc, trap] -> u32 {
+        var step: u32 = from;
+        for c in text.chars() {
+            if c == ' ' or c == '|' or c == '\n' {
+                continue;
+            }
+            if c == 'x' or c == 'o' {
+                self.clip.add(
+                    sound,
+                    f32.round_from(step) * self.step,
+                    c == 'x' ? loud : loud * 0.45,
+                    side,
+                );
+            }
+            step += 1;
+        }
+        return step;
+    }
+
+    /// The seconds until a step.
+    pub fn at(&self, step: u32) effects [] -> f32 {
+        return f32.round_from(step) * self.step;
+    }
+
+    /// Cuts it at a step, and adds what is behind that, such as the end of an echo, to the beginning. So it can be repeated.
+    pub fn looped(&mut self, step: u32) effects [alloc, trap] {
+        let n: usize = tone.count(self.at(step)).max(1);
+        for side in [&mut self.clip.left, &mut self.clip.right] {
+            for i in n..side.len() {
+                let x: f32 = side[i];
+                side[i % n] += x;
+            }
+            side.resize(n, 0.0);
+        }
+    }
+}
+
+@test
+fn notes_have_names() {
+    let near: fn(str, f32) -> bool = fn (name: str, f: f32) -> bool {
+        return ((pitch(name) orelse 0.0) - f).abs() < 0.01;
+    };
+    assert(
+        near("A4", 440.0) and near("C4", 261.626) and near("A#3", 233.082) and near(
+            "Bb3",
+            233.082,
+        ) and near("C0", 16.352) and near("G9", 12543.85),
+    );
+    for wrong in ["", "H4", "A", "4", "A44", "A4#", "a4", "C-1"] {
+        assert(pitch(wrong).is_none());
+    }
+}
+
+@test
+fn a_line_of_text_becomes_a_melody() effects [alloc, trap] {
+    var s: Song = Song.new(120.0, 2.0);
+    let end: u32 = s.line(&Patch.plain(), 0, 0.5, 0.0, "A4 - - - | . . E5 E4+E5");
+    assert(end == 8 and (s.step - 0.25).abs() < 1.0e-6);
+    let c: &Clip = &s.clip;
+    let part: fn(&Clip, f32, f32) -> f32 = fn (c: &Clip, second: f32, f: f32) -> f32 {
+        return tone.much_of(c.left.span()[tone.count(second)..tone.count(second) + 9600], f);
+    };
+    assert(
+        part(c, 0.5, 440.0) > 0.49 and part(c, 1.2, 440.0) < 0.05 and part(
+            c,
+            1.52,
+            659.26,
+        ) > 0.45 and part(c, 1.77, 329.63) > 0.4,
+    );
+    s.looped(7);
+    assert(s.clip.left.len() == tone.count(1.75) and part(&s.clip, 0.0, 329.63) > 0.3);
+}
