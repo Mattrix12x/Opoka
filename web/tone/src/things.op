@@ -111,8 +111,131 @@ fn gusts(t: f32, phase: f32) -> f32 {
     return 0.5 + 0.22 * (t * 0.61 + phase).sin() + 0.17 * (t * 1.37 + phase * 2.0).sin() + 0.11 * (t * 2.93 + phase * 3.0).sin();
 }
 
-/// Rain, for a loop: `thick` is from 0, a drizzle, to 1, a downpour. It consists of thousands of drops, most of them far away and a few near.
-pub fn rain(seconds: f32, thick: f32, seed: u32) effects [alloc, trap] -> Clip {
+/// Rain outside, for a loop: `thick` is from 0, a quiet night, to 1, a downpour. `drops` says how many can be heard singly: 0 is far away, and 1 right in front
+/// of a window.
+///
+/// What makes it rain and not a mere noise is that each range of tones gets louder and softer on its own, many times in a second, because other drops
+/// fall at each moment.
+pub fn rain(seconds: f32, thick: f32, drops: f32, seed: u32) effects [alloc, trap] -> Clip {
+    let more: f32 = (seconds * 0.2).min(1.5);
+    let all: f32 = seconds + more;
+    let much: f32 = thick.max(0.0).min(1.0);
+    let phase: f32 = f32.round_from(seed % 89);
+    var chance: Chance = Chance.new(seed.wrapping_add(11));
+    var c: Clip = Clip.silence(all);
+    // Each range is two thirds of an octave above the one before.
+    var f: f32 = 130.0;
+    while f < 11000.0 {
+        // A quiet rain is dark, and a strong one brighter.
+        let octaves: f32 = (f / 420.0).log2();
+        let loud: f32 = (octaves > 0.0 ? octaves * (much * 2.6 - 5.4) : octaves * 5.0) / 6.02;
+        let quick: f32 = 5.0 + (f / 130.0).log2() * 3.5;
+        let deep: f32 = 0.62 - 0.34 * much;
+        for side in [&mut c.left, &mut c.right] {
+            add_range(side, &mut chance, f, loud.exp2(), quick, deep);
+        }
+        f *= 1.6;
+    }
+    // What is far away has the mean loudness 0.1 from here on, so the numbers below say how much louder a drop is than that.
+    let far: f32 = mean(&c);
+    c.louder(0.1 / far.max(1.0e-6));
+    // Those that are a little nearer, each one a soft pat. The smaller ones are higher, shorter and more.
+    let singly: f32 = drops.max(0.0).min(1.0);
+    for _ in 0..u32.saturate(all * singly * (9.0 + 20.0 * much)) {
+        let (tone_of, long): (f32, f32) = (
+            380.0 * chance.between(0.0, 1.6).exp2(),
+            chance.between(0.010, 0.026),
+        );
+        // Most are quiet, and now and then one is near.
+        let close: f32 = chance.between(0.0, 1.0);
+        let loud: f32 = 0.03 + 0.28 * close * close * close;
+        pat(&mut c, &mut chance, all, tone_of, long, loud);
+    }
+    for _ in 0..u32.saturate(all * singly * (38.0 + 90.0 * much)) {
+        let (tone_of, long): (f32, f32) = (
+            1100.0 * chance.between(0.0, 1.8).exp2(),
+            chance.between(0.003, 0.008),
+        );
+        let close: f32 = chance.between(0.0, 1.0);
+        let loud: f32 = 0.02 + 0.22 * close * close * close;
+        pat(&mut c, &mut chance, all, tone_of, long, loud);
+    }
+    shape(&mut c, fn [phase] (t: f32) -> f32 {
+        return 0.8 + 0.2 * gusts(t * 0.6, phase);
+    });
+    c.looped(more);
+    // Single drops do not decide how loud the rain is.
+    let now: f32 = mean(&c);
+    c.louder((0.06 + 0.06 * much) / now.max(1.0e-6));
+    if c.peak() > 0.95 {
+        c.level(0.95);
+    }
+    return c;
+}
+
+/// How loud a sound is on the whole.
+fn mean(c: &Clip) -> f32 {
+    var sum: f32 = 0.0;
+    for x in &c.left {
+        sum += *x * *x;
+    }
+    return (sum / f32.round_from(c.left.len().max(1))).sqrt();
+}
+
+/// Adds noise around a tone to one side. It gets louder and softer about `quick` times in a second.
+fn add_range(
+    to: &mut Vec[f32],
+    chance: &mut Chance,
+    frequency: f32,
+    loud: f32,
+    quick: f32,
+    deep: f32,
+) {
+    var first: Filter = Filter.new(frequency, 1.1);
+    var second: Filter = Filter.new(frequency, 1.1);
+    let each: f32 = quick / 48000.0;
+    var at: f32 = 1.0;
+    var from: f32 = 1.0;
+    var next: f32 = 1.0;
+    for x in to.iter_mut() {
+        if at >= 1.0 {
+            at -= 1.0;
+            from = next;
+            // Most of the time it is a little softer, and now and then much louder.
+            let by: f32 = chance.next() + chance.next() + chance.next();
+            next = (by * deep).exp();
+        }
+        let way: f32 = at * at * (3.0 - 2.0 * at);
+        *x += second.next(
+            first.next(chance.next(), Pass.near),
+            Pass.near,
+        ) * (from + (next - from) * way) * loud;
+        at += each;
+    }
+}
+
+/// Adds one drop that falls on something soft: it gets loud almost as slowly as it gets silent again.
+fn pat(c: &mut Clip, chance: &mut Chance, seconds: f32, frequency: f32, long: f32, loud: f32) {
+    let n: usize = count(long * 4.0);
+    let from: usize = usize.saturate(chance.between(0.0, (seconds - 0.13) * 48000.0));
+    let (l, r): (f32, f32) = tone.sides(chance.next() * 0.8);
+    var around: Filter = Filter.new(frequency, 0.9);
+    // A filter for lower tones lets less of the noise through. This makes up for it.
+    let even: f32 = 1.73 / (frequency * 1.75 / 24000.0).sqrt();
+    for k in 0..n {
+        let t: f32 = f32.round_from(k) / 48000.0 / long;
+        // The bell of `t * exp(-t)`, which has no corner anywhere, and is over at the end.
+        let x: f32 = around.next(
+            chance.next(),
+            Pass.near,
+        ) * t * t * (-t * 2.6).exp() * 12.5 * loud * even;
+        c.left[from + k] += x * l;
+        c.right[from + k] += x * r;
+    }
+}
+
+/// Rain on a roof of metal, as in an old garage, for a loop: `thick` is from 0 to 1.
+pub fn rain_on_metal(seconds: f32, thick: f32, seed: u32) effects [alloc, trap] -> Clip {
     let more: f32 = (seconds * 0.2).min(1.0);
     let all: f32 = seconds + more;
     let much: f32 = thick.max(0.0).min(1.0);
@@ -299,7 +422,12 @@ fn after(c: &Clip, second: f32) -> f32 {
 
 @test
 fn loops_go_on_where_they_end() effects [alloc, trap] {
-    for c in [wind(3.0, 0.7, 1), rain(2.0, 0.5, 1), rumble(2.0, 90.0, 1)] {
+    for c in [
+        wind(3.0, 0.7, 1),
+        rain(2.0, 0.5, 0.5, 1),
+        rain_on_metal(2.0, 0.5, 1),
+        rumble(2.0, 90.0, 1),
+    ] {
         let n: usize = c.left.len();
         // The step over the edge is not larger than the largest one inside.
         var most: f32 = 0.0;
