@@ -18,7 +18,7 @@ use tone.synth.pluck;
 use tone.things;
 use tone.things.Stuff;
 
-const NAMES: [static str; 28] = [
+const NAMES: [static str; 30] = [
     "pad",
     "strings",
     "bass",
@@ -47,16 +47,52 @@ const NAMES: [static str; 28] = [
     "cave",
     "broken",
     "MUSIC",
+    "drizzle",
+    "downpour",
 ];
 
 /// The fields that go on until they are clicked again.
-const LOOPS: [usize; 4] = [14, 15, 16, 27];
+const LOOPS: [usize; 6] = [14, 15, 16, 27, 28, 29];
+
+/// Where each field is: kinds of the same thing are beside each other.
+const ORDER: [usize; 30] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    28,
+    15,
+    29,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+];
 
 struct Board {
     sheet: Sheet,
     /// What was played already is kept.
     made: HashMap[usize, Sound],
-    playing: [Option[Voice]; 28],
+    playing: [Option[Voice]; 30],
     /// What the last clip looks like: the largest numbers in each of 400 parts.
     shape: Vec[f32],
     patch: usize,
@@ -137,7 +173,7 @@ fn clip(number: usize, seed: u32) effects [alloc, trap] -> Clip {
             return things.wind(16.0, 0.7, 5);
         }
         15 => {
-            return things.rain(6.0, 0.6, 5);
+            return things.rain(12.0, 0.5, 5);
         }
         16 => {
             return things.rumble(6.0, 90.0, 5);
@@ -181,6 +217,12 @@ fn clip(number: usize, seed: u32) effects [alloc, trap] -> Clip {
             c.filter(tone.Pass.low, 4000.0, 0.7);
             c.level(0.5);
             return c;
+        }
+        28 => {
+            return things.rain(12.0, 0.15, 5);
+        }
+        29 => {
+            return things.rain(12.0, 1.0, 5);
         }
         _ => {
             return music();
@@ -293,8 +335,8 @@ impl Program for Board {
         let (x, y): (f32, f32) = (f32.round_from(mouse.x), f32.round_from(mouse.y));
         let gap: f32 = 10.0;
         let (wide, high): (f32, f32) = (
-            (width - 60.0 - 6.0 * gap) / 7.0,
-            ((height - 300.0) / 4.0 - gap).clamp(30.0, 110.0),
+            (width - 60.0 - 5.0 * gap) / 6.0,
+            ((height - 300.0) / 5.0 - gap).clamp(30.0, 110.0),
         );
         picture.SCREEN.begin();
         picture.clear(0.06, 0.07, 0.10, 1.0);
@@ -314,10 +356,12 @@ impl Program for Board {
             [0.6, 0.7, 0.8, 1.0],
             "click a field   a s d f g h j k: play the last instrument   wind, rain, rumble and music: click again to stop",
         );
-        for (i, name) in NAMES.iter().enumerate() {
+        for (place, number) in ORDER.iter().enumerate() {
+            let i: usize = *number;
+            let name: static str = NAMES[i];
             let (fx, fy): (f32, f32) = (
-                30.0 + f32.round_from(i % 7) * (wide + gap),
-                95.0 + f32.round_from(i / 7) * (high + gap),
+                30.0 + f32.round_from(place % 6) * (wide + gap),
+                95.0 + f32.round_from(place / 6) * (high + gap),
             );
             let is_over: bool = x >= fx and x < fx + wide and y >= fy and y < fy + high;
             let on: bool = self.playing[i].is_some();
@@ -329,13 +373,13 @@ impl Program for Board {
             ] : [0.13, 0.18, 0.26, 1.0]);
             self.sheet.block(fx, fy, wide, high, 9.0, colour);
             let size: f32 = (wide / 8.0).clamp(11.0, 17.0);
-            let half: f32 = (wide - self.sheet.width(*name, size)) / 2.0;
+            let half: f32 = (wide - self.sheet.width(name, size)) / 2.0;
             self.sheet.text(
                 fx + half,
                 fy + high / 2.0 - self.sheet.line(size) / 2.0,
                 size,
                 [1.0, 1.0, 1.0, 0.95],
-                *name,
+                name,
             );
             if is_over and input.was_pressed(Key.mouse_left) {
                 clicked = Option.some(i);
@@ -391,7 +435,7 @@ extern "c" fn start() effects [alloc, io, trap] {
             Board(
                 sheet: Sheet.new(flat.MONO) orelse trap("the font is there"),
                 made: HashMap.new(),
-                playing: [Option.none; 28],
+                playing: [Option.none; 30],
                 shape: Vec.new(),
                 patch: 4,
                 count: 0,
