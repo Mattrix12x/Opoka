@@ -119,47 +119,52 @@ pub fn rain(seconds: f32, thick: f32, seed: u32) effects [alloc, trap] -> Clip {
     let phase: f32 = f32.round_from(seed % 89);
     // So many drops, so far away, that nobody hears one: this is soft and dull, and it swells.
     var c: Clip = noise(all, seed);
-    c.filter(Pass.low, 1100.0 + 900.0 * much, 0.6);
-    c.filter(Pass.high, 260.0, 0.6);
-    c.louder(0.02 + 0.10 * much * much);
+    c.filter(Pass.low, 1300.0 + 1100.0 * much, 0.55);
+    c.filter(Pass.high, 220.0, 0.6);
+    c.louder(0.02 + 0.07 * much * much);
     var chance: Chance = Chance.new(seed.wrapping_add(3));
-    // Those that can be heard. Each one is a tap: a little noise around one tone, that is over at once.
-    for _ in 0..u32.saturate(all * (90.0 + 1500.0 * much * much + 500.0 * much)) {
+    for _ in 0..u32.saturate(all * (70.0 + 330.0 * much + 900.0 * much * much)) {
         // Twice as far away means four times as many drops, and each one is half as loud.
-        let near: f32 = 1.0 / (1.0 + 14.0 * chance.between(0.0, 1.0).sqrt());
+        let near: f32 = 1.0 / (1.0 + 11.0 * chance.between(0.01, 1.0).sqrt());
         // What falls on something large and hollow is lower and longer.
-        let is_low: bool = chance.next() > 0.72;
-        let f: f32 = is_low ? chance.between(260.0, 900.0) : 1500.0 * chance.between(
+        let is_low: bool = chance.next() > 0.6;
+        let f: f32 = is_low ? chance.between(240.0, 800.0) : 850.0 * chance.between(
             0.0,
-            2.2,
+            2.1,
         ).exp2();
-        let long: f32 = is_low ? chance.between(0.004, 0.011) : chance.between(0.0006, 0.0028);
-        // The air takes the high tones of what is far away.
-        let loud: f32 = near * (is_low ? 0.55 : 0.8 * (1.0 - 0.5 * (f / 7000.0) * (1.0 - near)));
-        tap(&mut c, &mut chance, all, f, long, loud);
+        let long: f32 = is_low ? chance.between(0.007, 0.016) : chance.between(0.002, 0.006);
+        splash(&mut c, &mut chance, all, f, long, near * (is_low ? 0.7 : 0.6));
     }
+    // Everything around throws the sound back, and that takes the last edges off it.
+    c.room(0.35, 0.17);
+    c.left.truncate(count(all));
+    c.right.truncate(count(all));
+    c.filter(Pass.low, 7500.0, 0.6);
     shape(&mut c, fn [phase] (t: f32) -> f32 {
         return 0.72 + 0.28 * gusts(t, phase);
     });
     c.looped(more);
     // A few drops would otherwise decide how loud everything is.
     c.level(1.0);
-    c.drive(5.0 - 3.2 * much);
-    c.level(0.3 + 0.45 * much);
+    c.drive(2.6 - 1.1 * much);
+    c.level(0.3 + 0.4 * much);
     return c;
 }
 
-/// Adds one drop at some moment and on some side.
-fn tap(c: &mut Clip, chance: &mut Chance, seconds: f32, frequency: f32, long: f32, loud: f32) {
-    let n: usize = count(long * 6.0);
-    let from: usize = usize.saturate(chance.between(0.0, (seconds - 0.08) * 48000.0));
-    let (l, r): (f32, f32) = tone.sides(chance.next() * 0.95);
-    var around: Filter = Filter.new(frequency, 1.1);
+/// Adds one drop at some moment and on some side. It does not begin at once, or it would be a click: the water has to give way first.
+fn splash(c: &mut Clip, chance: &mut Chance, seconds: f32, frequency: f32, long: f32, loud: f32) {
+    let n: usize = count(long * 5.0);
+    let from: usize = usize.saturate(chance.between(0.0, (seconds - 0.12) * 48000.0));
+    let (l, r): (f32, f32) = tone.sides(chance.next() * 0.9);
+    let rise: f32 = long * 0.3;
+    var around: Filter = Filter.new(frequency, 0.8);
     for k in 0..n {
         let t: f32 = f32.round_from(k) / 48000.0;
-        let x: f32 = around.next(chance.next(), Pass.near) * (-t / long).exp() * (t * 6000.0).min(
-            1.0,
-        ) * loud;
+        let up: f32 = (t / rise).min(1.0);
+        let x: f32 = around.next(
+            chance.next(),
+            Pass.near,
+        ) * (-t / long).exp() * up * up * (3.0 - 2.0 * up) * loud;
         c.left[from + k] += x * l;
         c.right[from + k] += x * r;
     }
