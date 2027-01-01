@@ -79,8 +79,40 @@ pub fn whoosh(seconds: f32, high: f32, seed: u32) effects [alloc, trap] -> Clip 
     return c;
 }
 
-/// Wind, for a loop: it gets stronger and weaker, and whistles a little. `strong` is from 0 to 1.
+/// Wind over open land, for a loop. `strong` is from 0, a breeze, to 1, a storm. It swells slowly and hardly changes its tone: each range of tones comes and
+/// goes on its own, as in `rain`, but takes seconds for it.
 pub fn wind(seconds: f32, strong: f32, seed: u32) effects [alloc, trap] -> Clip {
+    let more: f32 = (seconds * 0.25).min(5.0);
+    let much: f32 = strong.max(0.0).min(1.0);
+    let phase: f32 = f32.round_from(seed % 97);
+    var chance: Chance = Chance.new(seed.wrapping_add(23));
+    var c: Clip = Clip.silence(seconds + more);
+    var f: f32 = 55.0;
+    while f < 7000.0 {
+        // Deep, and the stronger the more of the rest.
+        let octaves: f32 = (f / 170.0).log2();
+        let loud: f32 = (octaves > 0.0 ? octaves * (much * 2.5 - 9.5) : octaves * 2.0) / 6.02;
+        // The lowest ranges take four seconds to change, and the highest less than one.
+        let quick: f32 = 0.25 + (f / 55.0).log2() * 0.13;
+        for side in [&mut c.left, &mut c.right] {
+            add_range(side, &mut chance, f, loud.exp2(), quick, 0.30 + 0.06 * much);
+        }
+        f *= 1.6;
+    }
+    shape(&mut c, fn [phase] (t: f32) -> f32 {
+        return 0.25 + 0.75 * gusts(t * 0.45, phase);
+    });
+    c.looped(more);
+    let now: f32 = mean(&c);
+    c.louder((0.05 + 0.09 * much) / now.max(1.0e-6));
+    if c.peak() > 0.95 {
+        c.level(0.95);
+    }
+    return c;
+}
+
+/// Wind that whistles and howls, for a loop: a storm in a cleft, or something that is no weather. `strong` is from 0 to 1.
+pub fn howl(seconds: f32, strong: f32, seed: u32) effects [alloc, trap] -> Clip {
     let more: f32 = (seconds * 0.2).min(3.0);
     var c: Clip = noise(seconds + more, seed);
     let much: f32 = strong.max(0.0).min(1.0);
@@ -424,6 +456,7 @@ fn after(c: &Clip, second: f32) -> f32 {
 fn loops_go_on_where_they_end() effects [alloc, trap] {
     for c in [
         wind(3.0, 0.7, 1),
+        howl(3.0, 0.7, 1),
         rain(2.0, 0.5, 0.5, 1),
         rain_on_metal(2.0, 0.5, 1),
         rumble(2.0, 90.0, 1),
