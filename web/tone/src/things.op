@@ -146,59 +146,58 @@ fn gusts(t: f32, phase: f32) -> f32 {
 /// Rain outside, for a loop: `thick` is from 0, a quiet night, to 1, a downpour. `drops` says how many can be heard singly: 0 is far away, and 1 right in front
 /// of a window.
 ///
-/// What makes it rain and not a mere noise is that each range of tones gets louder and softer on its own, many times in a second, because other drops
-/// fall at each moment.
+/// Three things would make something else of it. Drops that begin at once are clicks, and short echoes are a roof of metal. Deep tones that swell are wind, so
+/// there is little below 800 waves in a second, and what moves is quick. And a noise in which nothing moves is a television without a programme.
 pub fn rain(seconds: f32, thick: f32, drops: f32, seed: u32) effects [alloc, trap] -> Clip {
-    let more: f32 = (seconds * 0.2).min(1.5);
+    let more: f32 = (seconds * 0.2).min(1.0);
     let all: f32 = seconds + more;
     let much: f32 = thick.max(0.0).min(1.0);
-    let phase: f32 = f32.round_from(seed % 89);
+    let singly: f32 = drops.max(0.0).min(1.0);
     var chance: Chance = Chance.new(seed.wrapping_add(11));
     var c: Clip = Clip.silence(all);
-    // Each range is two thirds of an octave above the one before.
-    var f: f32 = 130.0;
-    while f < 11000.0 {
-        // A quiet rain is dark, and a strong one brighter.
-        let octaves: f32 = (f / 420.0).log2();
-        let loud: f32 = (octaves > 0.0 ? octaves * (much * 2.6 - 5.4) : octaves * 5.0) / 6.02;
-        let quick: f32 = 5.0 + (f / 130.0).log2() * 3.5;
-        let deep: f32 = 0.62 - 0.34 * much;
+    var f: f32 = 260.0;
+    while f < 12000.0 {
+        // The middle is the loudest. A quiet rain has less above it than a strong one.
+        let octaves: f32 = (f / (950.0 + 450.0 * much)).log2();
+        let loud: f32 = (octaves > 0.0 ? octaves * (much * 4.0 - 7.2) : octaves * 6.0) / 6.02;
+        let quick: f32 = 14.0 + (f / 260.0).log2() * 6.0;
         for side in [&mut c.left, &mut c.right] {
-            add_range(side, &mut chance, f, loud.exp2(), quick, deep);
+            add_range(side, &mut chance, f, loud.exp2(), quick, 0.34 - 0.10 * much);
         }
         f *= 1.6;
     }
     // What is far away has the mean loudness 0.1 from here on, so the numbers below say how much louder a drop is than that.
     let far: f32 = mean(&c);
     c.louder(0.1 / far.max(1.0e-6));
-    // Those that are a little nearer, each one a soft pat. The smaller ones are higher, shorter and more.
-    let singly: f32 = drops.max(0.0).min(1.0);
-    for _ in 0..u32.saturate(all * singly * (9.0 + 20.0 * much)) {
+    // Small drops: many, and now and then one is near.
+    for _ in 0..u32.saturate(all * singly * (190.0 + 260.0 * much)) {
         let (tone_of, long): (f32, f32) = (
-            380.0 * chance.between(0.0, 1.6).exp2(),
-            chance.between(0.010, 0.026),
-        );
-        // Most are quiet, and now and then one is near.
-        let close: f32 = chance.between(0.0, 1.0);
-        let loud: f32 = 0.03 + 0.28 * close * close * close;
-        pat(&mut c, &mut chance, all, tone_of, long, loud);
-    }
-    for _ in 0..u32.saturate(all * singly * (38.0 + 90.0 * much)) {
-        let (tone_of, long): (f32, f32) = (
-            1100.0 * chance.between(0.0, 1.8).exp2(),
-            chance.between(0.003, 0.008),
+            (700.0 + 400.0 * much) * chance.between(0.0, 2.1).exp2(),
+            chance.between(0.0022, 0.0060),
         );
         let close: f32 = chance.between(0.0, 1.0);
-        let loud: f32 = 0.02 + 0.22 * close * close * close;
-        pat(&mut c, &mut chance, all, tone_of, long, loud);
+        pat(
+            &mut c,
+            &mut chance,
+            all,
+            tone_of,
+            long,
+            0.03 + (0.24 + 0.08 * much) * close * close * close,
+        );
     }
-    shape(&mut c, fn [phase] (t: f32) -> f32 {
-        return 0.8 + 0.2 * gusts(t * 0.6, phase);
-    });
+    // Large ones, that fall from leaves and edges.
+    for _ in 0..u32.saturate(all * singly * (7.0 + 9.0 * much)) {
+        let (tone_of, long): (f32, f32) = (
+            520.0 * chance.between(0.0, 1.2).exp2(),
+            chance.between(0.005, 0.011),
+        );
+        let close: f32 = chance.between(0.0, 1.0);
+        pat(&mut c, &mut chance, all, tone_of, long, 0.05 + 0.33 * close * close);
+    }
     c.looped(more);
     // Single drops do not decide how loud the rain is.
     let now: f32 = mean(&c);
-    c.louder((0.06 + 0.06 * much) / now.max(1.0e-6));
+    c.louder((0.05 + 0.06 * much) / now.max(1.0e-6));
     if c.peak() > 0.95 {
         c.level(0.95);
     }
